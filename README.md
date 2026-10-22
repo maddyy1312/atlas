@@ -1,4 +1,4 @@
-<small>This is AI slop</small>
+*This is AI slop but it works pretty well*
 
 # Atlas 1.0
 
