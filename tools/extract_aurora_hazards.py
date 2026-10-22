@@ -1,0 +1,68 @@
+"""Extract Aurora hazard constants and centers from local AssetStudio/ILSpy evidence.
+
+Requires numpy and the Aurora scene dump exported by extract_aurora_shape.py's
+AssetStudio procedure. No web, save simulation or game file modification.
+"""
+from pathlib import Path
+from game_layout import game_root,bundle_dir,find_bundle,dotnet
+import argparse,json,re,hashlib,math
+BASE=Path(__file__).resolve().parents[1]
+
+def scalar(text,key):
+ m=re.search(r'^\s*(?:float|SInt32) '+re.escape(key)+r' = ([-\d.eE]+)',text,re.M)
+ if not m:raise ValueError(key)
+ return float(m.group(1))
+def component_dump(folder,name,fields):
+ # AssetStudio may give the unsuffixed filename to a MonoScript descriptor.
+ # Select serialized component data by its header and required fields instead.
+ matches=[]
+ for file in sorted(folder.glob(name+'*.txt')):
+  text=file.read_text()
+  if not text.startswith('MonoBehaviour Base'):continue
+  try:
+   for field in fields:scalar(text,field)
+  except ValueError:continue
+  matches.append((file,text))
+ # Retries of older importers may leave equivalent exports under two names.
+ matches=list({text:(file,text) for file,text in matches}.values())
+ if len(matches)!=1:
+  raise ValueError(f'Expected one {name} component with fields {", ".join(fields)} in {folder}; found {len(matches)}')
+ return matches[0]
+def world_transform(file,transforms):
+ from extract_aurora_shape import local_matrix
+ obj=json.loads(file.read_text());t=obj['m_Transform'];matrix=local_matrix(t);chain=[t]
+ while t['m_Father']['m_PathID']:
+  t=transforms[t['m_Father']['m_PathID']];chain.append(t);matrix=local_matrix(t)@matrix
+ assert [t['m_GameObject']['Name'] for t in chain][-2:]==['Aurora','__LIGHTMAPPED_PREFAB__'] or [t['m_GameObject']['Name'] for t in chain]==['Aurora','__LIGHTMAPPED_PREFAB__']
+ return matrix[:3,3].tolist(),[dict(name=t['m_GameObject']['Name'],transform_path_id=t['m_PathID'],position=t['m_LocalPosition'],rotation=t['m_LocalRotation'],scale=t['m_LocalScale']) for t in chain]
+def radius_after(radius,seconds,leaks_remaining,max_radius,grow,dissipate):
+ return min(max(radius+seconds*(grow if leaks_remaining else dissipate),0),max_radius)
+def section_radius(radius,center_y,y):return math.sqrt(max(0,radius*radius-(y-center_y)**2))
+def main():
+ from extract_aurora_shape import load_scene
+ p=argparse.ArgumentParser();p.add_argument('--dump',type=Path,default=Path('work/aurora-dump'));p.add_argument('--game',type=Path,default=game_root());a=p.parse_args()
+ ts,_,_=load_scene(a.dump);radiation_center,rad_chain=world_transform(a.dump/'RadiationOffset.txt',ts);explosion_center,expl_chain=world_transform(a.dump/'Aurora.txt',ts)
+ leak_file,leak=component_dump(a.dump,'LeakingRadiation',['kStartRadius','kMaxRadius','kGrowRate','kNaturalDissipation'])
+ damage_file,damage=component_dump(a.dump,'DamagePlayerInRadius',['damageAmount','updateInterval'])
+ tracker_file,tracker=component_dump(a.dump,'PlayerDistanceTracker',['maxDistance'])
+ prefab=json.loads((a.dump/'RadiationDamage.txt').read_text())
+ spawn_files=[]
+ for file in a.dump.glob('PrefabSpawn*.txt'):
+  text=file.read_text()
+  if re.search(r'm_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = 18\b',text):spawn_files.append(file)
+ assert len(spawn_files)==1
+ spawn=spawn_files[0].read_text()
+ for value in ['usePrefabTransformAsLocal = False','useCurrentTransformAsLocal = False','keepScale = True','int m_FileID = 1\n\t\tSInt64 m_PathID = 656']:assert value in spawn
+ assert prefab['m_Name']=='RadiationDamage' and prefab['m_PathID']==656
+ source=(BASE/'evidence/hazards-CrashedShipExploder.cs').read_text();call=re.search(r'RadiusDamage\((\d+)f, base.transform.position, (\d+)f',source);force=re.search(r'AddExplosion\(base.transform.position, timeMonitor.Get\(\), (\d+)f, (\d+)f',source);assert call and force
+ bundle=find_bundle(a.game,'aurora.unity_');assembly=a.game/'Managed/Assembly-CSharp.dll'
+ radiation=dict(center_xyz=radiation_center,start_radius=scalar(leak,'kStartRadius'),max_radius=scalar(leak,'kMaxRadius'),growth_per_second=scalar(leak,'kGrowRate'),dissipation_per_second=scalar(leak,'kNaturalDissipation'),damage_per_tick=scalar(damage,'damageAmount'),damage_interval_seconds=scalar(damage,'updateInterval'),tracker_max_distance=scalar(tracker,'maxDistance'),distance_type='3D Euclidean sphere',radius_formula='Clamp(current_radius + Unity Time.deltaTime * (leaks_remaining ? growth_per_second : dissipation_per_second), 0, max_radius)',initial_state='LeakingRadiation.Start sets 675m on a fresh non-deserialized object. Code does not zero radiation before explosion; RadiationOffset is spawned OnAwake and is not in either explosion swap list.',post_explosion='Radius grows if any registered leak has health fraction below 1; after all leaks are fully repaired it shrinks.',game_mode='GameModeUtils.HasRadiation excludes NoRadiation mode/cheat. Creative includes NoRadiation. NoDamage cheat also suppresses radiation.',protection='Intensity is Clamp01(1-distance/radius), then suit/helmet/glove reductions. DamageSystem applies protection modifiers; Exosuit occupants take no radiation damage. A mapped radius does not mean an equipped player takes damage.')
+ explosion=dict(center_xyz=explosion_center,damage_radius=float(call.group(2)),max_damage=float(call.group(1)),damage_formula='2000 * Max(0, (500 - 3D_distance_to_LiveMixin_root) / 500)',damage_event_seconds_after_countdown=25.0,model_swap_seconds_after_countdown=27.0,force_radius=float(force.group(2)),force_magnitude=float(force.group(1)),force_travel_speed=500.0,distance_type='3D Euclidean sphere',semantics='One-time RadiusDamage call during the explosion; not a persistent hazard and not a guaranteed lethal-zone boundary. LiveMixin targets are discovered through physics collider overlap; modifiers can alter damage.',force_semantics='Separate transient WorldForces impulse wave, not a damage radius; no additional force-wave overlay implied.')
+ files=[leak_file,damage_file,tracker_file,a.dump/'RadiationOffset.txt',a.dump/'RadiationDamage.txt',a.dump/'Aurora.txt',spawn_files[0]]
+ provenance=dict(source_bundle=str(bundle),source_bundle_sha256=hashlib.sha256(bundle.read_bytes()).hexdigest(),assembly_sha256=hashlib.sha256(assembly.read_bytes()).hexdigest(),radiation_transform_chain=rad_chain,explosion_transform_chain=expl_chain,prefab_spawn=dict(scene_gameobject_path_id=18,shared_prefab_gameobject_path_id=656,prefab_original_position_ignored=prefab['m_Transform']['m_LocalPosition'],reason='PrefabSpawnBase zeroes spawned local position and rotation under RadiationOffset because both transform-as-local flags are false and keepScale true.'),dumps={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in files},asset_index_sha256=hashlib.sha256((a.dump/'assets.xml').read_bytes()).hexdigest(),source_files=['hazards-CrashedShipExploder.cs'],limits=['Rings on the top-down map are projections of 3D spheres, not depth-specific safe/unsafe boundaries. At height Y the cross-section radius is sqrt(max(0,radius^2-(Y-centerY)^2)).','Radius presets are manually selected scenarios; current save radius, repair state, mode and equipment are not read.','Growth/dissipation use Unity Time.deltaTime; the explosion schedule instead uses DayNightCycle time.','Unity PathIDs are scoped per serialized file. Shared prefab GO656 RadiationDamage is not scene GO656 Cube21; neither the wrong object nor the stored prefab position is used.','Explosion force radius is informational only; it must not be labelled as a lethal radius.'])
+ result=dict(radiation=radiation,explosion=explosion,provenance=provenance)
+ (BASE/'data/aurora-hazards.json').write_text(json.dumps(result,indent=2)+'\n');(BASE/'evidence/aurora-hazards-extraction.json').write_text(json.dumps(provenance,indent=2)+'\n')
+ for f in files:
+  (BASE/'evidence'/('hazards-'+f.name)).write_text(f.read_text())
+ print(json.dumps(dict(radiation=radiation,explosion=explosion),indent=2))
+if __name__=='__main__':main()

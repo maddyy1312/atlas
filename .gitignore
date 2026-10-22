@@ -1,0 +1,36 @@
+# Rust builds
+/target/
+
+# Local release packages and downloaded tool archives
+/outputs/
+
+# Locally imported game data, exports and intermediate evidence
+/data/
+/evidence/
+/work/
+*.import-work/
+*.ready-*/
+*.previous/
+/import.cancel
+/tool-config.json
+
+# .NET build and publish outputs
+**/bin/
+**/obj/
+**/published/
+
+# Python caches and private environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+python-env/
+
+# Local settings, credentials and system files
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,135 @@
+"""Build offline object statistics from AssetStudio dumps and local game tables.
+
+Run from the Atlas project folder after dumping relevant prefab bundles to
+work/tech-prefabs/<prefab stem> with AssetStudio -m dump -t monoBehaviour
+--assembly-folder <game>/Managed --export-asset-list xml. Dump drillables with
+--load-all to work/tech-drillables/<stem>. PDAData is in work/main-scene.
+These are serialized prefab defaults, not live-save current statistics.
+"""
+from pathlib import Path
+from game_layout import game_root,bundle_dir,find_bundle,dotnet
+import json,re,xml.etree.ElementTree as ET,collections,hashlib
+BASE=Path(__file__).resolve().parents[1];ROOT=BASE
+META=json.loads((BASE/'data/metadata.json').read_text());GAME=game_root()
+ENUM={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(),re.M)}
+IDS={v:k for k,v in ENUM.items()}
+def clean_json(s):
+ return re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],s)
+LANG=json.loads(clean_json((GAME/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json').read_text(encoding='utf-8-sig')),strict=False)
+def name(v):return LANG.get(ENUM.get(int(v),str(v)),ENUM.get(int(v),str(v)))
+def scalar(s,k):
+ m=re.search(r'^\t(?:\w+) '+re.escape(k)+r' = (.*)$',s,re.M)
+ if not m:return None
+ v=m[1]
+ if v in ('True','False'):return v=='True'
+ if v.startswith('"'):return json.loads(v)
+ try:return float(v) if any(c in v for c in '.eE') else int(v)
+ except:return v
+def goid(s):
+ m=re.search(r'PPtr<GameObject> m_GameObject\n\t\tint m_FileID = 0\n\t\tSInt64 m_PathID = (-?\d+)',s)
+ return int(m[1]) if m else None
+def add(d,k,v):
+ if v is None:return
+ if isinstance(v,float):v=float(f'{v:.6g}')
+ if isinstance(v,bool):v='Yes' if v else 'No'
+ v=str(v)
+ if k not in d:d[k]=v
+ elif v not in d[k].split(' / '):d[k]+=' / '+v
+BYTECH={};BYENTITY={};EVIDENCE={};used=set()
+# Scanner mapping is serialized PDAData, not a guessed default.
+pda=ROOT/'work/main-scene/PDAData.txt';used.add(pda);s=pda.read_text();section=s.split('\tList`1 scanner\n')[1].split('\n\tList`1 ')[0]
+for block in re.split(r'\n\t\t\t\[\d+\]\n',section)[1:]:
+ vals={k:v for k,v in re.findall(r'^\t\t\t\t\w+ (\w+) = (.*)$',block,re.M)}
+ tech=ENUM[int(vals['key'])];d=BYTECH.setdefault(tech,{})
+ add(d,'Scan time (s)',float(vals['scanTime']))
+ if vals['isFragment']=='True':
+  add(d,'Fragments to unlock',int(vals['totalFragments']));add(d,'Blueprint unlocked',name(int(vals['blueprint'])))
+ if vals.get('encyclopedia','""')!='""':add(d,'Encyclopedia entry',json.loads(vals['encyclopedia']))
+# TechData explicitly provided non-default properties.
+p=ROOT/'work/inspection/textassets/TechData.txt';used.add(p);s=p.read_text();s=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],s)
+techdata=json.loads(s,strict=False)['entries']
+for e in techdata:
+ tech=ENUM.get(e['techType']);d=BYTECH.setdefault(tech,{})
+ for key,label in [('maxCharge','Energy capacity'),('charge','Starting charge'),('energyCost','Craft energy cost'),('craftTime','Craft time (s)'),('harvestFinalCutBonus','Final harvest bonus'),('bioReactorCharge','Bioreactor energy'),('itemSize','Inventory size')]:
+  if key in e:
+   v=e[key]
+   if key=='itemSize':v=f"{v['x']} × {v['y']}"
+   add(d,label,v)
+ if e.get('harvestOutput',0):add(d,'Harvest output',name(e['harvestOutput']))
+ if e.get('harvestType'):add(d,'Harvest method',{1:'Break',2:'Pick',3:'Damage while alive',4:'Damage when dead',5:'Click'}.get(e['harvestType'],str(e['harvestType'])))
+STATS={
+ 'daysToGrow':'Alien containment growth (game days)','canBreed':'Can breed in containment','isPickupableOutside':'Pickupable outside containment','damageAmount':'Damage amount','damageOnPickup':'Damage on pickup','damageOnKill':'Damage on kill','damageChance':'Damage chance parameter','bleederDamage':'Bleeder damage','leechDamage':'Leech damage','swatAttackDamage':'Swat attack damage','shoveAttackDamage':'Shove attack damage','fireDamage':'Fire damage','exosuitDamagePerSecond':'Prawn damage per second','exosuitDamageInterval':'Prawn damage interval (s)','cinematicAttackAdditionalDamage':'Additional cinematic attack damage','seamothDamage':'Seamoth damage','seamothDamagePerSecond':'Seamoth damage per second','electricalDamage':'Electrical damage','electricalDamageInterval':'Electrical damage interval (s)','damageInterval':'Damage interval (s)','biteDamage':'Bite damage','biteInterval':'Bite interval (s)','damage':'Damage','damagePerSecond':'Damage per second',
+ 'playerDamage':'Player damage','vehicleDamage':'Vehicle damage','cyclopsDamage':'Cyclops damage','attackDamage':'Attack damage',
+ 'damageToPlayer':'Damage to player','damageToSeamoth':'Damage to Seamoth','damageToExosuit':'Damage to Prawn suit',
+ 'attackInterval':'Attack interval (s)','attackRange':'Attack range','maxRange':'Maximum range','range':'Range',
+ 'maxSpeed':'Maximum speed','swimSpeed':'Swim speed','swimVelocity':'Swim velocity','foodValue':'Food value','waterValue':'Water value',
+ 'stomachVolume':'Stomach volume','decomposes':'Food decomposes','despawnDelay':'Despawn delay (s)',
+ 'oxygenCapacity':'Oxygen capacity','maxOxygen':'Maximum oxygen','daysBeforeHatching':'Hatching time (game days)',
+ 'growthDuration':'Growth duration (s)','spawnInterval':'Spawn interval (s)','fruitSpawnInterval':'Fruit spawn interval (s)',
+ 'waterParkSize':'Alien containment size','maxPlants':'Maximum plants','capacity':'Capacity',
+ 'minDamage':'Minimum damage','maxDamage':'Maximum damage','radius':'Radius','damageRadius':'Damage radius',
+ 'attackRadius':'Attack radius','aggressiveRange':'Aggression range','regenerationRate':'Regeneration rate',
+ 'maxCharge':'Maximum charge','energyCost':'Energy cost','eatEnergy':'Bioreactor energy',
+}
+for entity in META['types']:
+ stem=Path(entity['prefab']).stem.lower();folder=ROOT/'work/capability-prefabs'/stem
+ if not folder.exists():continue
+ files=list(folder.rglob('*.txt'));parsed=[(p,p.read_text(errors='replace')) for p in files]
+ # Full prefab dumps also contain JSON MonoScript/native objects with matching names.
+ parsed=[(p,s) for p,s in parsed if not s.lstrip().startswith('{')]
+ xml=folder/'assets.xml';lookup={}
+ if xml.exists():
+  for asset in ET.parse(xml).getroot():lookup[int(asset.findtext('PathID'))]=asset.findtext('Name')
+ def component(p):
+  return lookup.get(int(p.stem),p.stem) if p.stem.lstrip('-').isdigit() else p.stem.split('_#')[0]
+ rootids={goid(s) for p,s in parsed if component(p)=='TechTag' and scalar(s,'type')==IDS.get(entity['tech'])}
+ info={};raw={}
+ # Resolve LiveMixin.data pointers so child and unrelated health assets are not confused.
+ for p,s in parsed:
+  cname=component(p)
+  if cname=='LiveMixin' and (not rootids or goid(s) in rootids):
+   m=re.search(r'PPtr<LiveMixinData> data\n\t\tint m_FileID = 0\n\t\tSInt64 m_PathID = (-?\d+)',s)
+   if m and int(m[1]) in lookup:
+    assetname=lookup[int(m[1])]
+    for dp,ds in parsed:
+     if scalar(ds,'m_Name')==assetname and scalar(ds,'maxHealth') is not None:
+      for k,label in [('maxHealth','Health'),('knifeable','Can be knifed'),('weldable','Repairable'),('destroyOnDeath','Removed on death')]:add(info,label,scalar(ds,k))
+      used.add(dp);raw[dp.name]={'maxHealth':scalar(ds,'maxHealth')}
+  # Numeric gameplay settings, explicitly labelled as serialized component values.
+  if any(k.lower().find('damage')>=0 and scalar(s,k) is not None for k in STATS) or cname in ('Eatable','Oxygen','Battery','GrowingPlant','CreatureEgg','FruitPlant','Plantable') or any(x in cname for x in ('Attack','Damage','SwimBehaviour','WaterParkCreatureData')):
+   values={k:scalar(s,k) for k in STATS if scalar(s,k) is not None}
+   for k,v in values.items():add(info,STATS[k] if cname in ('Eatable','Oxygen','Battery','GrowingPlant','CreatureEgg','FruitPlant','Plantable') or k in ('biteDamage','biteInterval') else f'{cname} · {STATS[k]}',v)
+   if values:used.add(p);raw[p.name]=values
+  if cname=='CreatureEgg' and scalar(s,'creatureType') is not None:add(info,'Hatches into',name(scalar(s,'creatureType')))
+  if cname=='BreakableResource':
+   drops=re.findall(r'SInt32 prefabTechType = (\d+)\n\t{4}float chance = ([\d.eE-]+)',s)
+   add(info,'Possible drops',', '.join(dict.fromkeys([name(t) for t,c in drops]+[name(scalar(s,'defaultPrefabTechType'))])))
+   add(info,'Drop chance parameters', '; '.join(f'{name(t)}: {float(c):g}' for t,c in drops)+'; fallback: '+name(scalar(s,'defaultPrefabTechType')))
+   add(info,'Drop rule','Ordered PlayerEntropy chance tests; fallback if none succeeds')
+   add(info,'Drop rolls',scalar(s,'numChances'));add(info,'Hits to break',scalar(s,'hitsToBreak'));used.add(p);raw[p.name]={'drops':drops,'fallback':scalar(s,'defaultPrefabTechType')}
+  if cname=='Drillable':
+   resources=re.findall(r'SInt32 techType = (\d+)\n\t{4}float chance = ([\d.eE-]+)',s)
+   add(info,'Deposit resources',', '.join(name(t) for t,c in resources))
+   low=scalar(s,'minResourcesToSpawn');high=scalar(s,'maxResourcesToSpawn');upper=max(low,high-1)
+   add(info,'Yield per broken piece',f'{low}–{upper}');add(info,'Health per drillable piece',200)
+   geometry=ROOT/'work/tech-drillables'/stem
+   count=len(list(geometry.rglob('MeshRenderer*.txt')))
+   if count:
+    add(info,'Deposit mesh pieces',count)
+    if resources and all(float(c)>=1 for t,c in resources):add(info,'Whole deposit yield',f'{low*count}–{upper*count}')
+   used.add(p);raw[p.name]={'resources':resources,'min':low,'max_exclusive':high,'mesh_pieces':count}
+ if info:BYENTITY[entity['id']]=info;EVIDENCE[entity['id']]={'prefab':entity['prefab'],'component_values':raw}
+BYTECH={k:v for k,v in BYTECH.items() if v}
+manifest={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(used)}
+result={'by_entity':BYENTITY,'by_tech':BYTECH,'provenance':{'method':'Local game AssetStudio MonoBehaviour dumps with supplied Managed assemblies; PDAData scanner table and TechData text table. No web data.','limits':['Serialized prefab defaults, not live-save state. Damage can be modified by target, difficulty, scripted attacks or runtime conditions.','Some bundles lack local health-data references; unknown values are omitted.','Outcrop chance parameters are sequential PlayerEntropy tests, not independent normalized drop percentages.','Deposit totals use exported mesh-piece count and integer Random.Range upper-exclusive bounds; resource spawn restrictions may reduce actual collected yield.','Generic qualified component settings retain their game field meaning. Nested attack components may be included.']}}
+(BASE/'data/tech-info.json').write_text(json.dumps(result,indent=2)+'\n')
+bundle_map=json.loads((ROOT/'work/tech-bundles.json').read_text())
+relevant={Path(e['prefab']).stem.lower() for e in META['types'] if e['id'] in BYENTITY}
+paths={Path(bundle_map[stem]) for stem in relevant if stem in bundle_map}
+paths.update([GAME/'Managed/Assembly-CSharp.dll',GAME/'resources.assets',find_bundle(GAME,'main.unity_')])
+counts={'entities':len(BYENTITY),'tech_types':len(BYTECH),'source_dumps':len(manifest),'selected_prefab_bundles':len(bundle_map),'properties':sum(map(len,BYENTITY.values()))+sum(map(len,BYTECH.values())),'health_records':sum('Health' in v for v in BYENTITY.values()),'deposit_records':sum('Whole deposit yield' in v for v in BYENTITY.values()),'outcrop_records':sum('Possible drops' in v for v in BYENTITY.values()),'scanner_records':sum('Scan time (s)' in v for v in BYTECH.values())}
+game_hashes={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
+(BASE/'evidence/tech-info-extraction.json').write_text(json.dumps({'counts':counts,'sources_sha256':manifest,'game_sources_sha256':game_hashes,'entities':EVIDENCE},indent=2)+'\n')
+print('Entities',len(BYENTITY),'TechTypes',len(BYTECH),'properties',sum(map(len,BYENTITY.values()))+sum(map(len,BYTECH.values())))
+for tech in ('Peeper','Stalker','LimestoneChunk','SandstoneChunk','DrillableTitanium'):
+ e=next(e for e in META['types'] if e['tech']==tech);print(tech,BYTECH.get(tech),BYENTITY.get(e['id']))

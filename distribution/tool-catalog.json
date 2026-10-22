@@ -1,0 +1,78 @@
+{
+  "assetstudio": {
+    "version": "0.19.0",
+    "url": "https://github.com/aelurum/AssetStudioMod/releases/download/v0.19.0/AssetStudioModCLI_net8_portable.zip",
+    "sha256": "a16a1cb95bff37116d6c120621fa87fafdf16c620d671beddd83d3125e09c709",
+    "filename": "AssetStudioModCLI_net8_portable.zip",
+    "source": "https://github.com/aelurum/AssetStudioMod",
+    "release": "https://github.com/aelurum/AssetStudioMod/releases/tag/v0.19.0"
+  },
+  "dotnet": {
+    "version": "8.0.32",
+    "source": "https://dotnet.microsoft.com/download/dotnet/8.0",
+    "runtimes": {
+      "linux-arm64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.32/dotnet-runtime-8.0.32-linux-arm64.tar.gz",
+        "sha512": "234372d5af973e23958b209eeccbee35f4209af98b7ecc93f16488869eef0729aa383cee5c6cc23dd836cbde88090ec5df0c317d39d3e17e09051403392ea9cd",
+        "filename": "dotnet-runtime-8.0.32-linux-arm64.tar.gz"
+      },
+      "linux-x64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.32/dotnet-runtime-8.0.32-linux-x64.tar.gz",
+        "sha512": "639a17d84e4d52fecd62c7d4e528e7bc0ae3c9860de2530cb41a2ee7196b69ea18271d8795849180742770e25b4f913df292a5a236fa197cf5d3cd0ec5ba665f",
+        "filename": "dotnet-runtime-8.0.32-linux-x64.tar.gz"
+      },
+      "osx-x64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.32/dotnet-runtime-8.0.32-osx-x64.tar.gz",
+        "sha512": "f6c4fb480c1e3f87f602e219f23f5e13834e5b6a2f6a72a75a6e8b1b2239da54acc57a8e85a15ca4f89fd042ac760f3df58551729039d4fb5fca76e3a9a4cd4c",
+        "filename": "dotnet-runtime-8.0.32-osx-x64.tar.gz"
+      },
+      "osx-arm64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.32/dotnet-runtime-8.0.32-osx-arm64.tar.gz",
+        "sha512": "982888e828ab7815fb14d1fabe1bd8230672dd4249923e69ba35be7c5272dfc41a7d7981c7bb1260b6e3858d48614cf2bb65c9b4bd5d03db3c85fb20e8930a34",
+        "filename": "dotnet-runtime-8.0.32-osx-arm64.tar.gz"
+      },
+      "win-x64": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.32/dotnet-runtime-8.0.32-win-x64.zip",
+        "sha512": "f0349e793d8081c682c01d736db695c9c1ec268c6173648913543db219e44cbf2e952c7ef94fc37946b0f2bb95ca1898d972a43591b8e44d5a1659f4911904c0",
+        "filename": "dotnet-runtime-8.0.32-win-x64.zip"
+      }
+    }
+  },
+  "python": {
+    "version": "3.13.7",
+    "build": "20250818",
+    "source": "https://github.com/astral-sh/python-build-standalone/releases/tag/20250818",
+    "runtimes": {
+      "osx-arm64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250818/cpython-3.13.7%2B20250818-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "024a3a1c95f171e97a4eaa6d2d289baf6802b72e4767023e3d9e4fa246be11bb",
+        "filename": "cpython-3.13.7+20250818-aarch64-apple-darwin-install_only_stripped.tar.gz"
+      },
+      "osx-x64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250818/cpython-3.13.7%2B20250818-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "b4ca23de90fdeaaee2efcd8d604d8336572ee54aeca29cec56b148171f6eaace",
+        "filename": "cpython-3.13.7+20250818-x86_64-apple-darwin-install_only_stripped.tar.gz"
+      },
+      "linux-x64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250818/cpython-3.13.7%2B20250818-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "2968f91b0c2b5e85dae64950b7629052d90d2fd868ad90deeef343ba610a4a0c",
+        "filename": "cpython-3.13.7+20250818-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250818/cpython-3.13.7%2B20250818-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "6724fd90a45d34bce09bce319ea330a1485735270da620a4310366d79a0577d8",
+        "filename": "cpython-3.13.7+20250818-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+      },
+      "win-x64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250818/cpython-3.13.7%2B20250818-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "sha256": "d60173a7693c3134b8364814b80f98ddde0638e0e75e5b004f37452fccf67a33",
+        "filename": "cpython-3.13.7+20250818-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+      }
+    }
+  },
+  "python_packages": {
+    "numpy": "2.2.6",
+    "shapely": "2.1.2",
+    "Pillow": "11.3.0"
+  }
+}

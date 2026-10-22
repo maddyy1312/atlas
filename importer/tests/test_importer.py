@@ -1,0 +1,58 @@
+"""Asset-free tests: fake layouts and cancellation never need copied game data."""
+import argparse,importlib.util,json,subprocess,sys,tempfile,threading,unittest
+from pathlib import Path
+MODULE=Path(__file__).resolve().parents[1]/'import_game.py'
+spec=importlib.util.spec_from_file_location('import_game',MODULE);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+class ImporterTests(unittest.TestCase):
+ def layout(self,root):
+  for name in ['Managed/Assembly-CSharp.dll','resources.assets','StreamingAssets/SNUnmanagedData/prefabs.db','StreamingAssets/SNUnmanagedData/Build18/biomeMap.bin','StreamingAssets/SNUnmanagedData/LanguageFiles/English.json','StreamingAssets/aa/StandaloneWindows64/fake.bundle']:
+   p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'')
+ def test_windows_install_and_data_root_are_normalized(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp).resolve();game=root/'Subnautica_Data';self.layout(game)
+   self.assertEqual(module.normalize_game(root),(game,game/'StreamingAssets/aa/StandaloneWindows64'))
+   self.assertEqual(module.normalize_game(game)[0],game)
+ def test_wrong_game_layout_fails_before_tools(self):
+  with tempfile.TemporaryDirectory() as temp:
+   with self.assertRaises(ValueError):module.normalize_game(Path(temp))
+ def test_cancel_keeps_existing_cache_and_does_not_launch_tools(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);game=root/'game';self.layout(game);output=root/'cache';output.mkdir();(output/'old.txt').write_text('keep')
+   cancel=root/'cancel';cancel.touch();asset=root/'AssetStudio.dll';asset.touch()
+   result=subprocess.run([sys.executable,str(MODULE),'--game',str(game),'--output',str(output),'--assetstudio',str(asset),'--dotnet',sys.executable,'--cancel-file',str(cancel)],capture_output=True,text=True)
+   self.assertEqual(result.returncode,2,result.stdout+result.stderr)
+   self.assertEqual((output/'old.txt').read_text(),'keep')
+   self.assertEqual(json.loads(result.stdout.splitlines()[-1])['event'],'cancelled')
+ def test_cancel_terminates_running_child(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);game=root/'game';self.layout(game);cancel=root/'cancel'
+   args=argparse.Namespace(game=game,output=root/'cache',dotnet=sys.executable,cancel_file=cancel)
+   importer=module.Importer(args);timer=threading.Timer(.3,cancel.touch);timer.start()
+   try:
+    with self.assertRaises(module.ImportCancelled):importer.run([sys.executable,'-c','import time;time.sleep(30)'])
+   finally:timer.join()
+   self.assertFalse((root/'cache').exists())
+ def test_game_directory_is_not_an_output_destination(self):
+  with tempfile.TemporaryDirectory() as temp:
+   game=Path(temp)/'game';self.layout(game);asset=Path(temp)/'AssetStudio.dll';asset.touch()
+   result=subprocess.run([sys.executable,str(MODULE),'--game',str(game),'--output',str(game/'generated'),'--assetstudio',str(asset),'--dotnet',sys.executable],capture_output=True,text=True)
+   self.assertEqual(result.returncode,1)
+   self.assertFalse((game/'generated').exists())
+ def test_retry_exports_replace_only_their_own_work_directory(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);game=root/'game';self.layout(game)
+   args=argparse.Namespace(game=game,output=root/'cache',dotnet='dotnet',assetstudio='AssetStudio.dll',cancel_file=None)
+   importer=module.Importer(args);destination=importer.build/'work/aurora-dump'
+   destination.mkdir();(destination/'stale.txt').write_text('old')
+   sibling=importer.build/'work/keep.txt';sibling.write_text('keep')
+   def export(command,**kwargs):
+    self.assertFalse((destination/'stale.txt').exists())
+    (destination/'fresh.txt').write_text('current')
+   importer.run=export
+   importer.asset(game/'resources.assets',destination)
+   self.assertTrue((destination/'fresh.txt').is_file());self.assertEqual(sibling.read_text(),'keep')
+   with self.assertRaisesRegex(ValueError,'dedicated'):importer.asset(game/'resources.assets',game)
+ def test_incomplete_dataset_fails_validation(self):
+  with tempfile.TemporaryDirectory() as temp:
+   with self.assertRaisesRegex(ValueError,'required files'):module.validate_data(Path(temp))
+if __name__=='__main__':unittest.main()

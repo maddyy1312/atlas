@@ -1,0 +1,689 @@
+//! Local, validated game-data cache. No game content is embedded in this crate.
+use crate::{CatalogEntry, CaveBatch, Metadata, placements, slots};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+pub const REQUIRED_FILES: &[&str] = &[
+    "metadata.json",
+    "catalog.json",
+    "objects.bin",
+    "slots.bin",
+    "biomes.bin",
+    "cave-batches.json",
+    "lifepod-start-mask.bin",
+    "tech-info.json",
+    "aurora-shape.json",
+    "overlay-sites.json",
+    "aurora-hazards.json",
+    "sea-treader-paths.json",
+    "mvb-placement.json",
+    "mvb-placement-mask.bin",
+    "entity-identifiers.json",
+    "object-capabilities.json",
+    "depth-islands.bin",
+    "depth-surface.bin",
+    "depth-jellyshroom.bin",
+    "depth-lost-river.bin",
+    "depth-ilz.bin",
+    "depth-lava-lakes.bin",
+    "cave-interval-offsets.bin",
+    "cave-intervals.bin",
+    "small-cave-groups.bin",
+    "small-cave-surface-groups.bin",
+    "small-cave-surface-ceilings.bin",
+];
+const PIXELS: usize = 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+struct Store {
+    root: PathBuf,
+    files: BTreeMap<String, Box<[u8]>>,
+}
+static STORE: OnceLock<Store> = OnceLock::new();
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn is_loaded() -> bool {
+    STORE.get().is_some()
+}
+pub fn loaded_directory() -> Option<&'static Path> {
+    STORE.get().map(|s| s.root.as_path())
+}
+
+/// Validate and install a completed local cache. Replacing an installed cache requires restarting.
+pub fn load_directory(directory: &Path) -> Result<(), String> {
+    let _guard = LOAD_LOCK
+        .lock()
+        .map_err(|_| "Data loader lock failed".to_string())?;
+    let root = directory
+        .canonicalize()
+        .map_err(|e| format!("Cannot open data folder {}: {e}", directory.display()))?;
+    if let Some(store) = STORE.get() {
+        return if store.root == root {
+            Ok(())
+        } else {
+            Err(
+                "Another data cache is already open. Restart the distribution app to change it."
+                    .into(),
+            )
+        };
+    }
+    let store = read_directory(&root)?;
+    STORE
+        .set(store)
+        .map_err(|_| "Data cache is already open".to_string())
+}
+
+/// Check a cache without changing the running application.
+pub fn validate_directory(directory: &Path) -> Result<(), String> {
+    read_directory(directory).map(|_| ())
+}
+
+/// Assets can only be requested after `load_directory` succeeds.
+pub fn bytes(name: &str) -> &'static [u8] {
+    STORE
+        .get()
+        .expect("The local game-data cache must be loaded before opening Atlas")
+        .files
+        .get(name)
+        .unwrap_or_else(|| panic!("Unregistered game-data file: {name}"))
+        .as_ref()
+}
+pub fn text(name: &str) -> &'static str {
+    std::str::from_utf8(bytes(name)).expect("Validated UTF-8 game-data JSON")
+}
+
+/// Explicit opt-in integration fixtures; no game files are built into test executables.
+pub fn test_ready() -> bool {
+    if is_loaded() {
+        return true;
+    }
+    #[cfg(any(test, feature = "game-data-tests"))]
+    {
+        let Some(path) = std::env::var_os("ATLAS_TEST_DATA") else {
+            return false;
+        };
+        if let Err(error) = load_directory(Path::new(&path)) {
+            panic!("ATLAS_TEST_DATA is invalid: {error}");
+        }
+        true
+    }
+    #[cfg(not(any(test, feature = "game-data-tests")))]
+    {
+        false
+    }
+}
+
+fn read_directory(directory: &Path) -> Result<Store, String> {
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for &name in REQUIRED_FILES {
+        let path = directory.join(name);
+        let metadata = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Missing or unreadable imported file {name}: {e}"))?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(format!("Imported file {name} must be a regular file"));
+        }
+        if metadata.len() > MAX_FILE_BYTES {
+            return Err(format!("Imported file {name} exceeds the supported size"));
+        }
+        total += metadata.len();
+        if total > MAX_CACHE_BYTES {
+            return Err("Imported data exceeds the supported cache size".into());
+        }
+        let data =
+            std::fs::read(path).map_err(|e| format!("Cannot read imported file {name}: {e}"))?;
+        files.insert(name.to_string(), data.into_boxed_slice());
+    }
+    let manifest = directory.join("manifest.json");
+    if manifest.exists() {
+        if std::fs::metadata(&manifest)
+            .map_err(|e| format!("Cannot inspect import manifest: {e}"))?
+            .len()
+            > 1024 * 1024
+        {
+            return Err("Import manifest exceeds the supported size".into());
+        }
+        let data =
+            std::fs::read(&manifest).map_err(|e| format!("Cannot read import manifest: {e}"))?;
+        let value: Value =
+            serde_json::from_slice(&data).map_err(|e| format!("Invalid import manifest: {e}"))?;
+        if value["schema_version"].as_u64() != Some(1) {
+            return Err("Unsupported import manifest schema; import the game again".into());
+        }
+    }
+    validate_files(&files)?;
+    Ok(Store {
+        root: directory.to_path_buf(),
+        files,
+    })
+}
+fn fail(condition: bool, message: impl Into<String>) -> Result<(), String> {
+    if condition {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+fn json<T: serde::de::DeserializeOwned>(
+    files: &BTreeMap<String, Box<[u8]>>,
+    name: &str,
+) -> Result<T, String> {
+    serde_json::from_slice(&files[name]).map_err(|e| format!("Invalid imported {name}: {e}"))
+}
+fn length(files: &BTreeMap<String, Box<[u8]>>, name: &str, expected: usize) -> Result<(), String> {
+    fail(
+        files[name].len() == expected,
+        format!("Invalid size for imported {name}; expected {expected} bytes"),
+    )
+}
+fn floats<'a>(data: &'a [u8], name: &str) -> Result<impl Iterator<Item = f32> + 'a, String> {
+    fail(
+        data.len().is_multiple_of(4),
+        format!("Truncated float data in {name}"),
+    )?;
+    Ok(data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b)))
+}
+fn coordinates(values: impl IntoIterator<Item = f32>, label: &str) -> Result<(), String> {
+    fail(
+        values.into_iter().all(f32::is_finite),
+        format!("Non-finite coordinates in {label}"),
+    )
+}
+fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
+    let meta: Metadata = json(files, "metadata.json")?;
+    fail(
+        meta.width == 1024 && meta.height == 1024 && meta.world_size == 4096.0,
+        "Unsupported imported map dimensions; import a supported game version",
+    )?;
+    coordinates(meta.origin, "metadata origin")?;
+    fail(
+        !meta.types.is_empty()
+            && !meta.sources.is_empty()
+            && !meta.biomes.is_empty()
+            && meta.biomes.len() <= 256
+            && meta.biomes.iter().any(|s| s == "void"),
+        "Incomplete imported metadata",
+    )?;
+    let ids: BTreeSet<_> = meta.types.iter().map(|e| e.id.as_str()).collect();
+    fail(
+        ids.len() == meta.types.len() && !ids.contains(""),
+        "Duplicate or empty prefab identifiers in metadata",
+    )?;
+    length(files, "biomes.bin", PIXELS)?;
+    fail(
+        files["biomes.bin"]
+            .iter()
+            .all(|i| (*i as usize) < meta.biomes.len()),
+        "Invalid biome index",
+    )?;
+    let catalog: BTreeMap<String, CatalogEntry> = json(files, "catalog.json")?;
+    fail(
+        catalog.len() == ids.len() && ids.iter().all(|id| catalog.contains_key(*id)),
+        "Catalog does not match imported object identifiers",
+    )?;
+    for (name, fields) in [
+        (
+            "object-capabilities.json",
+            &[
+                "Pickupable",
+                "Scannable",
+                "Interactive",
+                "Item",
+                "PDA",
+                "DataBox",
+                "Fragment",
+                "Fauna",
+                "Flora",
+                "Scenery",
+                "Technical",
+            ][..],
+        ),
+        ("entity-identifiers.json", &["tech_name", "tech_id"][..]),
+    ] {
+        let entries: BTreeMap<String, Value> = json(files, name)?;
+        fail(
+            entries.len() == ids.len() && ids.iter().all(|id| entries.contains_key(*id)),
+            format!("{name} does not match imported object identifiers"),
+        )?;
+        for value in entries.values() {
+            let entry = value
+                .as_object()
+                .ok_or_else(|| format!("Invalid object entry in {name}"))?;
+            for field in fields {
+                fail(
+                    entry.contains_key(*field),
+                    format!("Missing {field} in {name}"),
+                )?;
+            }
+            if name == "object-capabilities.json" {
+                fail(
+                    fields
+                        .iter()
+                        .all(|field| entry[*field].is_boolean() || entry[*field].is_null()),
+                    "Invalid capability flag",
+                )?;
+            } else {
+                fail(
+                    (entry["tech_name"].is_string() || entry["tech_name"].is_null())
+                        && (entry["tech_id"]
+                            .as_u64()
+                            .is_some_and(|id| id <= u32::MAX as u64)
+                            || entry["tech_id"].is_null()),
+                    "Invalid TechType identifier",
+                )?;
+            }
+        }
+    }
+    for candidates in meta.candidates.values() {
+        for c in candidates {
+            fail(
+                c.entity < meta.types.len() && c.slot < 5 && c.weight.is_finite() && c.weight > 0.0,
+                "Invalid spawn candidate reference",
+            )?;
+        }
+    }
+    for object in placements(&files["objects.bin"])? {
+        fail(
+            object.entity < meta.types.len() && object.source < meta.sources.len(),
+            "Invalid placement reference",
+        )?;
+        coordinates(object.position, "object placement")?;
+    }
+    for slot in slots(&files["slots.bin"])? {
+        fail(
+            slot.source < meta.sources.len()
+                && slot.mask > 0
+                && slot.mask < 32
+                && slot.density.is_finite()
+                && slot.density >= 0.0,
+            "Invalid spawn slot",
+        )?;
+        coordinates(slot.position, "spawn slot")?;
+    }
+    let batches: Vec<CaveBatch> = json(files, "cave-batches.json")?;
+    fail(!batches.is_empty(), "Missing cave batch classifications")?;
+    for name in [
+        "depth-islands.bin",
+        "depth-surface.bin",
+        "depth-jellyshroom.bin",
+        "depth-lost-river.bin",
+        "depth-ilz.bin",
+        "depth-lava-lakes.bin",
+        "small-cave-surface-ceilings.bin",
+    ] {
+        length(files, name, PIXELS * 4)?;
+        fail(
+            floats(&files[name], name)?.all(|h| !h.is_infinite()),
+            format!("Infinite height in {name}"),
+        )?;
+    }
+    let offsets_data = &files["cave-interval-offsets.bin"];
+    length(files, "cave-interval-offsets.bin", (PIXELS + 1) * 4)?;
+    let offsets: Vec<_> = offsets_data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b) as usize)
+        .collect();
+    let pairs_data = &files["cave-intervals.bin"];
+    fail(
+        pairs_data.len().is_multiple_of(8),
+        "Truncated cave interval pair",
+    )?;
+    let pairs_count = pairs_data.len() / 8;
+    fail(
+        offsets[0] == 0
+            && *offsets.last().unwrap() == pairs_count
+            && offsets.windows(2).all(|p| p[0] <= p[1]),
+        "Invalid cave interval offsets",
+    )?;
+    for pair in pairs_data.as_chunks::<8>().0 {
+        let floor = f32::from_le_bytes(pair[..4].try_into().unwrap());
+        let ceiling = f32::from_le_bytes(pair[4..].try_into().unwrap());
+        fail(
+            floor.is_finite() && ceiling.is_finite() && ceiling > floor,
+            "Invalid cave floor/ceiling interval",
+        )?;
+    }
+    length(files, "small-cave-groups.bin", pairs_count)?;
+    length(files, "small-cave-surface-groups.bin", PIXELS)?;
+    for name in ["small-cave-groups.bin", "small-cave-surface-groups.bin"] {
+        fail(
+            files[name].iter().all(|g| *g <= 15),
+            "Invalid small cave group",
+        )?;
+    }
+    let surface = &files["depth-surface.bin"];
+    let ceilings = &files["small-cave-surface-ceilings.bin"];
+    for (i, group) in files["small-cave-surface-groups.bin"].iter().enumerate() {
+        if *group > 0 {
+            let floor = f32::from_le_bytes(surface[i * 4..i * 4 + 4].try_into().unwrap());
+            let ceiling = f32::from_le_bytes(ceilings[i * 4..i * 4 + 4].try_into().unwrap());
+            fail(
+                floor.is_finite() && ceiling.is_finite() && ceiling >= floor,
+                "Invalid open-floor cave heights",
+            )?;
+        }
+    }
+    length(files, "lifepod-start-mask.bin", 512 * 512)?;
+    for name in ["lifepod-start-mask.bin", "mvb-placement-mask.bin"] {
+        fail(
+            files[name].iter().all(|v| *v <= 1),
+            format!("Invalid binary mask in {name}"),
+        )?;
+    }
+    #[derive(Deserialize)]
+    struct Mask {
+        width: usize,
+        height: usize,
+        world_size: f32,
+        origin_xz: [f32; 2],
+        mask_orientation: String,
+    }
+    let mask: Mask = json(files, "mvb-placement.json")?;
+    fail(
+        mask.width > 0
+            && mask.height > 0
+            && mask.width <= 4096
+            && mask.height <= 4096
+            && mask.world_size.is_finite()
+            && mask.world_size > 0.0
+            && mask.mask_orientation == "row0-maxZ",
+        "Invalid vehicle bay map metadata",
+    )?;
+    coordinates(mask.origin_xz, "vehicle bay map")?;
+    length(files, "mvb-placement-mask.bin", mask.width * mask.height)?;
+    #[derive(Deserialize)]
+    struct Footprint {
+        polygons: Vec<Vec<[f32; 2]>>,
+        intact_polygons: Vec<Vec<[f32; 2]>>,
+    }
+    let shape: Footprint = json(files, "aurora-shape.json")?;
+    fail(
+        !shape.polygons.is_empty() && !shape.intact_polygons.is_empty(),
+        "Missing Aurora outline",
+    )?;
+    for ring in shape.polygons.iter().chain(&shape.intact_polygons) {
+        fail(ring.len() >= 3, "Invalid Aurora outline ring")?;
+        coordinates(ring.iter().flatten().copied(), "Aurora outline")?;
+    }
+    #[derive(Deserialize)]
+    struct Site {
+        id: String,
+        kind: String,
+        name: String,
+        position_xyz: [f32; 3],
+        prefab: String,
+        source: String,
+        properties: BTreeMap<String, String>,
+    }
+    #[derive(Deserialize)]
+    struct Sites {
+        sites: Vec<Site>,
+    }
+    let sites: Sites = json(files, "overlay-sites.json")?;
+    for site in sites.sites {
+        coordinates(site.position_xyz, "overlay site")?;
+        fail(
+            !site.id.is_empty() && !site.kind.is_empty(),
+            "Invalid overlay site identifier",
+        )?;
+        let _ = (site.name, site.prefab, site.source, site.properties);
+    }
+    #[derive(Deserialize)]
+    struct Radius {
+        center_xyz: [f32; 3],
+        start_radius: f32,
+        max_radius: f32,
+    }
+    #[derive(Deserialize)]
+    struct Explosion {
+        center_xyz: [f32; 3],
+        damage_radius: f32,
+        force_radius: f32,
+    }
+    #[derive(Deserialize)]
+    struct Hazards {
+        radiation: Radius,
+        explosion: Explosion,
+    }
+    let hazards: Hazards = json(files, "aurora-hazards.json")?;
+    coordinates(hazards.radiation.center_xyz, "radiation center")?;
+    coordinates(hazards.explosion.center_xyz, "explosion center")?;
+    fail(
+        [
+            hazards.radiation.start_radius,
+            hazards.radiation.max_radius,
+            hazards.explosion.damage_radius,
+            hazards.explosion.force_radius,
+        ]
+        .into_iter()
+        .all(|r| r.is_finite() && r >= 0.0)
+            && hazards.radiation.max_radius >= hazards.radiation.start_radius,
+        "Invalid hazard radius",
+    )?;
+    #[derive(Deserialize)]
+    struct Route {
+        name: String,
+        points_xyz: Vec<[f32; 3]>,
+    }
+    #[derive(Deserialize)]
+    struct Routes {
+        paths: Vec<Route>,
+    }
+    let routes: Routes = json(files, "sea-treader-paths.json")?;
+    for route in routes.paths {
+        fail(
+            !route.name.is_empty() && route.points_xyz.len() >= 2,
+            "Invalid Sea Treader route",
+        )?;
+        coordinates(route.points_xyz.into_iter().flatten(), "Sea Treader route")?;
+    }
+    let stats: Value = json(files, "tech-info.json")?;
+    fail(
+        stats["by_entity"].is_object() && stats["by_tech"].is_object(),
+        "Invalid TechType information tables",
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> BTreeMap<String, Box<[u8]>> {
+        let mut files = BTreeMap::new();
+        let mut put = |name: &str, value: Value| {
+            files.insert(
+                name.to_string(),
+                serde_json::to_vec(&value).unwrap().into_boxed_slice(),
+            );
+        };
+        put(
+            "metadata.json",
+            serde_json::json!({"width":1024,"height":1024,"world_size":4096.0,"origin":[0,0,0],"biomes":["void"],"types":[{"id":"fixture","name":"Fixture","tech":"","prefab":"Fixture.prefab"}],"sources":["fixture"],"slot_biomes":{},"candidates":{}}),
+        );
+        put(
+            "catalog.json",
+            serde_json::json!({"fixture":{"name":"Fixture","kind":"Other","original_name":"Fixture"}}),
+        );
+        put(
+            "object-capabilities.json",
+            serde_json::json!({"fixture":{"Pickupable":null,"Scannable":null,"Interactive":null,"Item":null,"PDA":false,"DataBox":false,"Fragment":false,"Fauna":false,"Flora":false,"Scenery":true,"Technical":false}}),
+        );
+        put(
+            "entity-identifiers.json",
+            serde_json::json!({"fixture":{"tech_name":null,"tech_id":null}}),
+        );
+        put(
+            "cave-batches.json",
+            serde_json::json!([{"batch":[0,0,0],"biome":"fixture","layer":null}]),
+        );
+        put(
+            "tech-info.json",
+            serde_json::json!({"by_entity":{},"by_tech":{}}),
+        );
+        put(
+            "aurora-shape.json",
+            serde_json::json!({"polygons":[[[0,0],[1,0],[0,1]]],"intact_polygons":[[[0,0],[1,0],[0,1]]]}),
+        );
+        put("overlay-sites.json", serde_json::json!({"sites":[]}));
+        put(
+            "aurora-hazards.json",
+            serde_json::json!({"radiation":{"center_xyz":[0,0,0],"start_radius":1,"max_radius":2},"explosion":{"center_xyz":[0,0,0],"damage_radius":1,"force_radius":2}}),
+        );
+        put("sea-treader-paths.json", serde_json::json!({"paths":[]}));
+        put(
+            "mvb-placement.json",
+            serde_json::json!({"width":2,"height":2,"world_size":4096,"origin_xz":[0,0],"mask_orientation":"row0-maxZ"}),
+        );
+        for name in [
+            "depth-islands.bin",
+            "depth-surface.bin",
+            "depth-jellyshroom.bin",
+            "depth-lost-river.bin",
+            "depth-ilz.bin",
+            "depth-lava-lakes.bin",
+            "small-cave-surface-ceilings.bin",
+        ] {
+            files.insert(name.into(), vec![0; PIXELS * 4].into_boxed_slice());
+        }
+        for (name, size) in [
+            ("objects.bin", 0),
+            ("slots.bin", 0),
+            ("biomes.bin", PIXELS),
+            ("small-cave-surface-groups.bin", PIXELS),
+            ("lifepod-start-mask.bin", 512 * 512),
+            ("mvb-placement-mask.bin", 4),
+            ("small-cave-groups.bin", 1),
+        ] {
+            files.insert(name.into(), vec![0; size].into_boxed_slice());
+        }
+        let mut offsets = vec![0; (PIXELS + 1) * 4];
+        for b in offsets[4..].chunks_exact_mut(4) {
+            b.copy_from_slice(&1u32.to_le_bytes());
+        }
+        files.insert(
+            "cave-interval-offsets.bin".into(),
+            offsets.into_boxed_slice(),
+        );
+        files.insert(
+            "cave-intervals.bin".into(),
+            [-10.0f32, 0.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        files
+    }
+    #[test]
+    fn rejects_malformed_indexes_and_cave_offsets_before_installing_cache() {
+        let mut files = fixture();
+        assert!(validate_files(&files).is_ok());
+        files.get_mut("cave-interval-offsets.bin").unwrap()[0] = 1;
+        assert!(validate_files(&files).unwrap_err().contains("offsets"));
+        files.get_mut("cave-interval-offsets.bin").unwrap()[0] = 0;
+        files.get_mut("biomes.bin").unwrap()[0] = 2;
+        assert!(validate_files(&files).unwrap_err().contains("biome index"));
+    }
+    #[test]
+    fn rejects_invalid_shapes_coordinates_flags_and_masks() {
+        let mut files = fixture();
+        for (name, replacement, expected) in [
+            ("metadata.json", br#"{"width":1}"#.to_vec(), "metadata.json"),
+            ("catalog.json", b"{}".to_vec(), "Catalog"),
+            (
+                "entity-identifiers.json",
+                br#"{"fixture":{"tech_name":null,"tech_id":-1}}"#.to_vec(),
+                "identifier",
+            ),
+            ("object-capabilities.json", b"[]".to_vec(), "capabilities"),
+            (
+                "depth-surface.bin",
+                f32::INFINITY.to_le_bytes().repeat(PIXELS),
+                "Infinite height",
+            ),
+            (
+                "cave-intervals.bin",
+                [0.0f32, -10.0]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect(),
+                "floor/ceiling",
+            ),
+            ("small-cave-groups.bin", vec![16], "cave group"),
+            ("lifepod-start-mask.bin", vec![2; 512 * 512], "binary mask"),
+            ("mvb-placement-mask.bin", vec![0; 3], "size"),
+            (
+                "aurora-shape.json",
+                br#"{"polygons":[[[0,0]]],"intact_polygons":[[[0,0],[1,0],[0,1]]]}"#.to_vec(),
+                "outline ring",
+            ),
+            (
+                "sea-treader-paths.json",
+                br#"{"paths":[{"name":"Test","points_xyz":[]}]}"#.to_vec(),
+                "route",
+            ),
+            (
+                "tech-info.json",
+                br#"{"by_entity":[],"by_tech":{}}"#.to_vec(),
+                "information",
+            ),
+            ("objects.bin", vec![0], "record"),
+            ("slots.bin", vec![0], "record"),
+        ] {
+            let previous = files
+                .insert(name.into(), replacement.into_boxed_slice())
+                .unwrap();
+            let error = validate_files(&files).unwrap_err();
+            assert!(
+                error.to_lowercase().contains(&expected.to_lowercase()),
+                "{name}: {error}"
+            );
+            files.insert(name.into(), previous);
+        }
+        files.get_mut("small-cave-surface-groups.bin").unwrap()[0] = 1;
+        files.get_mut("small-cave-surface-ceilings.bin").unwrap()[..4]
+            .copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(validate_files(&files).unwrap_err().contains("open-floor"));
+    }
+    #[test]
+    fn cache_validation_reports_missing_file_and_preserves_global_state() {
+        let _guard = LOAD_LOCK.lock().unwrap();
+        let root =
+            std::env::temp_dir().join(format!("atlas-distribution-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let before = loaded_directory().map(Path::to_path_buf);
+        assert!(
+            validate_directory(&root)
+                .unwrap_err()
+                .contains("metadata.json")
+        );
+        assert_eq!(loaded_directory().map(Path::to_path_buf), before);
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn validates_synthetic_cache_without_any_game_install_or_exports() {
+        let root =
+            std::env::temp_dir().join(format!("atlas-distribution-fixture-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, data) in fixture() {
+            std::fs::write(root.join(name), data).unwrap();
+        }
+        assert!(validate_directory(&root).is_ok());
+        std::fs::write(root.join("manifest.json"), br#"{"schema_version":999}"#).unwrap();
+        assert!(
+            validate_directory(&root)
+                .unwrap_err()
+                .contains("manifest schema")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

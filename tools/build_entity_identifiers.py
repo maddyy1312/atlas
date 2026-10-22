@@ -1,0 +1,32 @@
+"""Resolve symbolic/numeric TechTypes from game metadata or exact prefab-root tags."""
+from pathlib import Path
+from game_layout import game_root,bundle_dir,find_bundle,dotnet
+import json,re,hashlib
+from extract_object_capabilities import dump,scalar,goid
+BASE=Path(__file__).resolve().parents[1];ROOT=BASE
+
+def build():
+ meta=json.loads((BASE/'data/metadata.json').read_text())
+ enum={int(value):name for name,value in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(),re.M)};by_name={v:k for k,v in enum.items()}
+ result={};cache={};counts={'metadata':0,'prefab_root':0,'unknown':0}
+ for e in meta['types']:
+  tech=e['tech'];value=by_name.get(tech);source='metadata'
+  if value is None:
+   stem=Path(e['prefab']).stem.lower()
+   if stem not in cache:
+    components=[]
+    for name in ['capability-prefabs','tech-prefabs','poi-targets','poi-prefabs']:
+     folder=ROOT/'work'/name/stem
+     if (folder/'assets.xml').exists():components=dump(folder) or [];break
+    cache[stem]=components
+   components=cache[stem]
+   roots={goid(text) for name,text,_ in components if name=='PrefabIdentifier' and scalar(text,'classId')==e['id']}
+   value=next((scalar(text,'type') for name,text,_ in components if name=='TechTag' and goid(text) in roots and scalar(text,'m_Enabled')!=0),None)
+   tech=enum.get(value);source='prefab_root' if tech else 'unknown'
+  if not tech or value==0:tech=None;value=None;source='unknown'
+  counts[source]+=1
+  result[e['id']]={'tech_name':tech,'tech_id':value,'prefab_id':e['id'],'source':source}
+ (BASE/'data/entity-identifiers.json').write_text(json.dumps(result,indent=2)+'\n')
+ (BASE/'evidence/entity-identifiers-method.json').write_text(json.dumps({'method':'Symbolic names and numeric IDs from the supplied game TechType enum and world metadata, with exact-root enabled TechTag fallback from existing AssetStudio dumps. Missing/None TechTypes remain unknown; prefab UUIDs are shown explicitly as prefab IDs rather than TechType IDs.','counts':counts,'enum_sha256':hashlib.sha256((BASE/'evidence/TechType.cs').read_bytes()).hexdigest()},indent=2)+'\n')
+ print(counts)
+if __name__=='__main__':build()
