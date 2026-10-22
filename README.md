@@ -1,3 +1,5 @@
+<small>This is AI slop</small>
+
 # Atlas 1.0
 
 An interactive Subnautica world atlas with terrain depth, biome and cave maps, searchable objects, possible spawn slots, exploration overlays, and personal markers.
