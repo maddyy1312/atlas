@@ -4,6 +4,7 @@ from game_layout import game_root,bundle_dir,find_bundle,dotnet
 import argparse,concurrent.futures,json,os,subprocess
 BASE=Path(__file__).resolve().parents[1];ROOT=BASE
 
+# Prepare local component evidence for classification; no game code is executed by this stage.
 def prepare(game, assetstudio):
  meta=json.loads((BASE/'data/metadata.json').read_text());bundles=bundle_dir(game)
  stems={Path(e['prefab']).stem.lower() for e in meta['types']};stems.update(['precursor_dgrabandonedbase_key','precursorkey_orange'])

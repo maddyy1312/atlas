@@ -1,3 +1,4 @@
+from test_support import data_file, evidence_file
 from pathlib import Path
 import json,subprocess,tempfile,struct,unittest,array,sys
 from build_small_caves import group,NAMES
@@ -10,7 +11,7 @@ class SmallCavesTests(unittest.TestCase):
   self.assertEqual(group('Mountains_IslandCaveFloor'),13)
   for name in ['JellyshroomCaves_CaveFloor','LostRiver_Corridor_Ground','SkeletonCave_Ground','BonesField_Cave_Ground','InactiveLavaZone_Chamber_Floor','ActiveLavaZone_Chamber_Floor']:self.assertEqual(group(name),0)
  def test_sampled_evidence_has_every_displayed_family(self):
-  report=json.loads((BASE/'data/small-caves-report.json').read_text())
+  report=json.loads((data_file('small-caves-report.json')).read_text())
   self.assertEqual(report['names'],NAMES)
   self.assertTrue(all(v>0 for v in report['interval_counts'].values()))
   self.assertGreater(report['open_floor_pixels']['Sparse Reef Deep'],0)

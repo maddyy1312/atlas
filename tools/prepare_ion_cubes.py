@@ -6,6 +6,7 @@ parser=argparse.ArgumentParser();parser.add_argument('game',type=Path);parser.ad
 base=args.game;bundles=bundle_dir(base);cli=str(args.assetstudio)
 ROOT=Path(__file__).resolve().parents[1]
 selected=[p for p in bundles.glob('*.bundle') if p.name.startswith(('ioncrystalpedestal.','ioncrystalpedestal_small.','ioncrystalpedestal_cache1.','precursor_lavacastlebase_ioncrystalpedestal.','precursor_lavacastlebase_drillable_ioncrystalpedestal.','precursorioncrystalmatrix.','drillableprecursorioncrystal.'))]
+# Export dependencies with each prefab so nested placeholder references can be resolved offline.
 def dump(p):
  stem=p.name.split('.prefab_')[0];dst=ROOT/'work/ion-prefabs'/stem;dst.parent.mkdir(parents=True,exist_ok=True)
  if (dst/'assets.xml').exists():return

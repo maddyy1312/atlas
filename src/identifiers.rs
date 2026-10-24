@@ -1,3 +1,4 @@
+//! Resolve display names and optional TechType identifiers from imported metadata.
 use std::collections::BTreeMap;
 use subnautica_atlas::Entity;
 #[derive(serde::Deserialize)]
@@ -39,6 +40,7 @@ impl Names {
             format!("{prefab} [Prefab ID: {}]", entity.id)
         }
     }
+    // Use the same naming mode for map inspectors, lists, and saved-object indexes.
     pub fn label(&self, entity: &Entity) -> String {
         if self.show_techtype {
             self.internal(entity)

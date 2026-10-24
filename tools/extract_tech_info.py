@@ -28,11 +28,13 @@ def scalar(s,k):
 def goid(s):
  m=re.search(r'PPtr<GameObject> m_GameObject\n\t\tint m_FileID = 0\n\t\tSInt64 m_PathID = (-?\d+)',s)
  return int(m[1]) if m else None
+# Collect repeated extracted values without replacing evidence already recorded for a property.
 def add(d,k,v):
  if v is None:return
  if isinstance(v,float):v=float(f'{v:.6g}')
  if isinstance(v,bool):v='Yes' if v else 'No'
  v=str(v)
+ if not v.strip():return  # Missing serialized lists are unknown, not a blank property row.
  if k not in d:d[k]=v
  elif v not in d[k].split(' / '):d[k]+=' / '+v
 BYTECH={};BYENTITY={};EVIDENCE={};used=set()

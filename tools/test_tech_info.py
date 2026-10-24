@@ -1,3 +1,4 @@
+from test_support import data_file, evidence_file
 """Validate extracted game statistics and links without requiring the game."""
 from pathlib import Path
 import json,unittest
@@ -5,7 +6,7 @@ BASE=Path(__file__).resolve().parents[1]
 class TechInfoTests(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
-  cls.data=json.loads((BASE/'data/tech-info.json').read_text());cls.meta=json.loads((BASE/'data/metadata.json').read_text())
+  cls.data=json.loads((data_file('tech-info.json')).read_text());cls.meta=json.loads((data_file('metadata.json')).read_text())
  def entity(self,tech):
   entity=next(e for e in self.meta['types'] if e['tech']==tech)
   return self.data['by_entity'][entity['id']]
@@ -14,7 +15,7 @@ class TechInfoTests(unittest.TestCase):
   for table in ('by_entity','by_tech'):
    for key,values in self.data[table].items():
     self.assertIsInstance(key,str);self.assertTrue(key)
-    for prop,value in values.items():self.assertIsInstance(prop,str);self.assertIsInstance(value,str);self.assertTrue(value)
+    for prop,value in values.items():self.assertIsInstance(prop,str);self.assertIsInstance(value,str);self.assertTrue(value or prop=='Deposit resources') # Legacy caches used blank for an unspecified deposit list.
  def test_health_and_scan(self):
   self.assertEqual(self.entity('Peeper')['Health'],'20')
   self.assertEqual(self.entity('Stalker')['Health'],'300')

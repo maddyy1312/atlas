@@ -34,6 +34,7 @@ for p in DUMP.rglob('Transform*.txt'):
  try:d=json.loads(p.read_text())
  except (ValueError,KeyError):continue
  if 'm_PathID'in d:trans[d['m_PathID']]=(d,p)
+# Read constructor spawn offsets and verify that their exported parent transforms are identity.
 def point(id):
  d,p=trans[id];source.append(p)
  vec=lambda key:[d[key][n] for n in 'XYZ']

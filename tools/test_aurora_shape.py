@@ -1,3 +1,4 @@
+from test_support import data_file, evidence_file
 """Analytic coordinate/projection tests and bundled Aurora geometry integrity."""
 from pathlib import Path
 import json,math,tempfile,unittest
@@ -28,7 +29,7 @@ class AuroraShapeTests(unittest.TestCase):
    self.assertEqual(ts[1]['m_LocalPosition']['X'],764)
    self.assertEqual(gs[20]['m_Name'],'Aurora')
  def test_bundled_both_states_and_transform_evidence(self):
-  d=json.loads((BASE/'data/aurora-shape.json').read_text())
+  d=json.loads((data_file('aurora-shape.json')).read_text())
   for key,state in [('polygons','exploded'),('intact_polygons','intact')]:
    self.assertTrue(d[key]);self.assertTrue(all(len(r)>=4 and r[0]==r[-1] for r in d[key]))
    self.assertTrue(all(math.isfinite(x) and math.isfinite(z) for r in d[key] for x,z in r))

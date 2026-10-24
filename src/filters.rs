@@ -1,3 +1,4 @@
+//! Shared OR-based capability filters used by object lists and biome summaries.
 use std::collections::BTreeSet;
 use subnautica_atlas::{Entity, Kind, kind};
 
@@ -39,6 +40,7 @@ impl TypeFilters {
         }
         options
     }
+    // An empty selection admits everything; selected capabilities are combined with OR.
     pub fn matches(&self, entity: &Entity) -> bool {
         self.selected.is_empty()
             || self.selected.iter().any(|key| {

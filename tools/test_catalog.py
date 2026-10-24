@@ -1,10 +1,11 @@
+from test_support import data_file, evidence_file
 from pathlib import Path
 import unittest,json
 from build_catalog import build,category
 BASE=Path(__file__).resolve().parents[1]
 class CatalogTests(unittest.TestCase):
  def test_all_objects_and_flora_exclusions(self):
-  meta=json.loads((BASE/'data/metadata.json').read_text());c=json.loads((BASE/'data/catalog.json').read_text())
+  meta=json.loads((data_file('metadata.json')).read_text());c=json.loads((data_file('catalog.json')).read_text())
   self.assertEqual(set(c),{e['id'] for e in meta['types']})
   for e in meta['types']:
    p=e['prefab'].lower();k=c[e['id']]['kind']

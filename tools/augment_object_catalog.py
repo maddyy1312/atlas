@@ -17,6 +17,7 @@ def database():
   key,offset=w.msg(b,offset);value,offset=w.msg(b,offset);result[key.decode()]=value.decode()
  return result
 
+# Resolve the prefab root TechTag rather than mistaking a nested child for the parent object.
 def root_tech(folder,cid):
  data=load_dump(folder)
  if not data:return ''

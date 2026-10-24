@@ -20,26 +20,29 @@ import tempfile
 import zipfile
 from bootstrap_tools import CATALOG, Reporter, download, unpack, rid, SetupError
 ROOT = Path(__file__).resolve().parents[1]
-APP_NAME = 'Atlas 1.0'
+APP_NAME = 'Atlas'
 VERSION = '1.0.0'
 DATA_FILES = {
- 'metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
+ 'encyclopedia-details.json','encyclopedia-textures.json','encyclopedia-models.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','encyclopedia.json','crafting-icons.json','event-audio.json','metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
  'tech-info.json','overlay-sites.json','aurora-hazards.json','aurora-shape.json',
  'sea-treader-paths.json','mvb-placement.json','cave-batches.json',
- 'objects.bin','slots.bin','biomes.bin','lifepod-start-mask.bin','mvb-placement-mask.bin',
+ 'terrain.bin','objects.bin','slots.bin','biomes.bin','lifepod-start-mask.bin','mvb-placement-mask.bin',
  'cave-intervals.bin','cave-interval-offsets.bin','small-cave-groups.bin',
  'small-cave-surface-groups.bin','small-cave-surface-ceilings.bin',
 }
 BINARY_SENTINELS = [b'"slot_biomes": {', b'"candidates": {', b'"original_name": "Rudimentary Tablet"', b'CellsCache/baked-batch-cells-11-13-14.bin']
-EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv'}
+EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d'}
 
 def audit_tree(root, executable=None):
     errors=[]; files=[]
     for p in Path(root).rglob('*'):
         if not p.is_file(): continue
         relative=p.relative_to(root); files.append(str(relative))
+        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio']):errors.append(str(relative))
+        if any(part.lower()=='fmodstudio.bundle' for part in relative.parts) or p.name.lower() in ['fmodstudio','fmodstudio.dll','fmod.dll','fmodunity.dll','libfmodstudio.so','libfmod.so']:errors.append(str(relative))
+        if p.name in {'gameinfo.json','scene-objects.bin','global-objects.bin'} or 'CellsCache' in relative.parts:errors.append(str(relative))
         if p.name in DATA_FILES or p.name.startswith('depth-') and p.suffix=='.bin':errors.append(str(relative))
-        if p.name in ['Assembly-CSharp.dll','Assembly-CSharp-firstpass.dll'] or p.suffix.lower() in ['.bundle','.assets','.obj']:errors.append(str(relative))
+        if p.name in ['Assembly-CSharp.dll','Assembly-CSharp-firstpass.dll','UnityEngine.dll','UnityEngine.CoreModule.dll'] or p.suffix.lower() in ['.bundle','.assets','.obj','.atlasmesh','.optoctrees','.bank','.wav','.ogg','.mp3','.fsb']:errors.append(str(relative))
         if p.suffix.lower() in ['.png','.jpg','.jpeg'] and 'runtime' not in relative.parts:
             authored_icon=ROOT/'assets/atlas-icon.png'
             if p.name!='atlas-icon.png' or not authored_icon.is_file() or p.read_bytes()!=authored_icon.read_bytes():errors.append(str(relative))
@@ -84,7 +87,7 @@ def compile_rasterizers(target, compiler, platform_id):
     target.mkdir(parents=True,exist_ok=True)
     compiler=compiler or shutil.which('clang++') or shutil.which('g++') or shutil.which('c++') or shutil.which('cl')
     if not compiler:raise SetupError('A C++17 compiler is required on the release build machine.')
-    for name in ['raster_mesh_depth','raster_cave_intervals','build_small_caves']:
+    for name in ['raster_mesh_depth','raster_cave_intervals','build_small_caves','build_view_mesh']:
         output=target/(name+('.exe' if platform_id.startswith('win-') else ''))
         if Path(compiler).stem.lower()=='cl':command=[compiler,'/nologo','/std:c++17','/O2','/EHsc',str(ROOT/'tools'/f'{name}.cpp'),'/Fe:'+str(output)]
         else:command=[compiler,'-O3','-std=c++17',str(ROOT/'tools'/f'{name}.cpp'),'-o',str(output)]
@@ -110,6 +113,32 @@ def prepare_schema(source, assetstudio):
     subprocess.run(['dotnet','publish',str(ROOT/'importer/SchemaProbe/SchemaProbe.csproj'),'-c','Release','-o',str(published),'-p:MonoCecilPath='+str(cecil)],check=True)
     return published
 
+TERRAIN_HELPER_FILES = ('TerrainProbe.dll', 'TerrainProbe.deps.json', 'TerrainProbe.runtimeconfig.json')
+
+def prepare_terrain(source, game_managed):
+    if source:
+        published = Path(source)
+    else:
+        published = ROOT / 'importer/TerrainProbe/published'
+        if not all((published / name).is_file() for name in TERRAIN_HELPER_FILES):
+            if not game_managed:
+                raise SetupError('Provide --terrain-probe-dir with the published TerrainProbe helper, or --game-managed to build it. Game assemblies are compile-time inputs and are never bundled.')
+            managed = Path(game_managed).expanduser().resolve()
+            for name in ('Assembly-CSharp-firstpass.dll', 'UnityEngine.CoreModule.dll', 'UnityEngine.dll'):
+                if not (managed / name).is_file():
+                    raise SetupError('Missing terrain build reference: ' + name)
+            subprocess.run(['dotnet', 'publish', str(ROOT / 'importer/TerrainProbe/TerrainProbe.csproj'), '-c', 'Release', '-o', str(published), '-p:GameManaged=' + str(managed)], check=True)
+    for name in TERRAIN_HELPER_FILES:
+        if not (published / name).is_file():
+            raise SetupError('Incomplete TerrainProbe publish output: ' + name)
+    return published
+
+def copy_terrain_helper(source, target):
+    # Strict allowlist: never copy dependencies from the selected game's Managed directory.
+    target.mkdir(parents=True, exist_ok=True)
+    for name in TERRAIN_HELPER_FILES:
+        shutil.copy2(source / name, target / name)
+
 def archive(root, destination):
     with zipfile.ZipFile(destination,'w',zipfile.ZIP_DEFLATED,compresslevel=6,strict_timestamps=False) as z:
         for p in sorted(root.rglob('*')):
@@ -126,6 +155,7 @@ def build(args):
     for marker in BINARY_SENTINELS:
         if marker in binary.read_bytes():raise SetupError('The executable still contains a game dataset; refusing to package it.')
     schema=prepare_schema(args.schema_probe_dir,args.assetstudio)
+    terrain=prepare_terrain(getattr(args,"terrain_probe_dir",None),getattr(args,"game_managed",None))
     with tempfile.TemporaryDirectory(prefix='atlas-clean-package-',dir=output) as temporary:
         temp=Path(temporary)
         if platform_id.startswith('osx-'):
@@ -144,6 +174,7 @@ def build(args):
             if p.is_file() and p.suffix in ['.dll','.json']:shutil.copy2(p,target/p.name)
         for required in ['SchemaProbe.dll','Mono.Cecil.dll','ICSharpCode.Decompiler.dll','SchemaProbe.runtimeconfig.json']:
             if not (target/required).is_file():raise SetupError('Incomplete SchemaProbe publish output: '+required)
+        copy_terrain_helper(terrain, resources/'terrain-probe')
         compile_rasterizers(resources/'bin',args.cxx,platform_id)
         if not args.no_bundle_python:python_runtime(resources/'runtime/python',platform_id,output/'.tool-downloads')
         shutil.copy2(ROOT/'README.md',resources/'README.md')
@@ -155,18 +186,19 @@ def build(args):
         final=output/package.name
         if final.exists():shutil.rmtree(final)
         shutil.copytree(package,final,symlinks=True)
-        archive(final,output/f'Atlas-1.0-{platform_id}.zip')
+        archive(final,output/f'Atlas-{platform_id}.zip')
         # Separate source artifact: authored source, rules, and license material only.
         source=temp/'atlas-distribution';source.mkdir()
         for name in ['Cargo.toml','Cargo.lock','README.md','build.rs','.gitignore','.gitattributes']:
             shutil.copy2(ROOT/name,source/name)
         for folder in ['src','tools','importer','distribution','assets']:copy_sources(ROOT/folder,source/folder,native=False)
         audit_tree(source)
-        archive(source,output/'Atlas-1.0-source.zip')
+        archive(source,output/'Atlas-source.zip')
     print(json.dumps({'event':'packaged','directory':str(final),'audit':str(output/'release-audit.json')}))
 
+# Assemble authored resources and tool runtimes, then audit the result before producing release archives.
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary');p.add_argument('--output');p.add_argument('--platform',choices=list(CATALOG['python']['runtimes']));p.add_argument('--cxx');p.add_argument('--schema-probe-dir');p.add_argument('--assetstudio');p.add_argument('--no-bundle-python',action='store_true')
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary');p.add_argument('--output');p.add_argument('--platform',choices=list(CATALOG['python']['runtimes']));p.add_argument('--cxx');p.add_argument('--schema-probe-dir');p.add_argument('--terrain-probe-dir');p.add_argument('--game-managed');p.add_argument('--assetstudio');p.add_argument('--no-bundle-python',action='store_true')
     args=p.parse_args()
     try:build(args)
     except (SetupError,OSError,subprocess.CalledProcessError) as error:print(str(error),file=sys.stderr);return 1

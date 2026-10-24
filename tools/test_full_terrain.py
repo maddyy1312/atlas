@@ -1,0 +1,90 @@
+"""Validate the bounded mesher/rasterizer protocol without redistributing game fixtures."""
+import argparse
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from extract_full_terrain import extract
+
+
+class FullTerrainTests(unittest.TestCase):
+    def options(self, root, bad=False):
+        helper = root / 'helper.py'
+        helper.write_text('''import json,pathlib,sys
+folder=pathlib.Path(sys.argv[2])
+for i in range(2):
+ assert not list(folder.glob('*.atlasmesh')), 'Previous mesh was retained'
+ mesh=folder/f'batch-{i}.atlasmesh';mesh.write_bytes(b'test')
+ print(json.dumps(dict(file=str(mesh),batch=i+1,batches=2,triangles=(i+1)*8)),flush=True)
+ assert input()=='next'
+''')
+        consumer = root / 'consumer'
+        consumer.write_text('''import json,pathlib,sys
+for line in sys.stdin:
+ file=line.rstrip('\\n')
+ assert pathlib.Path(file).is_file()
+ print(json.dumps({'consumed':''' + ("'wrong-file'" if bad else 'file') + '''}),flush=True)
+''')
+        consumer.chmod(0o755)
+        return argparse.Namespace(work=root/'work', output=root/'output', dotnet=sys.executable,
+                                  helper=helper, game=root, metadata=root/'metadata.json',
+                                  tags=root/'tags.tsv', resolution=1024, batch=None,
+                                  depth_rasterizer=consumer, cave_rasterizer=consumer)
+
+    def test_each_batch_is_consumed_by_both_readers_then_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = self.options(Path(folder))
+            real_popen = subprocess.Popen
+            def launch(command, **options):
+                if command[0] == str(args.depth_rasterizer):
+                    command = [sys.executable, *command]
+                return real_popen(command, **options)
+            with patch('extract_full_terrain.subprocess.Popen', side_effect=launch):
+                report = extract(args)
+            self.assertEqual(report['batches'], 2)
+            self.assertEqual(report['triangles'], 16)
+            self.assertEqual(list(args.work.iterdir()), [])
+            self.assertEqual(json.loads((args.output/'full-terrain-report.json').read_text()), report)
+
+    def test_wrong_acknowledgment_aborts_and_cleans_temporary_geometry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = self.options(Path(folder), bad=True)
+            real_popen = subprocess.Popen
+            def launch(command, **options):
+                if command[0] == str(args.depth_rasterizer):
+                    command = [sys.executable, *command]
+                return real_popen(command, **options)
+            with patch('extract_full_terrain.subprocess.Popen', side_effect=launch):
+                with self.assertRaisesRegex(RuntimeError, 'acknowledge'):
+                    extract(args)
+            self.assertEqual(list(args.work.iterdir()), [])
+            self.assertFalse((args.output/'full-terrain-report.json').exists())
+
+    @unittest.skipUnless(os.environ.get('ATLAS_TERRAIN_PROBE') and os.environ.get('ATLAS_TEST_GAME'),
+                         'Requires a locally published helper and installed game')
+    def test_original_game_mesher_produces_analytic_density_plane(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            metadata = root/'metadata.json';metadata.write_text('{"origin":[-2048,-3040,-2048]}')
+            process = subprocess.run([os.environ.get('ATLAS_DOTNET','dotnet'), '--roll-forward','Major',
+                                      os.environ['ATLAS_TERRAIN_PROBE'],os.environ['ATLAS_TEST_GAME'],
+                                      str(root),str(metadata),'--self-test'],check=True,capture_output=True,text=True)
+            report = json.loads(process.stdout)
+            content = (root/'flat-plane.atlasmesh').read_bytes()
+            self.assertEqual(content[:8], b'ATLASM01')
+            self.assertEqual(struct.unpack_from('<Q',content,8)[0],report['triangles'])
+            self.assertGreater(report['triangles'],0)
+            self.assertEqual(len(content),16+48*report['triangles'])
+            for row in struct.iter_unpack('<12f', content[16:]):
+                for height in (row[1],row[4],row[7]):
+                    self.assertAlmostEqual(height, report['expected_world_y'],places=4)
+                self.assertTrue(all(normal>0.99 for normal in row[9:]))
+
+
+if __name__=='__main__':
+    unittest.main()

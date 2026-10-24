@@ -1,3 +1,4 @@
+from test_support import data_file, evidence_file
 """Check authored hazard defaults, transforms and projection semantics offline."""
 from pathlib import Path
 import json,unittest
@@ -5,7 +6,7 @@ from extract_aurora_hazards import radius_after,section_radius
 BASE=Path(__file__).resolve().parents[1]
 class HazardTests(unittest.TestCase):
  @classmethod
- def setUpClass(cls):cls.data=json.loads((BASE/'data/aurora-hazards.json').read_text())
+ def setUpClass(cls):cls.data=json.loads((data_file('aurora-hazards.json')).read_text())
  def test_radiation_defaults_and_time_changes(self):
   r=self.data['radiation'];self.assertEqual((r['start_radius'],r['max_radius'],r['growth_per_second'],r['dissipation_per_second']),(675,950,.1,-.25))
   self.assertEqual(radius_after(675,2750,True,950,.1,-.25),950)

@@ -1,3 +1,4 @@
+//! Embed the Windows icon at build time; other platforms package icons separately.
 fn main() {
     println!("cargo:rerun-if-changed=assets/Atlas.ico");
     println!("cargo:rerun-if-changed=assets/Atlas.rc");

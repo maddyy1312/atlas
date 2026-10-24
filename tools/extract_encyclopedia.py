@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Extract authored PDA entries, localized paths and referenced images from local exports.
+
+PDAData is exported from main.unity using MonoBehaviour dump mode. Texture2D
+exports use assetName_pathID naming and an XML index. PPtr IDs are scoped to
+PDAData's serialized Source file; unrelated same-number textures are rejected.
+"""
+from pathlib import Path
+import argparse,hashlib,json,re,shutil,xml.etree.ElementTree as ET
+
+def jsonc(path):
+ text=path.read_text(encoding='utf-8-sig')
+ text=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],text)
+ return json.loads(text,strict=False)
+
+def entries_from_dump(text):
+ section=text.split('List`1 encyclopedia',1)[1].split('\n\tList`1 ',1)[0]
+ expected=int(re.search(r'int size = (\d+)',section)[1]);entries=[]
+ for match in re.finditer(r'^\t{3}\[\d+\]\n(.*?)(?=^\t{3}\[\d+\]\n|\Z)',section,re.M|re.S):
+  block=match[1]
+  def string(name):
+   value=re.search(r'^\s*string '+name+r' = ("(?:\\.|[^"\\])*")',block,re.M)
+   if not value:raise ValueError('Missing encyclopedia '+name)
+   return json.loads(value[1])
+  image=re.search(r'PPtr<Texture2D> image\s+int m_FileID = (-?\d+)\s+SInt64 m_PathID = (-?\d+)',block)
+  if not image:raise ValueError('Missing image pointer')
+  entries.append(dict(id=string('key'),path=string('path'),image_file=int(image[1]),image_id=int(image[2]),kind=int(re.search(r'SInt32 kind = (\d+)',block)[1])))
+ if len(entries)!=expected:raise ValueError(f'Incomplete encyclopedia array: {len(entries)}/{expected}')
+ if len({e['id'].casefold() for e in entries})!=len(entries):raise ValueError('Duplicate encyclopedia entry IDs')
+ return entries
+
+# Join authored category paths, localized text, and image references by entry identifier.
+def extract(dump,textures,language,output):
+ from PIL import Image
+ lang=jsonc(language);text=dump.read_text().replace('\r\n','\n');records=entries_from_dump(text)
+ sources=[a.findtext('Source') for a in ET.parse(dump.parent/'assets.xml').findall('Asset') if a.findtext('Name')=='PDAData']
+ if len(set(sources))!=1:raise ValueError('Expected one PDAData serialized source')
+ index={}
+ for asset in ET.parse(textures/'assets.xml').findall('Asset'):
+  if asset.findtext('Type')=='Texture2D' and asset.findtext('Source')==sources[0]:index[int(asset.findtext('PathID'))]=asset.findtext('Name')
+ output.mkdir(parents=True,exist_ok=True);images=output/'encyclopedia-images';images.mkdir(exist_ok=True)
+ entries=[]
+ for record in records:
+  key=record['id'];parts=[v for v in re.split(r'[/\\]',record['path']) if v]
+  def localized(k):
+   if k not in lang:raise ValueError('Missing game localization: '+k)
+   return lang[k]
+  entry=dict(id=key,title=localized('Ency_'+key),category=[localized('EncyPath_'+'/'.join(parts[:i+1])) for i in range(len(parts))],category_ids=parts,body=localized('EncyDesc_'+key),kind=record['kind'])
+  if record['image_id']:
+   if record['image_file']!=0:raise ValueError('External image reference requires a serialized-file resolver: '+key)
+   name=index.get(record['image_id'])
+   if name is None:raise ValueError('Missing same-source texture: '+key)
+   source=textures/f'{name} @{record["image_id"]}.png'
+   if not source.is_file():raise ValueError('Missing decoded image: '+str(source))
+   # Stable safe names do not depend on game labels or permit traversal.
+   relative='encyclopedia-images/'+hashlib.sha256(key.encode()).hexdigest()[:24]+'.png'
+   with Image.open(source) as image:
+    image.verify()
+   shutil.copy2(source,output/relative);entry['image']=relative
+  entries.append(entry)
+ result=dict(schema_version=1,language='English',entries=entries)
+ (output/'encyclopedia.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+ return result
+
+def main():
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--dump',type=Path,required=True);p.add_argument('--textures',type=Path,required=True);p.add_argument('--language',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+ data=extract(a.dump,a.textures,a.language,a.output);print(json.dumps(dict(entries=len(data['entries']),images=sum('image' in e for e in data['entries']))))
+if __name__=='__main__':main()

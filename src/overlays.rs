@@ -1,3 +1,4 @@
+//! Optional authored geometry and point overlays, independent of object selection.
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +23,6 @@ struct Hazards {
 }
 #[derive(Deserialize)]
 struct Route {
-    name: String,
     points_xyz: Vec<[f32; 3]>,
 }
 #[derive(Deserialize)]
@@ -37,6 +37,43 @@ struct BuildMap {
     origin_xz: [f32; 2],
     mask_orientation: String,
 }
+#[derive(Default, Deserialize)]
+struct WorldFeatures {
+    arches: Vec<Arch>,
+    brine_pools: Vec<BrinePool>,
+}
+#[derive(Deserialize)]
+struct Arch {
+    id: String,
+    name: String,
+    position_xyz: [f32; 3],
+    destination_xyz: Option<[f32; 3]>,
+    identifier: String,
+    #[serde(default)]
+    always_on: bool,
+    #[serde(default)]
+    endpoint_only: bool,
+    prefab: String,
+    source: String,
+}
+#[derive(Deserialize)]
+struct BrinePool {
+    id: String,
+    name: String,
+    corners_xyz: [[f32; 3]; 8],
+    acidic: bool,
+    bounds_source: String,
+    prefab: String,
+    source: String,
+}
+impl BrinePool {
+    fn center(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.corners_xyz.iter().map(|p| p[i]).sum::<f32>() / 8.0)
+    }
+}
+const ARCH_COLOR: Color32 = Color32::from_rgb(188, 133, 255);
+const BRINE_COLOR: Color32 = Color32::from_rgb(125, 235, 80);
+const BLUE_BRINE_COLOR: Color32 = Color32::from_rgb(70, 200, 240);
 #[derive(Deserialize)]
 pub struct Site {
     pub id: String,
@@ -61,18 +98,21 @@ impl Site {
         }
     }
 }
-const SITE_COLORS: [Color32; 4] = [
+const SITE_COLORS: [Color32; 6] = [
     Color32::from_rgb(255, 140, 70),
     Color32::from_rgb(90, 200, 255),
-    Color32::from_rgb(150, 255, 180),
-    Color32::from_rgb(220, 150, 255),
+    Color32::from_rgb(120, 200, 255),
+    Color32::from_rgb(255, 215, 110),
+    ARCH_COLOR,
+    BRINE_COLOR,
 ];
 #[derive(Deserialize)]
 struct Sites {
     sites: Vec<Site>,
 }
 pub struct Overlays {
-    site_enabled: [bool; 4],
+    pub marker_scale: f32,
+    selected_prefabs: BTreeSet<String>,
     pub sites: Vec<Site>,
     site_layers: Vec<usize>,
     radiation: bool,
@@ -84,12 +124,85 @@ pub struct Overlays {
     routes: Routes,
     build_map: BuildMap,
     build_texture: egui::TextureHandle,
+    features: WorldFeatures,
+    arch_layers: Vec<usize>,
+    brine_layers: Vec<usize>,
+    arches: bool,
+    brine: bool,
 }
 impl Overlays {
     pub fn new(ctx: &egui::Context, meta: &Metadata, batches: &BTreeMap<[i32; 3], String>) -> Self {
-        let sites: Sites =
+        let mut sites: Sites =
             serde_json::from_str(subnautica_atlas::assets::text("overlay-sites.json"))
                 .expect("Authored overlay sites");
+        let features: WorldFeatures =
+            subnautica_atlas::assets::optional_bytes("world-features.json")
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or_default();
+        let arch_layers = features
+            .arches
+            .iter()
+            .map(|a| classify_layer(meta, batches, a.position_xyz, None))
+            .collect();
+        let brine_layers = features
+            .brine_pools
+            .iter()
+            .map(|p| classify_layer(meta, batches, p.center(), Some("LostRiver")))
+            .collect();
+        for arch in &features.arches {
+            let mut properties = BTreeMap::from([
+                ("Teleporter identifier".into(), arch.identifier.clone()),
+                (
+                    "Location source".into(),
+                    if arch.endpoint_only {
+                        "Authored warp destination (exit point)"
+                    } else {
+                        "Serialized arch prefab"
+                    }
+                    .into(),
+                ),
+            ]);
+            if let Some(p) = arch.destination_xyz {
+                properties.insert(
+                    "Destination XYZ".into(),
+                    format!("{:.2}, {:.2}, {:.2}", p[0], p[1], p[2]),
+                );
+                properties.insert(
+                    "Activation".into(),
+                    if arch.always_on {
+                        "Always on"
+                    } else {
+                        "TeleporterManager activation by identifier"
+                    }
+                    .into(),
+                );
+            }
+            sites.sites.push(Site {
+                id: arch.id.clone(),
+                kind: "AlienArch".into(),
+                name: arch.name.clone(),
+                position_xyz: arch.position_xyz,
+                prefab: arch.prefab.clone(),
+                source: arch.source.clone(),
+                properties,
+                visit_alias: None,
+            });
+        }
+        for pool in &features.brine_pools {
+            sites.sites.push(Site {
+                id: pool.id.clone(),
+                kind: "BrinePool".into(),
+                name: pool.name.clone(),
+                position_xyz: pool.center(),
+                prefab: pool.prefab.clone(),
+                source: pool.source.clone(),
+                properties: BTreeMap::from([
+                    ("Bounds".into(), pool.bounds_source.clone()),
+                    ("Acidic".into(), pool.acidic.to_string()),
+                ]),
+                visit_alias: None,
+            });
+        }
         let site_layers = sites
             .sites
             .iter()
@@ -122,7 +235,8 @@ impl Overlays {
             egui::TextureOptions::NEAREST,
         );
         Self {
-            site_enabled: [false; 4],
+            marker_scale: 1.0,
+            selected_prefabs: BTreeSet::new(),
             sites: sites.sites,
             site_layers,
             radiation: false,
@@ -134,8 +248,14 @@ impl Overlays {
             routes,
             build_map,
             build_texture,
+            features,
+            arch_layers,
+            brine_layers,
+            arches: false,
+            brine: false,
         }
     }
+    // Share visited-state keys between overlay sites and matching static object placements.
     pub fn link_placements(
         &mut self,
         meta: &Metadata,
@@ -183,21 +303,187 @@ impl Overlays {
             || self.explosion
             || self.treaders
             || self.build_area
-            || self.site_enabled.iter().any(|v| *v))
+            || self.arches
+            || self.brine
+            || !self.selected_prefabs.is_empty())
+    }
+    /// Reuse Objects selection instead of maintaining a second set of point toggles.
+    pub fn select_prefabs(&mut self, prefabs: BTreeSet<String>) {
+        self.selected_prefabs = prefabs;
+    }
+    /// The 3D view consumes the same enabled overlays and site selections as the map.
+    pub(crate) fn append_3d(
+        &self,
+        scene: &mut crate::map3d::Scene,
+        layer: usize,
+        range: [f32; 2],
+        visible: impl Fn([f32; 3], usize) -> bool,
+    ) {
+        for (i, site) in self.sites.iter().enumerate() {
+            if !self.site_enabled(site)
+                || (layer < 6 && self.site_layers[i] != layer)
+                || !visible(site.position_xyz, self.site_layers[i])
+                || site.position_xyz[1] < range[0]
+                || site.position_xyz[1] > range[1]
+            {
+                continue;
+            }
+            let c = match site.kind.as_str() {
+                "ThermalVent" => SITE_COLORS[0],
+                "Geyser" => SITE_COLORS[1],
+                "PDA" => SITE_COLORS[2],
+                "AlienArch" => ARCH_COLOR,
+                "BrinePool" => {
+                    if site.properties.get("Acidic").is_some_and(|v| v == "false") {
+                        BLUE_BRINE_COLOR
+                    } else {
+                        BRINE_COLOR
+                    }
+                }
+                _ => SITE_COLORS[3],
+            };
+            scene.point(
+                site.position_xyz,
+                c,
+                5.0 * self.marker_scale,
+                Some(crate::Pick::Site(i)),
+            );
+        }
+        if self.radiation && layer <= 1 {
+            scene.sphere(
+                self.hazards.radiation.center_xyz,
+                self.radiation_radius,
+                Color32::from_rgb(100, 230, 100),
+            );
+        }
+        if self.explosion && layer <= 1 {
+            scene.sphere(
+                self.hazards.explosion.center_xyz,
+                self.hazards.explosion.damage_radius,
+                Color32::from_rgb(255, 100, 90),
+            );
+        }
+        if self.treaders && layer == 1 {
+            for route in &self.routes.paths {
+                for p in route.points_xyz.windows(2) {
+                    scene.line(p[0], p[1], Color32::from_rgb(255, 220, 100));
+                }
+            }
+        }
+        if self.build_area && layer == 1 {
+            let mask = subnautica_atlas::assets::bytes("mvb-placement-mask.bin");
+            let m = &self.build_map;
+            // Trace the actual exclusion-mask boundary on the water plane.
+            for z in 0..m.height {
+                for x in 0..m.width {
+                    let i = z * m.width + x;
+                    if mask[i] > 0 {
+                        continue;
+                    }
+                    let point = |x: usize, z: usize| {
+                        [
+                            m.origin_xz[0] + x as f32 * m.world_size / m.width as f32,
+                            0.0,
+                            m.origin_xz[1] + m.world_size
+                                - z as f32 * m.world_size / m.height as f32,
+                        ]
+                    };
+                    if x + 1 < m.width && mask[i + 1] > 0 {
+                        scene.line(point(x + 1, z), point(x + 1, z + 1), Color32::LIGHT_RED);
+                    }
+                    if z + 1 < m.height && mask[i + m.width] > 0 {
+                        scene.line(point(x, z + 1), point(x + 1, z + 1), Color32::LIGHT_RED);
+                    }
+                }
+            }
+        }
+        if self.arches {
+            for (i, arch) in self.features.arches.iter().enumerate() {
+                let Some(destination) = arch.destination_xyz else {
+                    continue;
+                };
+                let source_visible =
+                    self.feature_in_layer(arch.position_xyz, self.arch_layers[i], layer, range)
+                        && visible(arch.position_xyz, self.arch_layers[i]);
+                let exit_visible = self.features.arches.iter().enumerate().any(|(j, a)| {
+                    a.identifier == arch.identifier
+                        && self.feature_in_layer(a.position_xyz, self.arch_layers[j], layer, range)
+                        && visible(a.position_xyz, self.arch_layers[j])
+                });
+                if source_visible || exit_visible {
+                    scene.line(arch.position_xyz, destination, ARCH_COLOR);
+                    let delta =
+                        std::array::from_fn::<_, 3, _>(|j| destination[j] - arch.position_xyz[j]);
+                    let length = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    if length > 1.0 {
+                        let d = delta.map(|v| v / length);
+                        let tip = std::array::from_fn::<_, 3, _>(|j| {
+                            arch.position_xyz[j] + delta[j] * 0.65
+                        });
+                        let mut side = [-d[2], 0.0, d[0]];
+                        let side_length = side.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        if side_length < 0.01 {
+                            side = [1.0, 0.0, 0.0];
+                        } else {
+                            side = side.map(|v| v / side_length);
+                        }
+                        for sign in [-1.0, 1.0] {
+                            scene.line(
+                                std::array::from_fn(|j| {
+                                    tip[j] - d[j] * 12.0 + side[j] * 5.0 * sign
+                                }),
+                                tip,
+                                ARCH_COLOR,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if self.brine {
+            for (i, pool) in self.features.brine_pools.iter().enumerate() {
+                if !self.feature_in_layer(pool.center(), self.brine_layers[i], layer, range)
+                    || !visible(pool.center(), self.brine_layers[i])
+                {
+                    continue;
+                }
+                let color = if pool.acidic {
+                    BRINE_COLOR
+                } else {
+                    BLUE_BRINE_COLOR
+                };
+                for v in 0..8 {
+                    for axis in [1, 2, 4] {
+                        if v & axis == 0 {
+                            scene.line(pool.corners_xyz[v], pool.corners_xyz[v | axis], color);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn feature_in_layer(
+        &self,
+        position: [f32; 3],
+        known: usize,
+        layer: usize,
+        range: [f32; 2],
+    ) -> bool {
+        (layer >= 6 || known == layer) && position[1] >= range[0] && position[1] <= range[1]
+    }
+    fn site_enabled(&self, site: &Site) -> bool {
+        match site.kind.as_str() {
+            "AlienArch" => self.arches,
+            "BrinePool" => self.brine,
+            _ => self.selected_prefabs.contains(&site.prefab),
+        }
     }
     pub fn controls(&mut self, ui: &mut egui::Ui) {
-        for (index, (kind, label)) in [
-            ("ThermalVent", "Thermal vents"),
-            ("Geyser", "Geysers"),
-            ("PDA", "PDAs"),
-            ("DataBox", "Data boxes"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let count = self.sites.iter().filter(|s| s.kind == *kind).count();
-            ui.checkbox(&mut self.site_enabled[index],egui::RichText::new(format!("{label} ({count})")).color(SITE_COLORS[index])).on_hover_text("Recorded authored locations within the current layer and Y range. Includes wreck/base prefab placeholders. Spawning, collection and blueprint progress are not simulated.");
-        }
+        ui.add_enabled_ui(!self.features.arches.is_empty(), |ui| {
+            ui.checkbox(&mut self.arches, "Alien arches and links");
+        });
+        ui.add_enabled_ui(!self.features.brine_pools.is_empty(),|ui|{ui.checkbox(&mut self.brine,"Brine pools").on_hover_text("Game-authored acid trigger and water atmosphere bounds; green acidic, blue non-acidic. Import World features in Game data if unavailable.");});
+
         ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Manual preview of the radiation sphere's horizontal reach across all depths. Actual exposure depends on depth, protection and game state; this does not read your save. Shown on islands / surface layers.");
         if self.radiation {
             ui.add(
@@ -236,19 +522,80 @@ impl Overlays {
         view: (usize, [f32; 2]),
         visited: &BTreeSet<String>,
         visible: impl Fn([f32; 3]) -> bool,
-    ) -> (Option<(f32, usize)>, usize) {
+    ) -> (Option<(f32, usize)>, usize, BTreeSet<usize>) {
         let (layer, range) = view;
+        if self.arches {
+            for (i, arch) in self.features.arches.iter().enumerate() {
+                let Some(destination) = arch.destination_xyz else {
+                    continue;
+                };
+                if !(self.feature_in_layer(arch.position_xyz, self.arch_layers[i], layer, range)
+                    && visible(arch.position_xyz))
+                    && !self.features.arches.iter().enumerate().any(|(j, a)| {
+                        a.identifier == arch.identifier
+                            && self.feature_in_layer(
+                                a.position_xyz,
+                                self.arch_layers[j],
+                                layer,
+                                range,
+                            )
+                    })
+                {
+                    continue;
+                }
+                let a = screen(arch.position_xyz[0], arch.position_xyz[2]);
+                let b = screen(destination[0], destination[2]);
+                painter.line_segment(
+                    [a, b],
+                    Stroke::new(1.2_f32, ARCH_COLOR.gamma_multiply(0.65)),
+                );
+                let direction = b - a;
+                if direction.length() > 1.0 {
+                    let tip = a + direction * 0.65;
+                    let d = direction.normalized() * 6.0;
+                    let side = egui::vec2(-d.y, d.x) * 0.5;
+                    painter.line_segment([tip - d + side, tip], Stroke::new(1.2_f32, ARCH_COLOR));
+                    painter.line_segment([tip - d - side, tip], Stroke::new(1.2_f32, ARCH_COLOR));
+                }
+            }
+        }
+        if self.brine {
+            for (i, pool) in self.features.brine_pools.iter().enumerate() {
+                if !self.feature_in_layer(pool.center(), self.brine_layers[i], layer, range)
+                    || !visible(pool.center())
+                {
+                    continue;
+                }
+                let color = if pool.acidic {
+                    BRINE_COLOR
+                } else {
+                    BLUE_BRINE_COLOR
+                };
+                let points: Vec<_> = [2, 3, 7, 6]
+                    .iter()
+                    .map(|&i| screen(pool.corners_xyz[i][0], pool.corners_xyz[i][2]))
+                    .collect();
+                painter.add(egui::Shape::convex_polygon(
+                    points,
+                    color.gamma_multiply(0.15),
+                    Stroke::new(0.8_f32, color.gamma_multiply(0.65)),
+                ));
+            }
+        }
         let mut nearest = None;
         let mut count = 0;
+        let mut placements = BTreeSet::new();
         for (i, site) in self.sites.iter().enumerate() {
             let index = match site.kind.as_str() {
                 "ThermalVent" => 0,
                 "Geyser" => 1,
                 "PDA" => 2,
                 "DataBox" => 3,
+                "AlienArch" => 4,
+                "BrinePool" => 5,
                 _ => continue,
             };
-            if !self.site_enabled[index]
+            if !self.site_enabled(site)
                 || (layer < 6 && self.site_layers[i] != layer)
                 || !visible(site.position_xyz)
                 || site.position_xyz[1] < range[0]
@@ -261,23 +608,35 @@ impl Overlays {
                 continue;
             }
             count += 1;
+            // The site carries richer inspection data; suppress its duplicate static dot.
+            if let Some(index) = site
+                .visit_key()
+                .strip_prefix("object:")
+                .and_then(|value| value.parse().ok())
+            {
+                placements.insert(index);
+            }
             let color = if visited.contains(&site.visit_key()) {
                 Color32::GRAY
             } else {
-                SITE_COLORS[index]
+                if index == 5 && site.properties.get("Acidic").is_some_and(|v| v == "false") {
+                    BLUE_BRINE_COLOR
+                } else {
+                    SITE_COLORS[index]
+                }
             };
             if index == 0 {
                 painter.add(egui::Shape::convex_polygon(
                     vec![
-                        p + egui::vec2(0.0, -3.5),
-                        p + egui::vec2(-3.0, 2.5),
-                        p + egui::vec2(3.0, 2.5),
+                        p + egui::vec2(0.0, -3.5) * self.marker_scale,
+                        p + egui::vec2(-3.0, 2.5) * self.marker_scale,
+                        p + egui::vec2(3.0, 2.5) * self.marker_scale,
                     ],
                     color,
                     Stroke::NONE,
                 ));
             } else if index == 1 {
-                painter.circle_filled(p, 3.0, color);
+                painter.circle_filled(p, 3.0 * self.marker_scale, color);
             } else {
                 painter.rect_filled(
                     Rect::from_center_size(p, egui::vec2(5.0, if index == 2 { 7.0 } else { 5.0 })),
@@ -292,7 +651,7 @@ impl Overlays {
                 }
             }
         }
-        (nearest, count)
+        (nearest, count, placements)
     }
     pub fn paint(
         &self,
@@ -312,20 +671,18 @@ impl Overlays {
             );
         }
         if layer <= 1 {
-            for (enabled, pos, radius, color, label) in [
+            for (enabled, pos, radius, color) in [
                 (
                     self.radiation,
                     self.hazards.radiation.center_xyz,
                     self.radiation_radius,
                     Color32::from_rgb(240, 130, 240),
-                    "Radiation",
                 ),
                 (
                     self.explosion,
                     self.hazards.explosion.center_xyz,
                     self.hazards.explosion.damage_radius,
                     Color32::from_rgb(255, 100, 90),
-                    "Explosion damage",
                 ),
             ] {
                 if !enabled || radius <= 0.0 {
@@ -335,13 +692,6 @@ impl Overlays {
                 let r = radius * scale;
                 painter.circle_filled(point, r, color.gamma_multiply(0.10));
                 painter.circle_stroke(point, r, Stroke::new(1.4_f32, color));
-                painter.text(
-                    point + egui::vec2(0.0, -r + 15.0),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{label} · {radius:.0} m"),
-                    egui::FontId::proportional(12.0),
-                    color,
-                );
             }
         }
         if self.treaders && layer == 1 {
@@ -357,16 +707,7 @@ impl Overlays {
                     .map(|p| screen(p[0], p[2]))
                     .collect();
                 for p in &points {
-                    painter.circle_filled(*p, 1.5, color);
-                }
-                if let Some(p) = points.get(points.len() / 2) {
-                    painter.text(
-                        *p + egui::vec2(8.0, -10.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        route.name.replace("TreaderPath", "Sea Treader path "),
-                        egui::FontId::proportional(12.0),
-                        color,
-                    );
+                    painter.circle_filled(*p, 1.5 * self.marker_scale, color);
                 }
                 painter.add(egui::Shape::line(points, Stroke::new(1.6_f32, color)));
             }
@@ -376,6 +717,25 @@ impl Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_features_are_opt_in_and_old_cache_still_opens() {
+        if !subnautica_atlas::assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let meta: Metadata =
+            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+        let overlays = Overlays::new(&ctx, &meta, &BTreeMap::new());
+        assert!(!overlays.arches && !overlays.brine);
+        assert!(overlays.none_selected());
+        for site in overlays
+            .sites
+            .iter()
+            .filter(|s| matches!(s.kind.as_str(), "AlienArch" | "BrinePool"))
+        {
+            assert!(!overlays.site_enabled(site));
+        }
+    }
     #[test]
     fn enabled_overlays_render_finite_geometry() {
         if !subnautica_atlas::assets::test_ready() {
@@ -389,7 +749,13 @@ mod tests {
         overlays.explosion = true;
         overlays.treaders = true;
         overlays.build_area = true;
-        overlays.site_enabled = [true; 4];
+        overlays.select_prefabs(
+            overlays
+                .sites
+                .iter()
+                .map(|site| site.prefab.clone())
+                .collect(),
+        );
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 600.0))),
@@ -401,7 +767,7 @@ mod tests {
                         ui.allocate_painter(egui::vec2(580.0, 580.0), egui::Sense::hover());
                     let screen = |x: f32, z: f32| Pos2::new(300.0 + x * 0.14, 300.0 - z * 0.14);
                     overlays.paint(&painter, screen, 0.14, 1);
-                    let (_, count) = overlays.paint_sites(
+                    let (_, count, _) = overlays.paint_sites(
                         &painter,
                         screen,
                         None,
@@ -462,13 +828,7 @@ mod tests {
         let overlays = Overlays::new(&egui::Context::default(), &meta, &BTreeMap::new());
         assert!(overlays.none_selected());
         assert_eq!(overlays.routes.paths.len(), 2);
-        assert!(
-            overlays
-                .routes
-                .paths
-                .iter()
-                .all(|r| !r.name.is_empty() && r.points_xyz.len() > 2)
-        );
+        assert!(overlays.routes.paths.iter().all(|r| r.points_xyz.len() > 2));
         assert!(overlays.hazards.radiation.max_radius > overlays.hazards.radiation.start_radius);
         assert!(overlays.hazards.explosion.force_radius > overlays.hazards.explosion.damage_radius);
     }

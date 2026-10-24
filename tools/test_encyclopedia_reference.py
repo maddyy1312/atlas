@@ -1,0 +1,73 @@
+"""Reference joins, controller/actor semantics, and static models without game assets."""
+from pathlib import Path
+import base64,json,struct,sys,tempfile,unittest
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from extract_encyclopedia_details import component_rows,curve,evaluate,warper_properties,update_warper_info
+from extract_encyclopedia_prefabs import prefab_root,build_model,dependency_index,prefab_dependencies,has_external_mesh,stage_bundle,read_components
+
+class ReferenceTests(unittest.TestCase):
+ def test_pointer_ids_are_not_statistics(self):
+  rows=component_rows('MonoBehaviour Base\n\tPPtr<GameObject> target\n\t\tint m_FileID = 0\n\t\tSInt64 m_PathID = 234\n\tfloat health = 40\n')
+  self.assertEqual(rows,[{'label':'Health','value':'40'}])
+ def test_curves_use_hermite_tangents(self):
+  keys=[dict(time=0,value=10,inSlope=0,outSlope=0),dict(time=1,value=30,inSlope=0,outSlope=0)]
+  self.assertEqual(evaluate(keys,.5),20);self.assertEqual(evaluate(keys,-1),10)
+ def test_spawner_uses_actor_health_not_a_placeholder(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);(root/'Warper.cs').write_text('public const float kAttackInfectionThreshold = 0.4f;')
+   prefabs={'by_tech':{'Warper':{'scalars':{'LiveMixin':{'health':123},'ActorData':{'maxHealth':123}}},'WarperSpawner':{'scalars':{'WarperSpawner':{'warpPause':9}}}}}
+   info={'by_tech':{},'by_entity':{'spawner-id':{'Health':'incorrect'}}}
+   result=update_warper_info(info,prefabs,{'types':[{'tech':'WarperSpawner','id':'spawner-id'}]},root)
+   self.assertNotIn('Health',result['by_entity']['spawner-id'])
+   self.assertEqual(result['by_entity']['spawner-id']['Warper actor · LiveMixin · Health'],'123')
+   self.assertEqual(result['by_tech']['WarperSpawner']['Spawner · Warp pause'],'9')
+ def test_duplicate_catalog_entries_union_dependencies(self):
+  ids=['Assets/Example.prefab','Assets/Example.prefab','shared.bundle']
+  rows=[(0,0,0,0,0,0,0),(1,0,0,0,0,0,0),(2,0,-1,0,0,0,0)]
+  catalog={'m_InternalIds':ids,'m_EntryDataString':base64.b64encode(struct.pack('<i',3)+b''.join(struct.pack('<7i',*r) for r in rows)).decode(),'m_BucketDataString':base64.b64encode(struct.pack('<4i',1,0,1,2)).decode()}
+  prepared=dependency_index(catalog)
+  self.assertEqual(prefab_dependencies(catalog,'Example.prefab',prepared),['shared.bundle'])
+  with self.assertRaises(ValueError):prefab_dependencies(catalog,'Missing.prefab',prepared)
+ def test_bundle_staging_preserves_source(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);source=root/'source';source.write_bytes(b'bundle');destination=root/'destination'
+   stage_bundle(source,destination);stage_bundle(source,destination)
+   self.assertEqual(destination.read_bytes(),b'bundle');destination.unlink();self.assertEqual(source.read_bytes(),b'bundle')
+ def test_only_external_meshes_need_dependency_export(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);dump,_=self.fixture(root);self.assertFalse(has_external_mesh(dump))
+   path=dump/'3.txt';doc=json.loads(path.read_text());doc['m_Mesh']['m_FileID']=1;path.write_text(json.dumps(doc));self.assertTrue(has_external_mesh(dump))
+ def test_shared_batch_does_not_join_foreign_health_by_numeric_id(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);own=root/'own.txt';own.write_text('MonoBehaviour Base\n\tPPtr<LiveMixinData> data\n\t\tint m_FileID = 0\n\t\tSInt64 m_PathID = 99\n\tfloat health = 12\n')
+   foreign=root/'foreign.txt';foreign.write_text('MonoBehaviour Base\n\tfloat maxHealth = 777\n')
+   (root/'asset-index.json').write_text(json.dumps([[1,'Synthetic','GameObject','CAB-owned',None],[2,'LiveMixin','MonoBehaviour','CAB-owned',str(own)],[99,'LiveMixinData','MonoBehaviour','CAB-foreign',str(foreign)]]))
+   sections,values,_=read_components(root,'Synthetic',1)
+   self.assertNotIn('LiveMixinData',values);self.assertEqual(values['LiveMixin']['health'],12)
+ def fixture(self,root):
+  dump=root/'dump';meshes=root/'meshes';dump.mkdir();meshes.mkdir()
+  records=[(1,'Synthetic','GameObject',{'m_Name':'Synthetic'}),(2,'Transform','Transform',{'m_GameObject':{'m_PathID':1},'m_Father':{'m_PathID':0},'m_LocalPosition':{'X':0,'Y':0,'Z':0},'m_LocalRotation':{'X':0,'Y':0,'Z':0,'W':1},'m_LocalScale':{'X':1,'Y':1,'Z':1}}),(3,'MeshFilter','MeshFilter',{'m_GameObject':{'m_PathID':1},'m_Mesh':{'m_FileID':0,'m_PathID':4}}),(4,'Geometry','Mesh',{})]
+  rows=[]
+  for ident,name,kind,doc in records:
+   (dump/f'{ident}.txt').write_text(json.dumps(doc));rows.append(f'<Asset><Name>{name}</Name><Type>{kind}</Type><PathID>{ident}</PathID><Source>owned</Source></Asset>')
+  (dump/'assets.xml').write_text('<Assets>'+''.join(rows)+'</Assets>');(meshes/'4.obj').write_text('v 0 0 0\nv -1 0 0\nv 0 0 1\nf 1 2 3\n')
+  return dump,meshes
+ def test_model_resolves_native_root_without_techtag(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);dump,meshes=self.fixture(root);out=root/'model.bin'
+   self.assertTrue(build_model(dump,meshes,'Synthetic',99,out));raw=out.read_bytes()
+   self.assertEqual(raw[:8],b'ATLAS3D1');self.assertEqual(struct.unpack_from('<II',raw,8),(3,3));self.assertEqual(struct.unpack_from('<6f',raw,16),(0,0,0,1,0,1))
+ def test_uv_winding_matches_geometry_without_modifying_it(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);dump,meshes=self.fixture(root);out=root/'model.bin'
+   (meshes/'4.obj').write_text('v 0 0 0\nv -1 0 0\nv 0 0 1\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n')
+   build_model(dump,meshes,'Synthetic',99,out);before=out.read_bytes();appearance={}
+   build_model(dump,meshes,'Synthetic',99,out,appearance=appearance)
+   self.assertEqual(out.read_bytes(),before)
+   self.assertEqual(appearance['uv'],[[0,0],[0,1],[1,0]])
+   self.assertEqual(appearance['batches'],[{'start':0,'count':3,'material':0}])
+ def test_external_mesh_pointer_is_not_joined_by_pathid(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);dump,meshes=self.fixture(root);f=dump/'3.txt';doc=json.loads(f.read_text());doc['m_Mesh']['m_FileID']=1;f.write_text(json.dumps(doc))
+   self.assertIsNone(build_model(dump,meshes,'Synthetic',99,root/'bad.bin'))
+if __name__=='__main__':unittest.main()

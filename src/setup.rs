@@ -1,3 +1,4 @@
+//! Locate private resources and coordinate cancellable extraction worker processes.
 use eframe::egui;
 use std::{
     collections::VecDeque,
@@ -8,6 +9,7 @@ use std::{
     thread,
 };
 
+// Keep the private storage path stable when the visible application name changes.
 pub fn app_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("ATLAS_DISTRIBUTION_HOME") {
         return path.into();
@@ -88,21 +90,74 @@ enum Message {
     Folder(Option<String>),
     Finished(Result<(), String>),
 }
+#[derive(Clone, Default)]
+enum ImportMode {
+    #[default]
+    Full,
+    Encyclopedia,
+    Crafting,
+    Events,
+    Section(String),
+}
+impl ImportMode {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Section(_) => "Import game data",
+            Self::Full => "Set up Atlas",
+            Self::Encyclopedia => "Import encyclopedia",
+            Self::Crafting => "Import crafting recipes",
+            Self::Events => "Import radio messages and events",
+        }
+    }
+    fn description(&self) -> &'static str {
+        match self {
+            Self::Section(_) => {
+                "Select your installed Subnautica game. Only the selected dataset is replaced."
+            }
+            Self::Full => {
+                "Select your installed copy of Subnautica to build the map and object database locally."
+            }
+            Self::Encyclopedia => {
+                "Select your installed copy of Subnautica to import PDA encyclopedia entries and their images."
+            }
+            Self::Crafting => {
+                "Select your installed copy of Subnautica to import crafting recipes."
+            }
+            Self::Events => {
+                "Select your installed copy of Subnautica to import radio messages, story events and their triggers."
+            }
+        }
+    }
+    fn argument(&self) -> Option<&'static str> {
+        match self {
+            Self::Section(_) => Some("--section"),
+            Self::Full => None,
+            Self::Encyclopedia => Some("--encyclopedia-only"),
+            Self::Crafting => Some("--crafting-only"),
+            Self::Events => Some("--events-only"),
+        }
+    }
+}
 struct ImportOptions {
     game: PathBuf,
     python: String,
     assetstudio: String,
     dotnet: String,
+    terrain_resolution: u32,
+    terrain_full: bool,
     download: bool,
     root: PathBuf,
     home: PathBuf,
+    mode: ImportMode,
 }
 pub struct Setup {
-    pub data_dir: PathBuf,
     game: String,
+    mode: ImportMode,
     python: String,
     assetstudio: String,
     dotnet: String,
+    terrain_resolution: u32,
+    terrain_full: bool,
     download: bool,
     running: bool,
     cancelling: bool,
@@ -117,11 +172,22 @@ impl Setup {
     pub fn new(error: Option<String>) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
-            data_dir: app_dir().join("data"),
-            game: String::new(),
+            game: std::fs::read(app_dir().join("data/manifest.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|value| {
+                    value
+                        .get("source_game")
+                        .and_then(|p| p.as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default(),
+            mode: ImportMode::Full,
             python: python_default(&resources()),
             assetstudio: String::new(),
             dotnet: String::new(),
+            terrain_resolution: 2048,
+            terrain_full: false,
             download: true,
             running: false,
             cancelling: false,
@@ -132,6 +198,38 @@ impl Setup {
             sender,
             ready: false,
         }
+    }
+    pub fn encyclopedia_import() -> Self {
+        let mut setup = Self::new(None);
+        setup.mode = ImportMode::Encyclopedia;
+        setup
+    }
+    pub fn crafting_import() -> Self {
+        let mut setup = Self::new(None);
+        setup.mode = ImportMode::Crafting;
+        setup
+    }
+    pub fn events_import() -> Self {
+        let mut setup = Self::new(None);
+        setup.mode = ImportMode::Events;
+        setup
+    }
+    pub fn section_import(key: String) -> Self {
+        let mut setup = Self::new(None);
+        if key != "all" {
+            setup.mode = ImportMode::Section(key);
+        }
+        setup
+    }
+    pub fn changes_map(&self) -> bool {
+        match &self.mode {
+            ImportMode::Full => true,
+            ImportMode::Section(key) => crate::data_manager::affects_map(key),
+            _ => false,
+        }
+    }
+    pub fn is_running(&self) -> bool {
+        self.running
     }
     pub fn cancel(&self) {
         if self.running {
@@ -166,19 +264,39 @@ impl Setup {
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("Set up Atlas 1.0");
-                ui.label("Select your installed copy of Subnautica to build the map and object database locally.");
+                ui.heading(self.mode.title());
+                ui.label(self.mode.description());
                 ui.label("Atlas builds its maps from your installed game. No game data is included in the download.");
                 ui.separator();
                 ui.label("Subnautica installation");
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width(650.0).hint_text("Game installation folder or Subnautica.app"));
+                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width(650.0).hint_text(egui::RichText::new("Game installation folder or Subnautica.app").color(egui::Color32::from_rgb(144, 164, 176))));
                         if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
                             thread::spawn(move || {let _=tx.send(Message::Folder(pick_folder()));ctx.request_repaint();});
                         }
                     });
+                    if matches!(self.mode, ImportMode::Full) || matches!(&self.mode, ImportMode::Section(key) if ["terrain", "mesh3d", "map", "all"].contains(&key.as_str())) {
+                        egui::ComboBox::from_label("Terrain source")
+                            .selected_text(if self.terrain_full { "Full-resolution terrain" } else { "Scanner mesh (Mini2)" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.terrain_full, false, "Scanner mesh (Mini2)");
+                                ui.selectable_value(&mut self.terrain_full, true, "Full-resolution terrain");
+                            });
+                        if !matches!(&self.mode, ImportMode::Section(key) if key == "mesh3d") {
+                        egui::ComboBox::from_label("Terrain import detail")
+                            .selected_text(match self.terrain_resolution { 4096 => "Ultra · 1 m", 2048 => "High · 2 m", _ => "Standard · 4 m" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.terrain_resolution, 1024, "Standard · 1024 × 1024 · 4 m");
+                                ui.selectable_value(&mut self.terrain_resolution, 2048, "High · 2048 × 2048 · 2 m");
+                                ui.selectable_value(&mut self.terrain_resolution, 4096, "Ultra · 4096 × 4096 · 1 m");
+                            });
+                        ui.weak("Grid detail controls the map sampling. Full-resolution terrain reconstructs the game’s terrain and takes longer to import.");
+                        } else {
+                            ui.weak("Build an optimized 3D viewing mesh. Full-resolution terrain takes longer to extract.");
+                        }
+                    }
                     ui.checkbox(&mut self.download,"Download missing extraction tools and prepare a private Python environment");
                     ui.collapsing("Tool locations", |ui| {
                         ui.label("Leave AssetStudio and .NET blank to use the private tools cache or an installed runtime.");
@@ -187,14 +305,14 @@ impl Setup {
                             ui.label("AssetStudio CLI DLL");ui.text_edit_singleline(&mut self.assetstudio);ui.end_row();
                             ui.label(".NET executable");ui.text_edit_singleline(&mut self.dotnet);ui.end_row();
                         });
-                        ui.small("ILSpy's desktop app and MCP server are not required. The importer uses an assembly-reading helper locally.");
+                        ui.label(egui::RichText::new("ILSpy's desktop app and MCP server are not required. The importer uses an assembly-reading helper locally.").small().weak());
                     });
                     if ui.button("Import game data").clicked() {
                         match normalize_game(Path::new(&self.game)) {
                             Err(error)=>self.error=Some(error),
                             Ok(game)=>{
                                 self.running=true;self.error=None;self.logs.clear();self.cancelling=false;
-                                let options=ImportOptions {game,python:self.python.clone(),assetstudio:self.assetstudio.clone(),dotnet:self.dotnet.clone(),download:self.download,root:resources(),home:app_dir()};
+                                let options=ImportOptions {game,terrain_resolution:self.terrain_resolution,terrain_full:self.terrain_full,python:self.python.clone(),assetstudio:self.assetstudio.clone(),dotnet:self.dotnet.clone(),download:self.download,root:resources(),home:app_dir(),mode:self.mode.clone()};
                                 let tx=self.sender.clone();let ctx=ctx.clone();
                                 thread::spawn(move || {let result=run_import(options,&tx);let _=tx.send(Message::Finished(result));ctx.request_repaint();});
                             }
@@ -211,13 +329,14 @@ impl Setup {
                 }
                 if let Some(error)=&self.error { ui.colored_label(egui::Color32::LIGHT_RED,error); }
                 ui.separator();
-                ui.small(format!("Private data folder: {}",app_dir().display()));
-                ui.small("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.");
+                ui.label(egui::RichText::new(format!("Private data folder: {}",app_dir().display())).small().weak());
+                ui.label(egui::RichText::new("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.").small().weak());
                 ui.collapsing("Import log", |ui| {egui::ScrollArea::vertical().max_height(300.0).stick_to_bottom(true).show(ui,|ui| {for line in &self.logs {ui.monospace(line);}});});
             });
         });
     }
 }
+// Forward worker progress and cancellation without blocking the UI thread.
 fn run_command(
     command: &mut Command,
     tx: &mpsc::Sender<Message>,
@@ -288,6 +407,8 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
         .arg(options.root.join("bin"))
         .arg("--schema-probe")
         .arg(options.root.join("schema-probe/SchemaProbe.dll"))
+        .arg("--terrain-probe")
+        .arg(options.root.join("terrain-probe/TerrainProbe.dll"))
         .arg("--cancel-file")
         .arg(&cancel);
     if options.download {
@@ -320,6 +441,14 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
     command
         .arg("-u")
         .arg(importer)
+        .arg("--terrain-source")
+        .arg(if options.terrain_full {
+            "full"
+        } else {
+            "mini2"
+        })
+        .arg("--terrain-resolution")
+        .arg(options.terrain_resolution.to_string())
         .arg("--game")
         .arg(options.game)
         .arg("--output")
@@ -328,6 +457,12 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
         .arg(config)
         .arg("--cancel-file")
         .arg(&cancel);
+    if let Some(argument) = options.mode.argument() {
+        command.arg(argument);
+        if let ImportMode::Section(key) = &options.mode {
+            command.arg(key);
+        }
+    }
     run_command(&mut command, tx)?;
     if !options.home.join("data/manifest.json").is_file() {
         return Err("The importer finished without publishing a complete data manifest.".into());
@@ -335,21 +470,35 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
     Ok(())
 }
 fn pick_folder() -> Option<String> {
+    pick_directory(false)
+}
+pub fn pick_save_folder() -> Option<String> {
+    pick_directory(true)
+}
+fn pick_directory(save: bool) -> Option<String> {
     #[cfg(target_os = "macos")]
     let result = Command::new("osascript")
         .args([
             "-e",
-            "POSIX path of (choose folder with prompt \"Select your Subnautica installation\")",
+            if save {
+                "POSIX path of (choose folder with prompt \"Select a Subnautica save slot folder\")"
+            } else {
+                "POSIX path of (choose folder with prompt \"Select your Subnautica installation\")"
+            },
         ])
         .output();
     #[cfg(target_os="windows")]
-    let result=Command::new("powershell.exe").args(["-NoProfile","-STA","-Command","Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }"]).output();
+    let result=Command::new("powershell.exe").args(["-NoProfile","-STA","-Command", if save { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let result = Command::new("zenity")
         .args([
             "--file-selection",
             "--directory",
-            "--title=Select your Subnautica installation",
+            if save {
+                "--title=Select a Subnautica save slot folder"
+            } else {
+                "--title=Select your Subnautica installation"
+            },
         ])
         .output()
         .or_else(|_| {
@@ -364,9 +513,39 @@ fn pick_folder() -> Option<String> {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terrain_detail_is_available_for_full_and_terrain_imports_only() {
+        for (mode, visible, source_visible) in [
+            (ImportMode::Full, true, true),
+            (ImportMode::Section("terrain".into()), true, true),
+            (ImportMode::Section("mesh3d".into()), false, true),
+            (ImportMode::Crafting, false, false),
+        ] {
+            let mut setup = Setup::new(None);
+            setup.mode = mode;
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1450.0, 930.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            );
+            let found = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Terrain import detail"));
+            assert_eq!(found, visible);
+            let source_found = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Terrain source"));
+            assert_eq!(source_found, source_visible);
+            assert!(!setup.terrain_full);
+            assert_eq!(setup.terrain_resolution, 2048);
+        }
+    }
     #[test]
     fn setup_receives_progress_and_errors_without_loading_a_map() {
         let ctx = egui::Context::default();
@@ -415,4 +594,8 @@ mod tests {
                 || std::env::var_os("ATLAS_DISTRIBUTION_HOME").is_some()
         );
     }
+}
+
+pub fn local_python() -> String {
+    python_default(&resources())
 }

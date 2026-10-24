@@ -1,0 +1,363 @@
+//! Read-only snapshots; no save content is written to disk by Atlas.
+//!
+//! `Saves` owns the selected folder and latest in-memory snapshot. Parsing runs on a worker
+//! because a slot contains multiple binary records; the UI thread only polls for the result.
+//! Other tabs consume the shared snapshot and never open save files themselves.
+use eframe::egui;
+use serde_json::Value;
+use std::{
+    process::Command,
+    sync::{Arc, mpsc},
+    time::SystemTime,
+};
+
+/// State for the Saves tab. A failed refresh deliberately preserves `snapshot`.
+#[derive(Default)]
+pub struct Saves {
+    pub snapshot: Option<Arc<Value>>,
+    folder: String,
+    search: String,
+    error: Option<String>,
+    receiver: Option<mpsc::Receiver<Result<Value, String>>>,
+    loaded: Option<SystemTime>,
+}
+impl Saves {
+    /// Start a single background read. The Python source is embedded in the app binary,
+    /// and the selected path is passed as an argument rather than interpolated as code.
+    // Decode on a worker; a failed refresh must leave the previous usable snapshot in place.
+    fn read(&mut self, ctx: &egui::Context) {
+        let folder = self.folder.trim().to_owned();
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        self.error = None;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = Command::new(crate::setup::local_python())
+                .args([
+                    "-c",
+                    include_str!("../tools/read_save.py"),
+                    "--save",
+                    &folder,
+                    "--data",
+                    &crate::setup::app_dir().join("data").to_string_lossy(),
+                ])
+                .output()
+                .map_err(|e| format!("Cannot start the save reader: {e}"))
+                .and_then(|output| {
+                    if output.status.success() {
+                        serde_json::from_slice(&output.stdout)
+                            .map_err(|e| format!("Invalid snapshot: {e}"))
+                    } else {
+                        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+                    }
+                });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+    /// Collect a completed worker result without blocking the UI event loop.
+    pub fn poll(&mut self) {
+        let result = self
+            .receiver
+            .as_ref()
+            .and_then(|receiver| match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Save reader stopped before returning a snapshot".into()))
+                }
+            });
+        if let Some(result) = result {
+            self.receiver = None;
+            match result {
+                Ok(value) => {
+                    self.snapshot = Some(Arc::new(value));
+                    self.loaded = Some(SystemTime::now());
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+    }
+    /// Refresh the active snapshot, even if the path field contains an unsubmitted edit.
+    pub fn refresh(&mut self, ctx: &egui::Context) {
+        if self.receiver.is_some() {
+            return;
+        }
+        if let Some(folder) = self
+            .snapshot
+            .as_ref()
+            .and_then(|save| save["folder"].as_str())
+        {
+            self.folder = folder.to_owned();
+            self.read(ctx);
+        }
+    }
+    pub fn map_toolbar(&mut self, ctx: &egui::Context) -> bool {
+        let Some(save) = &self.snapshot else {
+            return false;
+        };
+        let mut refresh = false;
+        let mut manage = false;
+        egui::TopBottomPanel::top("snapshot_toolbar").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let folder = save["folder"].as_str().unwrap_or_default();
+                let name = std::path::Path::new(folder).file_name().unwrap_or_default().to_string_lossy();
+                ui.label(egui::RichText::new(format!("Save: {name}")).small()).on_hover_text(folder);
+                if save["coverage"]["partial"].as_bool() == Some(true) { ui.colored_label(egui::Color32::YELLOW, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts."); }
+                if self.error.is_some() { ui.colored_label(egui::Color32::YELLOW, "Previous snapshot · refresh failed"); }
+                else if self.receiver.is_some() { ui.spinner(); ui.label("Refreshing…"); }
+                else if let Some(age) = self.loaded.and_then(|time|time.elapsed().ok()) { ui.label(egui::RichText::new(format!("Read {}m ago",age.as_secs()/60)).small().weak()); }
+                refresh = ui.add_enabled(self.receiver.is_none(), egui::Button::new("Refresh save").small()).clicked();
+                manage = ui.small_button("Save details").clicked();
+            });
+        });
+        if refresh {
+            self.refresh(ctx);
+        }
+        manage
+    }
+    /// Draw save selection and progress. Object locations and condition live on the map.
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Save game");
+            ui.label("Select a slot folder containing gameinfo.json. Saves are read-only; refresh after saving in-game.");
+            ui.add_enabled_ui(self.receiver.is_none(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.text_edit_singleline(&mut self.folder);
+                    if ui.button("Choose save…").clicked()
+                        && let Some(folder) = crate::setup::pick_save_folder() { self.folder = folder; self.read(ctx); }
+                    if ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / Refresh")).clicked() { self.read(ctx); }
+                    if ui.button("Unload").clicked() { self.snapshot = None; self.loaded = None; self.error = None; }
+                });
+            });
+            if self.receiver.is_some() { ui.spinner(); ui.label("Reading save…"); }
+            if let Some(error) = &self.error {
+                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                if self.snapshot.is_some() { ui.label("Showing the previous snapshot; refresh failed."); }
+            }
+            let Some(save) = &self.snapshot else { return; };
+            ui.label(save["folder"].as_str().unwrap_or_default());
+            if let Some(age) = self.loaded.and_then(|t| t.elapsed().ok()) { ui.weak(format!("Snapshot loaded {} seconds ago", age.as_secs())); }
+            let time = save["game_info"]["gameTime"].as_u64().unwrap_or(0);
+            ui.label(format!("Play time: {}h {}m · Game build {}", time / 3600, time % 3600 / 60, save["game_info"]["changeSet"]));
+            coverage_ui(ui, save);
+            ui.separator();
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(egui::RichText::new("Search saved progress…").color(egui::Color32::from_rgb(144, 164, 176))).desired_width(f32::INFINITY));
+            let query = self.search.to_lowercase();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (key, title) in [("encyclopedia", "Discovered encyclopedia"), ("pda_log", "Recorded PDA messages"), ("pending_radio", "Queued radio messages"), ("scheduled", "Scheduled goals"), ("completed_goals", "Completed goals"), ("scanned_tech", "Completed scans (TechType IDs)"), ("partial_scans", "Partial scans"), ("known_tech", "Additional unlocked technology (TechType IDs)"), ("analyzed_tech", "Analyzed technology (TechType IDs)")] {
+                    let values = save[key].as_array().map(Vec::as_slice).unwrap_or_default();
+                    egui::CollapsingHeader::new(format!("{title} ({})", values.len())).id_salt(key).show(ui, |ui| {
+                        for value in values {
+                            let label = if key == "scheduled" {
+                                let remaining = value["time"].as_f64().unwrap_or_default() - save["world_time"].as_f64().unwrap_or_default();
+                                format!("{} · {:.0} seconds from snapshot", value["goal"].as_str().unwrap_or_default(), remaining)
+                            } else { value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()) };
+                            if label.to_lowercase().contains(&query) { ui.label(label); }
+                        }
+                    });
+                }
+                ui.weak("Technology lists contain saved additions; the game's default unlocks are not stored here. Cached world cells are not treated as visited locations.");
+            });
+        });
+    }
+}
+pub fn contains(save: &Value, key: &str, id: &str) -> bool {
+    save[key].as_array().is_some_and(|values| {
+        values
+            .iter()
+            .any(|v| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(id)))
+    })
+}
+/// Time remaining on the saved world clock; does not advance with real time.
+pub fn scheduled_remaining(save: &Value, id: &str) -> Option<f64> {
+    let now = save["world_time"].as_f64()?;
+    save["scheduled"].as_array()?.iter().find_map(|goal| {
+        goal["goal"]
+            .as_str()
+            .filter(|goal_id| goal_id.eq_ignore_ascii_case(id))
+            .and_then(|_| goal["time"].as_f64())
+            .map(|time| (time - now).max(0.0))
+    })
+}
+/// A queued radio goal is not evidence that the message was played.
+pub fn event_status(save: &Value, id: &str) -> &'static str {
+    if id.starts_with("world:") {
+        return "Not tracked";
+    }
+    if contains(save, "pending_radio", id) {
+        "Queued on radio"
+    } else if contains(save, "completed_goals", &format!("OnPlay{id}")) {
+        "Played"
+    } else if contains(save, "pda_log", id) {
+        "Recorded in PDA"
+    } else if contains(save, "completed_goals", id) {
+        "Goal completed"
+    } else if save["scheduled"].as_array().is_some_and(|v| {
+        v.iter().any(|g| {
+            g["goal"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(id))
+        })
+    }) {
+        "Scheduled"
+    } else {
+        "Not recorded in this save"
+    }
+}
+/// Coverage is part of the snapshot, rather than an assumption based on reader success.
+pub fn coverage_ui(ui: &mut egui::Ui, save: &Value) {
+    let Some(coverage) = save.get("coverage") else {
+        ui.weak("Refresh this save to check read coverage.");
+        return;
+    };
+    let skipped = coverage["skipped_records"].as_u64().unwrap_or_default();
+    let unresolved = coverage["unresolved_positions"]
+        .as_u64()
+        .unwrap_or_default();
+    if skipped > 0 || unresolved > 0 {
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            format!(
+                "Partial snapshot: {skipped} skipped records · {unresolved} unresolved positions"
+            ),
+        );
+    } else {
+        ui.weak("All saved records decoded");
+    }
+    if let Some(warnings) = coverage["warnings"].as_array().filter(|w| !w.is_empty()) {
+        ui.collapsing("Read details", |ui| {
+            for warning in warnings {
+                ui.label(warning.as_str().unwrap_or_default());
+            }
+        });
+    }
+}
+
+/// Only explicit, game-extracted goal predicates can be evaluated from this save.
+/// Location dwell times, previous inventory actions and alternate routes remain unknown.
+pub fn condition_checks(save: &Value, condition: &str) -> Vec<(String, Option<bool>)> {
+    let goals = condition
+        .strip_prefix("All prerequisite story goals completed: ")
+        .and_then(|body| {
+            body.split_once('.')
+                .map(|(goals, _)| goals.split(", ").map(str::to_owned).collect::<Vec<_>>())
+        })
+        .or_else(|| {
+            condition
+                .strip_prefix("Story goal completed: ")
+                .and_then(|body| body.split_once('.').map(|(goal, _)| vec![goal.to_owned()]))
+        })
+        .or_else(|| {
+            condition
+                .strip_prefix("Listen to radio message ")
+                .and_then(|body| {
+                    body.split_once('.')
+                        .map(|(goal, _)| vec![format!("OnPlay{goal}")])
+                })
+        });
+    if let Some(goals) = goals {
+        return goals
+            .into_iter()
+            .map(|goal| {
+                let met = save["completed_goals"]
+                    .as_array()
+                    .map(|_| contains(save, "completed_goals", &goal));
+                (goal, met)
+            })
+            .collect();
+    }
+    vec![(condition.to_owned(), None)]
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn conditions_use_goal_evidence_and_preserve_unknowns() {
+        let save = serde_json::json!({"completed_goals":["GoalA","OnPlayRadioA"]});
+        let checks = super::condition_checks(
+            &save,
+            "All prerequisite story goals completed: GoalA, GoalB. Then schedule after 10 game-time seconds.",
+        );
+        assert_eq!(
+            checks,
+            vec![("GoalA".into(), Some(true)), ("GoalB".into(), Some(false))]
+        );
+        assert_eq!(
+            super::condition_checks(&save, "Listen to radio message RadioA.")[0].1,
+            Some(true)
+        );
+        assert_eq!(
+            super::condition_checks(&save, "Remain in biome for 20 seconds.")[0].1,
+            None
+        );
+        assert_eq!(
+            super::condition_checks(&serde_json::json!({}), "Story goal completed: GoalA.")[0].1,
+            None
+        );
+    }
+    #[test]
+    fn disconnected_reader_recovers_controls_and_keeps_the_last_snapshot() {
+        let mut saves = super::Saves {
+            snapshot: Some(std::sync::Arc::new(
+                serde_json::json!({"folder":"previous"}),
+            )),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        saves.receiver = Some(rx);
+        drop(tx);
+        saves.poll();
+        assert!(saves.receiver.is_none());
+        assert!(saves.error.is_some());
+        assert_eq!(saves.snapshot.unwrap()["folder"], "previous");
+    }
+    #[test]
+    fn failed_refresh_keeps_previous_snapshot() {
+        let mut saves = super::Saves {
+            snapshot: Some(std::sync::Arc::new(
+                serde_json::json!({"folder":"previous"}),
+            )),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        saves.receiver = Some(rx);
+        tx.send(Err("Save changed while reading".into())).unwrap();
+        saves.poll();
+        assert_eq!(saves.snapshot.as_ref().unwrap()["folder"], "previous");
+        assert!(saves.error.is_some());
+        assert!(saves.receiver.is_none());
+    }
+    #[test]
+    fn save_panel_keeps_player_condition_on_the_map() {
+        let ctx = eframe::egui::Context::default();
+        let mut saves = super::Saves {
+            snapshot: Some(std::sync::Arc::new(
+                serde_json::json!({"folder":"synthetic","condition":{"Health":75,"Water":40},"locations":[{"name":"Player","position":[1,2,3]}]}),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(Default::default(), |ctx| {
+            saves.ui(ctx);
+        });
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                eframe::egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("Health"));
+        assert!(!text.contains("Show on map"));
+    }
+    #[test]
+    fn queued_radio_is_not_reported_as_played() {
+        let save = serde_json::json!({"completed_goals":["RadioBounceBack"],"pending_radio":["RadioBounceBack"]});
+        assert_eq!(
+            super::event_status(&save, "radiobounceback"),
+            "Queued on radio"
+        );
+        assert_eq!(super::event_status(&save, "world:explosion"), "Not tracked");
+    }
+}

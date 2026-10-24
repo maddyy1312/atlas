@@ -57,6 +57,7 @@ def load_obj(path):
    for k in range(1,len(ids)-1):triangles.append([ids[0],ids[k],ids[k+1]])
  return np.array(vertices),np.array(triangles)
 
+# Project scene-transformed triangles onto X/Z before combining them into the map outline.
 def silhouette(mesh_inputs):
  worlds=[];tris=[];offset=0
  for path,matrix in mesh_inputs:

@@ -1,3 +1,4 @@
+from test_support import data_file, evidence_file
 from pathlib import Path
 import unittest,json,struct,hashlib
 from extract_object_capabilities import classify
@@ -16,11 +17,11 @@ class CapabilityTests(unittest.TestCase):
   flags,_,_=classify(entity,components,hierarchy,set())
   self.assertFalse(flags['Pickupable']);self.assertFalse(flags['Item'])
  def test_catalog_capabilities_and_orange_tablet_match_world_placement(self):
-  meta=json.loads((BASE/'data/metadata.json').read_text());flags=json.loads((BASE/'data/object-capabilities.json').read_text())
+  meta=json.loads((data_file('metadata.json')).read_text());flags=json.loads((data_file('object-capabilities.json')).read_text())
   self.assertEqual(set(flags),{e['id'] for e in meta['types']})
   tablet=next((i,e) for i,e in enumerate(meta['types']) if e['id']=='58247109-68b9-411f-b90f-63461df9753a')
   self.assertEqual(tablet[1]['name'],'Orange tablet');self.assertEqual(tablet[1]['tech'],'PrecursorKey_Orange');self.assertIs(flags[tablet[1]['id']]['Pickupable'],True)
-  positions=[row[:3] for row in struct.iter_unpack('<fffII',(BASE/'data/objects.bin').read_bytes()) if row[3]==tablet[0]]
+  positions=[row[:3] for row in struct.iter_unpack('<fffII',(data_file('objects.bin')).read_bytes()) if row[3]==tablet[0]]
   self.assertEqual(len(positions),1)
   for actual,expected in zip(positions[0],[-638.97966,-506.03339,-941.36523]):self.assertAlmostEqual(actual,expected,places=3)
   self.assertEqual(sum(e['PDA'] for e in flags.values()),54);self.assertGreaterEqual(sum(e['DataBox'] for e in flags.values()),20)

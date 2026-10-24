@@ -35,9 +35,10 @@ pub const REQUIRED_FILES: &[&str] = &[
     "small-cave-surface-groups.bin",
     "small-cave-surface-ceilings.bin",
 ];
+#[cfg(test)]
 const PIXELS: usize = 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_CACHE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 struct Store {
     root: PathBuf,
     files: BTreeMap<String, Box<[u8]>>,
@@ -91,6 +92,10 @@ pub fn bytes(name: &str) -> &'static [u8] {
         .unwrap_or_else(|| panic!("Unregistered game-data file: {name}"))
         .as_ref()
 }
+/// Optional datasets extend an existing cache without making older imports invalid.
+pub fn optional_bytes(name: &str) -> Option<&'static [u8]> {
+    STORE.get()?.files.get(name).map(|b| b.as_ref())
+}
 pub fn text(name: &str) -> &'static str {
     std::str::from_utf8(bytes(name)).expect("Validated UTF-8 game-data JSON")
 }
@@ -116,10 +121,14 @@ pub fn test_ready() -> bool {
     }
 }
 
+// Build and validate a candidate store before exposing any of its files to callers.
 fn read_directory(directory: &Path) -> Result<Store, String> {
     let mut files = BTreeMap::new();
     let mut total = 0u64;
-    for &name in REQUIRED_FILES {
+    for &name in REQUIRED_FILES.iter().chain(["world-features.json"].iter()) {
+        if name == "world-features.json" && !directory.join(name).exists() {
+            continue;
+        }
         let path = directory.join(name);
         let metadata = std::fs::symlink_metadata(&path)
             .map_err(|e| format!("Missing or unreadable imported file {name}: {e}"))?;
@@ -196,10 +205,73 @@ fn coordinates(values: impl IntoIterator<Item = f32>, label: &str) -> Result<(),
         format!("Non-finite coordinates in {label}"),
     )
 }
-fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
-    let meta: Metadata = json(files, "metadata.json")?;
+/// Bound and validate the optional authored links/volumes before map code consumes them.
+fn validate_world_features(value: &Value) -> Result<(), String> {
     fail(
-        meta.width == 1024 && meta.height == 1024 && meta.world_size == 4096.0,
+        value["schema_version"].as_u64() == Some(1),
+        "Unsupported world features schema",
+    )?;
+    let coords = |v: &Value| {
+        v.as_array().is_some_and(|a| {
+            a.len() == 3
+                && a.iter().all(|v| {
+                    v.as_f64()
+                        .is_some_and(|n| n.is_finite() && n.abs() < 20000.0)
+                })
+        })
+    };
+    let mut ids = BTreeSet::new();
+    for key in ["arches", "brine_pools"] {
+        let rows = value[key]
+            .as_array()
+            .ok_or("Missing world feature records")?;
+        fail(rows.len() <= 100000, "Too many world features")?;
+        for row in rows {
+            let id = row["id"].as_str().ok_or("Missing world feature ID")?;
+            fail(
+                !id.is_empty() && ids.insert(id),
+                "Duplicate world feature ID",
+            )?;
+            for field in ["name", "prefab", "source"] {
+                fail(row[field].is_string(), "Missing world feature description")?;
+            }
+            if key == "arches" {
+                fail(coords(&row["position_xyz"]), "Invalid arch position")?;
+                fail(
+                    row.get("destination_xyz").is_none_or(coords),
+                    "Invalid arch destination",
+                )?;
+                fail(row["identifier"].is_string(), "Missing arch identifier")?;
+            } else {
+                fail(
+                    row["acidic"].is_boolean() && row["bounds_source"].is_string(),
+                    "Missing brine volume information",
+                )?;
+                fail(
+                    row["corners_xyz"]
+                        .as_array()
+                        .is_some_and(|a| a.len() == 8 && a.iter().all(coords)),
+                    "Invalid brine volume corners",
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+// Check cross-file indexes and binary shapes before map code assumes they are trustworthy.
+fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
+    if files.contains_key("world-features.json") {
+        validate_world_features(&json::<Value>(files, "world-features.json")?)?;
+    }
+    let meta: Metadata = json(files, "metadata.json")?;
+    let pixels = meta
+        .width
+        .checked_mul(meta.height)
+        .ok_or("Terrain dimensions overflow")?;
+    fail(
+        [1024, 2048, 4096].contains(&meta.width)
+            && meta.height == meta.width
+            && meta.world_size == 4096.0,
         "Unsupported imported map dimensions; import a supported game version",
     )?;
     coordinates(meta.origin, "metadata origin")?;
@@ -216,7 +288,7 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
         ids.len() == meta.types.len() && !ids.contains(""),
         "Duplicate or empty prefab identifiers in metadata",
     )?;
-    length(files, "biomes.bin", PIXELS)?;
+    length(files, "biomes.bin", pixels)?;
     fail(
         files["biomes.bin"]
             .iter()
@@ -318,14 +390,14 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
         "depth-lava-lakes.bin",
         "small-cave-surface-ceilings.bin",
     ] {
-        length(files, name, PIXELS * 4)?;
+        length(files, name, pixels * 4)?;
         fail(
             floats(&files[name], name)?.all(|h| !h.is_infinite()),
             format!("Infinite height in {name}"),
         )?;
     }
     let offsets_data = &files["cave-interval-offsets.bin"];
-    length(files, "cave-interval-offsets.bin", (PIXELS + 1) * 4)?;
+    length(files, "cave-interval-offsets.bin", (pixels + 1) * 4)?;
     let offsets: Vec<_> = offsets_data
         .as_chunks::<4>()
         .0
@@ -353,7 +425,7 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
         )?;
     }
     length(files, "small-cave-groups.bin", pairs_count)?;
-    length(files, "small-cave-surface-groups.bin", PIXELS)?;
+    length(files, "small-cave-surface-groups.bin", pixels)?;
     for name in ["small-cave-groups.bin", "small-cave-surface-groups.bin"] {
         fail(
             files[name].iter().all(|g| *g <= 15),
@@ -582,6 +654,54 @@ mod tests {
                 .into_boxed_slice(),
         );
         files
+    }
+    #[test]
+    fn optional_world_features_validate_coordinates_and_identity() {
+        let mut data = serde_json::json!({"schema_version":1,"arches":[{"id":"arch","name":"Arch","identifier":"portal","position_xyz":[1,2,3],"prefab":"arch.prefab","source":"fixture"}],"brine_pools":[]});
+        assert!(validate_world_features(&data).is_ok());
+        data["arches"][0]["position_xyz"] = serde_json::json!([1, 2]);
+        assert!(validate_world_features(&data).is_err());
+        data["arches"][0]["position_xyz"] = serde_json::json!([1, 2, 3]);
+        let duplicate = data["arches"][0].clone();
+        data["arches"].as_array_mut().unwrap().push(duplicate);
+        assert!(validate_world_features(&data).is_err());
+    }
+    #[test]
+    fn accepts_high_resolution_cache_and_rejects_mixed_grid_sizes() {
+        let mut files = fixture();
+        let pixels = 2048 * 2048;
+        let mut meta: serde_json::Value = serde_json::from_slice(&files["metadata.json"]).unwrap();
+        meta["width"] = 2048.into();
+        meta["height"] = 2048.into();
+        files.insert(
+            "metadata.json".into(),
+            serde_json::to_vec(&meta).unwrap().into_boxed_slice(),
+        );
+        for name in [
+            "depth-islands.bin",
+            "depth-surface.bin",
+            "depth-jellyshroom.bin",
+            "depth-lost-river.bin",
+            "depth-ilz.bin",
+            "depth-lava-lakes.bin",
+            "small-cave-surface-ceilings.bin",
+        ] {
+            files.insert(name.into(), vec![0; pixels * 4].into_boxed_slice());
+        }
+        for name in ["biomes.bin", "small-cave-surface-groups.bin"] {
+            files.insert(name.into(), vec![0; pixels].into_boxed_slice());
+        }
+        let mut offsets = vec![0; (pixels + 1) * 4];
+        for bytes in offsets[4..].chunks_exact_mut(4) {
+            bytes.copy_from_slice(&1u32.to_le_bytes());
+        }
+        files.insert(
+            "cave-interval-offsets.bin".into(),
+            offsets.into_boxed_slice(),
+        );
+        validate_files(&files).unwrap();
+        files.insert("biomes.bin".into(), vec![0; PIXELS].into_boxed_slice());
+        assert!(validate_files(&files).is_err());
     }
     #[test]
     fn rejects_malformed_indexes_and_cave_offsets_before_installing_cache() {

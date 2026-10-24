@@ -1,0 +1,667 @@
+//! Events and radio records extracted from the user's local game installation.
+use eframe::egui::{self, RichText};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+struct Document {
+    schema_version: u32,
+    #[serde(default)]
+    presentation_version: u32,
+    #[serde(default)]
+    media_version: u32,
+    events: Vec<Event>,
+}
+#[derive(Deserialize)]
+struct Event {
+    id: String,
+    title: String,
+    category: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    trigger: String,
+    #[serde(default)]
+    audio: Vec<crate::audio::Track>,
+    #[serde(default)]
+    unavailable_audio: Vec<String>,
+    #[serde(default)]
+    conditions: Vec<String>,
+    #[serde(default)]
+    effects: Vec<String>,
+    #[serde(default)]
+    delay_seconds: Option<f64>,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    code: String,
+}
+
+pub struct Events {
+    data_dir: PathBuf,
+    pub save: Option<std::sync::Arc<serde_json::Value>>,
+    document: Option<Document>,
+    error: Option<String>,
+    search: String,
+    selected: Option<usize>,
+    closed: HashSet<String>,
+    player: crate::audio::Player,
+    playing_entry: Option<usize>,
+}
+impl Events {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let mut result = Self {
+            data_dir,
+            save: None,
+            document: None,
+            error: None,
+            search: String::new(),
+            selected: None,
+            closed: HashSet::new(),
+            player: Default::default(),
+            playing_entry: None,
+        };
+        result.reload();
+        result
+    }
+    pub fn stop_audio(&mut self) {
+        self.player.stop();
+        self.playing_entry = None;
+    }
+    pub fn reload(&mut self) {
+        self.stop_audio();
+        self.selected = None;
+        match load_document(&self.data_dir) {
+            Ok(document) => {
+                self.document = Some(document);
+                self.error = None;
+            }
+            Err(error) => {
+                self.document = None;
+                self.error = Some(error);
+            }
+        }
+    }
+    /// Returns true when the user requests extraction from their installation.
+    pub fn ui(&mut self, ctx: &egui::Context) -> bool {
+        let Some(document) = &self.document else {
+            let mut import = false;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Events and radio");
+                if let Some(error) = &self.error { ui.label(error); }
+                ui.label("Import event records from your installed Subnautica game to view radio messages, story events and their triggers.");
+                import = ui.button("Import events…").clicked();
+            });
+            return import;
+        };
+        let mut import = false;
+        let query = self.search.trim().to_lowercase();
+        let groups = matching_groups(&document.events, &query);
+        egui::SidePanel::left("events_sidebar")
+            .default_width(340.0)
+            .width_range(240.0..=520.0)
+            .show(ctx, |ui| {
+                ui.heading("Events and radio");
+                import = ui
+                    .button(if document.media_version == 0 {
+                        "Import audio…"
+                    } else {
+                        "Refresh events…"
+                    })
+                    .clicked();
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text(
+                            egui::RichText::new("Search events, messages or triggers…")
+                                .color(egui::Color32::from_rgb(144, 164, 176)),
+                        )
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal(|ui| {
+                    if ui.small_button("Expand all").clicked() {
+                        self.closed.clear();
+                    }
+                    if ui.small_button("Collapse all").clicked() {
+                        self.closed.extend(groups.keys().cloned());
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("events_list_scroll")
+                    .show(ui, |ui| {
+                        if groups.is_empty() {
+                            ui.label("No matching events.");
+                        }
+                        for (category, indices) in &groups {
+                            let open = !self.closed.contains(category);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!(
+                                            "{} {} ({})",
+                                            if open { "v" } else { ">" },
+                                            category,
+                                            indices.len()
+                                        ))
+                                        .strong(),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                if open {
+                                    self.closed.insert(category.clone());
+                                } else {
+                                    self.closed.remove(category);
+                                }
+                            }
+                            if open {
+                                ui.indent(category, |ui| {
+                                    for &index in indices {
+                                        let event = &document.events[index];
+                                        ui.horizontal(|ui| {
+                                            let badge = self
+                                                .save
+                                                .as_ref()
+                                                .map(|save| event_badge(save, &event.id));
+                                            let color = badge
+                                                .as_ref()
+                                                .map(|(_, color)| *color)
+                                                .unwrap_or(ui.visuals().text_color());
+                                            let reserved = badge
+                                                .as_ref()
+                                                .map(|(text, _)| {
+                                                    ui.painter()
+                                                        .layout_no_wrap(
+                                                            text.clone(),
+                                                            egui::TextStyle::Small
+                                                                .resolve(ui.style()),
+                                                            color,
+                                                        )
+                                                        .size()
+                                                        .x
+                                                        + 12.0
+                                                })
+                                                .unwrap_or(0.0);
+                                            let width = (ui.available_width() - reserved).max(32.0);
+                                            let response = event_row(
+                                                ui,
+                                                width,
+                                                self.selected == Some(index),
+                                                &event.title,
+                                                color,
+                                            );
+                                            if response.on_hover_text(&event.title).clicked() {
+                                                self.selected = Some(index);
+                                            }
+                                            if let Some((badge, color)) = badge {
+                                                ui.label(RichText::new(badge).small().color(color));
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    });
+            });
+        if self.playing_entry != self.selected {
+            self.player.stop();
+            self.playing_entry = self.selected;
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("events_detail_scroll", self.selected))
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let Some(index) = self.selected else {
+                            ui.heading("Events and radio");
+                            ui.label(
+                                "Select an event to view its message, conditions and consequences.",
+                            );
+                            return;
+                        };
+                        let event = &document.events[index];
+                        ui.heading(&event.title);
+                        if let Some(save) = &self.save {
+                            ui.weak(crate::saves::event_status(save, &event.id));
+                        }
+                        ui.label(RichText::new(&event.category).weak());
+                        ui.separator();
+                        if let Some(save) = &self.save
+                            && let Some(remaining) =
+                                crate::saves::scheduled_remaining(save, &event.id)
+                        {
+                            ui.label(format!(
+                                "Time remaining from saved clock: {:.0} seconds",
+                                remaining
+                            ));
+                        }
+                        if !event.message.is_empty() {
+                            section(ui, "Message", &event.message);
+                        }
+                        self.player.ui(ui, &self.data_dir, &event.audio);
+                        for cue in &event.unavailable_audio {
+                            ui.weak(format!("No audible sample in game cue: {cue}"));
+                        }
+                        if !event.conditions.is_empty() {
+                            ui.strong("Conditions and prerequisites");
+                            for condition in &event.conditions {
+                                if let Some(save) = &self.save {
+                                    let checks = crate::saves::condition_checks(save, condition);
+                                    if checks.iter().any(|(_, state)| state.is_some()) {
+                                        ui.label(condition);
+                                    }
+                                    for (label, state) in checks {
+                                        let (badge, color) = match state {
+                                            Some(true) => ("Met", egui::Color32::LIGHT_GREEN),
+                                            Some(false) => ("Unmet", egui::Color32::LIGHT_RED),
+                                            None => ("Unknown", egui::Color32::GRAY),
+                                        };
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.colored_label(color, badge);
+                                            ui.label(label);
+                                        });
+                                    }
+                                } else {
+                                    ui.label(format!("• {condition}"));
+                                }
+                            }
+                            ui.add_space(12.0);
+                        }
+                        if document.presentation_version >= 2 {
+                            section(ui, "Trigger", &event.trigger);
+                            if let Some(delay) = event.delay_seconds {
+                                ui.label(format!("Delay: {}", duration(delay)));
+                                ui.add_space(8.0);
+                            }
+                            if !event.effects.is_empty() {
+                                ui.strong("Effects");
+                                for effect in &event.effects {
+                                    ui.label(format!("• {effect}"));
+                                }
+                                ui.add_space(12.0);
+                            }
+                        }
+                        ui.collapsing("Game data", |ui| {
+                            ui.label(format!("Record ID: {}", event.id));
+                            if !event.source.is_empty() {
+                                ui.label(&event.source);
+                            }
+                            if !event.code.is_empty() {
+                                ui.collapsing("Extracted trigger code", |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&event.code).monospace())
+                                            .wrap(),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                });
+        });
+        if import {
+            self.stop_audio();
+        }
+        import
+    }
+}
+/// Keep a full-width click target while the trailing spacer anchors text left.
+fn event_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    selected: bool,
+    title: &str,
+    color: egui::Color32,
+) -> egui::Response {
+    ui.add_sized(
+        [width, ui.spacing().interact_size.y],
+        egui::Button::selectable(
+            selected,
+            (RichText::new(title).color(color), egui::Atom::grow()),
+        )
+        .truncate(),
+    )
+}
+// Summarize saved evidence; queued radio messages must remain distinct from completed events.
+fn event_badge(save: &serde_json::Value, id: &str) -> (String, egui::Color32) {
+    let status = crate::saves::event_status(save, id);
+    let (label, color) = match status {
+        "Played" => ("Played", egui::Color32::LIGHT_GREEN),
+        "Recorded in PDA" => ("PDA", egui::Color32::LIGHT_GREEN),
+        "Goal completed" => ("Complete", egui::Color32::LIGHT_GREEN),
+        "Queued on radio" => ("Queued", egui::Color32::YELLOW),
+        "Scheduled" => ("Scheduled", egui::Color32::YELLOW),
+        "Not tracked" => ("Unknown", egui::Color32::GRAY),
+        _ => ("Not recorded", egui::Color32::LIGHT_RED),
+    };
+    let text = crate::saves::scheduled_remaining(save, id)
+        .map(|seconds| {
+            let seconds = seconds.ceil() as u64;
+            if seconds >= 3600 {
+                format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60)
+            } else if seconds >= 60 {
+                format!("{}m {:02}s", seconds / 60, seconds % 60)
+            } else {
+                format!("{seconds}s")
+            }
+        })
+        .unwrap_or_else(|| label.to_owned());
+    (text, color)
+}
+fn section(ui: &mut egui::Ui, title: &str, body: &str) {
+    if !body.is_empty() {
+        ui.strong(title);
+        ui.add(egui::Label::new(body).wrap().halign(egui::Align::Min));
+        ui.add_space(12.0);
+    }
+}
+fn duration(seconds: f64) -> String {
+    if seconds >= 3600.0 {
+        format!("{:.1} hours ({seconds} seconds)", seconds / 3600.0)
+    } else if seconds >= 60.0 {
+        format!("{:.1} minutes ({seconds} seconds)", seconds / 60.0)
+    } else {
+        format!("{seconds} seconds")
+    }
+}
+// Filter first, then group matches so a search never leaves empty category headings.
+fn matching_groups(events: &[Event], query: &str) -> BTreeMap<String, Vec<usize>> {
+    let mut groups = BTreeMap::<String, Vec<usize>>::new();
+    for (index, event) in events.iter().enumerate() {
+        let matches = query.is_empty()
+            || [
+                &event.id,
+                &event.title,
+                &event.category,
+                &event.message,
+                &event.trigger,
+            ]
+            .iter()
+            .any(|text| text.to_lowercase().contains(query))
+            || event
+                .conditions
+                .iter()
+                .chain(event.effects.iter())
+                .any(|text| text.to_lowercase().contains(query));
+        if matches {
+            groups
+                .entry(event.category.clone())
+                .or_default()
+                .push(index);
+        }
+    }
+    groups
+}
+fn load_document(data_dir: &Path) -> Result<Document, String> {
+    let path = data_dir.join("events.json");
+    let metadata =
+        std::fs::metadata(&path).map_err(|_| "Events have not been imported yet.".to_string())?;
+    if metadata.len() > 32 * 1024 * 1024 {
+        return Err("Event data is too large. Import it again.".into());
+    }
+    let root = data_dir
+        .canonicalize()
+        .map_err(|e| format!("Cannot open event data: {e}"))?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("Cannot open event data: {e}"))?;
+    if !canonical.starts_with(root) {
+        return Err("Event data must be inside the imported data folder.".into());
+    }
+    let document: Document = serde_json::from_slice(
+        &std::fs::read(canonical).map_err(|e| format!("Cannot read events: {e}"))?,
+    )
+    .map_err(|e| format!("Cannot read event records: {e}. Import events again."))?;
+    if document.schema_version != 1 {
+        return Err("This event data version is unsupported. Import events again.".into());
+    }
+    if document.events.is_empty() || document.events.len() > 20_000 {
+        return Err("Event data contains no records or too many records.".into());
+    }
+    let mut ids = HashSet::new();
+    for event in &document.events {
+        if event.id.trim().is_empty()
+            || event.title.trim().is_empty()
+            || event.category.trim().is_empty()
+            || !ids.insert(&event.id)
+            || event
+                .delay_seconds
+                .is_some_and(|v| !v.is_finite() || v < 0.0)
+        {
+            return Err(
+                "Event data contains invalid or duplicate records. Import events again.".into(),
+            );
+        }
+    }
+    Ok(document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Document {
+        serde_json::from_str(r#"{"schema_version":1,"events":[{"id":"signal","title":"Arrival","category":"Radio","message":"A transmission","trigger":"Reach goal-a","conditions":["Have a receiver"],"effects":["Unlock destination"]},{"id":"timer","title":"Countdown","category":"Story","trigger":"Complete signal","delay_seconds":120}]}"#).unwrap()
+    }
+    #[test]
+    fn event_list_titles_share_a_left_edge_in_full_width_rows() {
+        let ctx = egui::Context::default();
+        let mut bounds = Vec::new();
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for title in ["Short", "A much longer event title"] {
+                    bounds.push(event_row(ui, 300.0, false, title, egui::Color32::WHITE).rect);
+                }
+            });
+        });
+        let positions: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if ["Short", "A much longer event title"].contains(&text.galley.text()) =>
+                {
+                    Some(text.pos.x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 2);
+        assert!((positions[0] - positions[1]).abs() < 0.1);
+        assert!(positions[0] < bounds[0].left() + 15.0);
+        assert!(bounds.iter().all(|rect| rect.width() >= 299.0));
+    }
+    #[test]
+    fn message_paragraphs_are_left_aligned() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                section(ui, "Message", "First line\nA shorter line");
+            });
+        });
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("First line") => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .expect("message is rendered");
+        assert_eq!(text.galley.job.halign, egui::Align::Min);
+    }
+    #[test]
+    fn conditions_render_once_with_save_evidence() {
+        let mut app = Events::new(std::env::temp_dir().join("atlas-no-event-fixtures"));
+        let mut document = sample();
+        document.presentation_version = 2;
+        document.events[0].conditions=vec!["All prerequisite story goals completed: GoalA, GoalB. Then schedule after 10 game-time seconds.".into()];
+        app.document = Some(document);
+        app.selected = Some(0);
+        app.save = Some(std::sync::Arc::new(
+            serde_json::json!({"completed_goals":["GoalA"],"pending_radio":["signal"]}),
+        ));
+        let ctx = egui::Context::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            app.ui(ctx);
+        });
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| **label == "Conditions and prerequisites")
+                .count(),
+            1
+        );
+        assert!(!labels.contains(&"Conditions"));
+        assert!(labels.contains(&"Met"));
+        assert!(labels.contains(&"Unmet"));
+        assert_eq!(
+            event_badge(app.save.as_ref().unwrap(), "signal").0,
+            "Queued"
+        );
+    }
+    #[test]
+    fn imported_radio_and_world_events_render_at_large_text_size() {
+        let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(PathBuf::from) else {
+            return;
+        };
+        if !root.join("events.json").is_file() {
+            return;
+        }
+        let mut app = Events::new(root);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        let document = app.document.as_ref().unwrap();
+        assert!(
+            document
+                .events
+                .iter()
+                .any(|e| e.category == "Radio" && !e.message.is_empty())
+        );
+        app.selected = document
+            .events
+            .iter()
+            .position(|e| e.id == "world:aurora-explosion");
+        assert!(app.selected.is_some());
+        let ctx = egui::Context::default();
+        crate::configure_reading_text(&ctx, 22.0);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 850.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.ui(ctx);
+            },
+        );
+        assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.job.text == "Aurora explosion")));
+    }
+    #[test]
+    fn legacy_explanations_and_coverage_are_not_displayed() {
+        let mut app = Events::new(PathBuf::from("/no-events"));
+        app.document=Some(serde_json::from_str(r#"{"schema_version":1,"coverage":"LEGACY_COVERAGE","limitations":["LEGACY_LIMIT"],"events":[{"id":"a","title":"A","category":"Radio","reason":"LEGACY_EXPLANATION","trigger":"LEGACY_TRIGGER"}]}"#).unwrap());
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            app.ui(ctx);
+        });
+        for shape in output.shapes {
+            if let egui::Shape::Text(text) = shape.shape {
+                assert!(!text.galley.text().contains("LEGACY_"));
+                assert!(!text.galley.text().contains("Coverage limits"));
+            }
+        }
+    }
+    #[test]
+    fn search_includes_conditions_effects_and_transcript() {
+        let doc = sample();
+        for query in ["receiver", "destination", "transmission", "goal-a"] {
+            assert_eq!(
+                matching_groups(&doc.events, query).get("Radio"),
+                Some(&vec![0])
+            );
+        }
+        assert!(matching_groups(&doc.events, "unavailable").is_empty());
+        assert_eq!(
+            matching_groups(&doc.events, "story").get("Story"),
+            Some(&vec![1])
+        );
+    }
+    #[test]
+    fn missing_data_and_selected_details_render() {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| {
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(26.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(26.0));
+        });
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 750.0),
+            )),
+            ..Default::default()
+        };
+        let mut view = Events::new(std::env::temp_dir().join("atlas-nonexistent-events-test"));
+        let _ = ctx.run(input(), |ctx| {
+            assert!(!view.ui(ctx));
+        });
+        view.document = Some(sample());
+        view.error = None;
+        view.selected = Some(0);
+        let output = ctx.run(input(), |ctx| {
+            assert!(!view.ui(ctx));
+        });
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text().contains("A transmission"))
+        }), "Selected message must be visible in the event details");
+        view.search = "not present".into();
+        let _ = ctx.run(input(), |ctx| {
+            assert!(!view.ui(ctx));
+        });
+    }
+    #[test]
+    fn reload_rejects_duplicate_ids_and_recovers_from_bad_import() {
+        let directory = std::env::temp_dir().join(format!(
+            "atlas-event-ui-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("events.json");
+        let valid = r#"{"schema_version":1,"coverage":"Local records","events":[{"id":"a","title":"A","category":"Radio"}]}"#;
+        std::fs::write(&file, valid).unwrap();
+        let mut view = Events::new(directory.clone());
+        assert_eq!(view.document.as_ref().unwrap().events.len(), 1);
+        view.selected = Some(0);
+        std::fs::write(&file, r#"{"schema_version":1,"events":[{"id":"a","title":"A","category":"Radio"},{"id":"a","title":"B","category":"Story"}]}"#).unwrap();
+        view.reload();
+        assert!(view.document.is_none());
+        assert!(view.selected.is_none());
+        assert!(view.error.as_ref().unwrap().contains("duplicate"));
+        std::fs::write(&file, valid).unwrap();
+        view.reload();
+        assert!(view.document.is_some());
+        assert!(view.error.is_none());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

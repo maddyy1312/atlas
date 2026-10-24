@@ -5,6 +5,7 @@ import json,re,hashlib
 from extract_object_capabilities import dump,scalar,goid
 BASE=Path(__file__).resolve().parents[1];ROOT=BASE
 
+# Build the display lookup from exact game identifiers so UI naming does not depend on filename guesses.
 def build():
  meta=json.loads((BASE/'data/metadata.json').read_text())
  enum={int(value):name for name,value in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(),re.M)};by_name={v:k for k,v in enum.items()}

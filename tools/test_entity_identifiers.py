@@ -1,10 +1,11 @@
+from test_support import data_file, evidence_file
 from pathlib import Path
 import json,re,unittest
 BASE=Path(__file__).resolve().parents[1]
 class IdentifierTests(unittest.TestCase):
  def test_all_tech_names_and_ids_match_the_local_enum(self):
-  meta=json.loads((BASE/'data/metadata.json').read_text());names=json.loads((BASE/'data/entity-identifiers.json').read_text())
-  enum={name:int(value) for name,value in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(),re.M)}
+  meta=json.loads((data_file('metadata.json')).read_text());names=json.loads((data_file('entity-identifiers.json')).read_text())
+  enum={name:int(value) for name,value in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(evidence_file('TechType.cs')).read_text(),re.M)}
   self.assertEqual(set(names),{e['id'] for e in meta['types']})
   for e in meta['types']:
    identity=names[e['id']]

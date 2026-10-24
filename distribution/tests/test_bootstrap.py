@@ -6,10 +6,27 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import os
+import subprocess
 import zipfile
 BASE=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('bootstrap',BASE/'bootstrap_tools.py');b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
 class BootstrapTests(unittest.TestCase):
+ @unittest.skipIf(os.name == 'nt', 'Unix symlink regression')
+ def test_private_environment_repairs_a_moved_application_interpreter(self):
+  with tempfile.TemporaryDirectory() as t:
+   cache=Path(t);executable=cache/'python-env/bin/python';executable.parent.mkdir(parents=True)
+   executable.symlink_to(cache/'old-removed-app/python')
+   installed=False;real_run=b.run
+   def run(command,*args,**kwargs):
+    nonlocal installed
+    if 'venv' in command:return real_run(command,*args,**kwargs)
+    installed=True;return ''
+   with mock.patch.object(b,'python_ready',side_effect=lambda python:installed),mock.patch.object(b,'run',side_effect=run):
+    selected=b.prepare_python(sys.executable,cache,True,b.Reporter())
+   result=subprocess.run([selected,'-c','print("repaired")'],text=True,capture_output=True)
+   self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(result.stdout.strip(),'repaired')
  def test_corrupt_cached_archive_is_detected(self):
   with tempfile.TemporaryDirectory() as t:
    p=Path(t)/'tool.zip';p.write_bytes(b'wrong')

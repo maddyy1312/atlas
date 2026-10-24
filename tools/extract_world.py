@@ -46,6 +46,7 @@ def point(obj,v,objects,seen=None):
   if obj['parent'] not in objects:raise ValueError('missing parent')
   return point(objects[obj['parent']],v,objects,seen)
  return v
+# Decode authored object trees and retain parent transforms for later world-coordinate expansion.
 def decode_tree(b,source):
  p=0;h,p=msg(b,p);h=fields(h)
  assert one(h,1)==1369164567 and one(h,2)==4

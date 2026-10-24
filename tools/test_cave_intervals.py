@@ -21,4 +21,13 @@ class CaveIntervalsTests(unittest.TestCase):
    self.assertEqual(pairs[offsets[1025]:offsets[1026]],[(-56.0,-16.0),(24.0,64.0)])
    self.assertEqual(offsets[9*1024+9],offsets[9*1024+10])
    self.assertTrue(all(b-a>=2 for a,b in pairs))
+   # The same world-space floors must remain aligned on a finer pixel grid.
+   subprocess.run([str(binary),str(root/'list'),str(root/'tags'),str(root/'high'),'2048'],check=True)
+   self.assertEqual((root/'high/cave-interval-offsets.bin').stat().st_size,(2048*2048+1)*4)
+   with (root/'high/cave-interval-offsets.bin').open('rb') as stream:
+    stream.seek((2*2048+2)*4);start,end=struct.unpack('<II',stream.read(8))
+   with (root/'high/cave-intervals.bin').open('rb') as stream:
+    stream.seek(start*8);actual=list(struct.iter_unpack('<ff',stream.read((end-start)*8)))
+   self.assertEqual(actual,[(-56.0,-16.0),(24.0,64.0)])
+
 if __name__=='__main__':unittest.main()

@@ -4,6 +4,7 @@ from game_layout import game_root,bundle_dir,find_bundle,dotnet
 import json,subprocess,collections,struct,os
 BASE=Path(__file__).resolve().parents[1]
 NAMES=['Grand Reef Deep','Sparse Reef Deep','Safe Shallows Caves','Kelp Forest Caves','Grassy Plateaus Caves','Mushroom Forest Caves','Bulb Zone Caves','Underwater Islands Caves','Grand Reef Caves','Sparse Reef Caves','Blood Kelp Caves','Mountains Caves','Mountain Island Caves','Dunes Caves','Sea Treader Caves']
+# Normalize authored biome tags into the named small-cave groups presented by the UI.
 def group(name):
  n=name.lower()
  if n.startswith('deepgrandreef_'):return 1

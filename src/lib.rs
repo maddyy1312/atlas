@@ -1,3 +1,4 @@
+//! Shared game-data models, binary decoders, coordinate conversion, and map queries.
 pub mod assets;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -47,6 +48,7 @@ fn float(b: &[u8], p: usize) -> f32 {
 fn uint(b: &[u8], p: usize) -> u32 {
     u32::from_le_bytes(b[p..p + 4].try_into().unwrap())
 }
+// Decode the fixed-width little-endian placement records emitted by the Python importer.
 pub fn placements(b: &[u8]) -> Result<Vec<Placement>, String> {
     if !b.len().is_multiple_of(20) {
         return Err("Truncated placement records".into());
@@ -77,6 +79,7 @@ pub fn slots(b: &[u8]) -> Result<Vec<Slot>, String> {
         })
         .collect())
 }
+// Map horizontal world X/Z to screen X/Y; positive world Z points up on the map.
 pub fn project(world: [f32; 2], center: [f32; 2], scale: f32) -> [f32; 2] {
     [
         (world[0] - center[0]) * scale,
@@ -89,6 +92,7 @@ pub fn unproject(screen: [f32; 2], center: [f32; 2], scale: f32) -> [f32; 2] {
         -screen[1] / scale + center[1],
     ]
 }
+// A slot is a possible spawn: compatibility does not imply the object exists in a save.
 pub fn eligible(candidate: &Candidate, slot: &Slot) -> bool {
     slot.mask & (1 << candidate.slot) != 0 && slot.density > 0.0 && candidate.weight > 0.0
 }
@@ -164,6 +168,9 @@ mod tests {
 pub enum Kind {
     PDA,
     DataBox,
+    TimeCapsule,
+    Geyser,
+    ThermalVent,
     Fauna,
     Eggs,
     Precursor,
@@ -183,9 +190,12 @@ pub enum Kind {
     Other,
 }
 impl Kind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::PDA,
         Self::DataBox,
+        Self::TimeCapsule,
+        Self::Geyser,
+        Self::ThermalVent,
         Self::Fauna,
         Self::Eggs,
         Self::Flora,
@@ -208,6 +218,9 @@ impl Kind {
         match self {
             Self::PDA => "PDAs",
             Self::DataBox => "Data boxes",
+            Self::Geyser => "Geysers",
+            Self::ThermalVent => "Thermal vents",
+            Self::TimeCapsule => "Time capsules",
             Self::Fauna => "Fauna",
             Self::Eggs => "Eggs",
             Self::Precursor => "Alien",
@@ -252,6 +265,25 @@ pub fn display_name(e: &Entity) -> &str {
         .unwrap_or(&e.name)
 }
 pub fn kind(e: &Entity) -> Kind {
+    // Classify actual vent prefabs, excluding atmosphere volumes and decorative lights.
+    let prefab = e.prefab.to_lowercase();
+    if prefab.contains("/environment/") {
+        let stem = prefab.rsplit('/').next().unwrap_or_default();
+        if stem.starts_with("thermalvent") {
+            return Kind::ThermalVent;
+        }
+        if stem.starts_with("geyser") {
+            return Kind::Geyser;
+        }
+    }
+    if e.tech.eq_ignore_ascii_case("TimeCapsule")
+        || e.prefab
+            .to_lowercase()
+            .replace([' ', '_'], "")
+            .contains("timecapsule")
+    {
+        return Kind::TimeCapsule;
+    }
     if let Some(entry) = catalog().get(&e.id) {
         return entry.kind;
     }
@@ -716,6 +748,7 @@ pub fn cave_layer(name: &str) -> Option<usize> {
 pub fn batch_at(meta: &Metadata, pos: [f32; 3]) -> [i32; 3] {
     std::array::from_fn(|i| ((pos[i] - meta.origin[i]) / 160.0).floor() as i32)
 }
+// Prefer authored cave/batch membership when assigning objects to named map layers.
 pub fn classify_layer(
     meta: &Metadata,
     batches: &BTreeMap<[i32; 3], String>,
@@ -733,6 +766,7 @@ pub fn classify_layer(
     }
     if pos[1] > 0.1 { 0 } else { 1 }
 }
+// Choose stable representatives for dense cells without modifying the underlying placements.
 pub fn stable_markers(
     indices: &[usize],
     position: impl Fn(usize) -> [f32; 3],

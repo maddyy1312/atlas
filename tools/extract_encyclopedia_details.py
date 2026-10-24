@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Join locally extracted PDA/scanner, prefab, crafting and code evidence into an item reference.
+
+Unknown mechanics stay absent. Serialized defaults are labelled separately from
+runtime rules. No table in this source contains copied game values or game text.
+"""
+import argparse, collections, hashlib, json, re, math
+from pathlib import Path
+from extract_encyclopedia import jsonc, entries_from_dump
+
+
+def scalar(text, name):
+    found=re.search(r'^\s*(?:\w+) '+re.escape(name)+r' = (.*)$',text,re.M)
+    if not found:return None
+    raw=found[1].strip()
+    if raw in ('True','False'):return raw=='True'
+    try:return json.loads(raw)
+    except ValueError:
+        try:
+            value=float(raw.rstrip('f'));return value if math.isfinite(value) else raw
+        except ValueError:return raw
+
+
+def human(name):
+    return re.sub(r'(?<=[a-z0-9])(?=[A-Z])',' ',name.replace('_',' ')).strip().capitalize()
+
+
+def scanner_records(text):
+    match=re.search(r'^\tList`1 scanner\n(.*?)(?=^\t[^\t]|\Z)',text,re.M|re.S)
+    if not match:return []
+    return [dict(re.findall(r'^\t{4}\w+ (\w+) = (.*)$',block,re.M)) for block in re.split(r'^\t{3}\[\d+\]\n',match[1],flags=re.M)[1:]]
+
+
+def number(text,name):
+    match=re.search(r'\b'+re.escape(name)+r'\s*=\s*(-?[\d.]+)f?\s*;',text)
+    return float(match[1]) if match else None
+
+
+def component_rows(text):
+    """Retain nested serialized numeric/string fields without confusing PPtr IDs for statistics."""
+    rows=[];path=[]
+    for line in text.splitlines():
+        level=len(line)-len(line.lstrip('\t'));line=line.strip()
+        # Container stack preserves curves/arrays, so repeated `value` rows have distinct labels.
+        while path and path[-1][0]>=level:path.pop()
+        m=re.match(r'(?:bool|UInt8|SInt\d+|UInt\d+|int|float|double|string) (\w+) = (.*)',line)
+        if m:
+            key,value=m.groups()
+            if key.startswith('m_') or key in ('size','version','currentVersion','_currentVersion'):continue
+            if value in ('True','False'):value='Yes' if value=='True' else 'No'
+            elif value.startswith('"'):
+                try:value=json.loads(value)
+                except ValueError:continue
+            if not str(value).strip():continue
+            label=' / '.join([p[1] for p in path if p[1] not in ('Base','Array','data')]+[human(key)])
+            rows.append({'label':label,'value':str(value)})
+        elif '=' not in line:
+            parts=line.split(' ',1)
+            if len(parts)==2 and not line.startswith('PPtr<'):path.append((level,parts[1]))
+            elif re.match(r'\[\d+\]',line):path.append((level,line))
+    return rows
+
+
+def curve(text,name):
+    found=re.search(r'^\tAnimationCurve '+re.escape(name)+r'\n(.*?)(?=^\t[^\t]|\Z)',text,re.M|re.S)
+    if not found:return []
+    values=[]
+    for block in re.split(r'^\t{4}\[\d+\]\n',found[1],flags=re.M)[1:]:
+        record={k:scalar(block,k) for k in ('time','value','inSlope','outSlope')}
+        if all(v is not None for v in record.values()):record['weightedMode']=scalar(block,'weightedMode') or 0;values.append(record)
+    return values
+
+
+def evaluate(keys,t):
+    if not keys:return None
+    if any(k.get('weightedMode',0) or any(not isinstance(k[field],(int,float)) or not math.isfinite(k[field]) for field in ('time','value','inSlope','outSlope')) for k in keys):raise ValueError('Weighted or non-finite curve requires native Unity evaluation')
+    if t<=keys[0]['time']:return keys[0]['value']
+    if t>=keys[-1]['time']:return keys[-1]['value']
+    for a,b in zip(keys,keys[1:]):
+        if a['time']<=t<=b['time']:
+            dt=b['time']-a['time'];u=(t-a['time'])/dt
+            return (2*u**3-3*u*u+1)*a['value']+(u**3-2*u*u+u)*dt*a['outSlope']+(-2*u**3+3*u*u)*b['value']+(u**3-u*u)*dt*b['inSlope']
+
+
+def acquisition_routes(text,enum):
+    routes=collections.defaultdict(list)
+    def section(name):
+        m=re.search(r'^\tList`1 '+name+r'\n(.*?)(?=^\t[^\t]|\Z)',text,re.M|re.S);return m[1] if m else ''
+    def add(tech,method,description,source):
+        if tech:routes[tech].append({'method':method,'description':description,'source':source})
+    for n in re.findall(r'SInt32 data = (\d+)',section('defaultTech')):add(enum.get(int(n)),'Default blueprint','Blueprint available at the start of the game.','PDAData.defaultTech / KnownTech.Initialize')
+    for scan in scanner_records(text):
+        target=enum.get(int(scan.get('blueprint',0)));trigger=enum.get(int(scan.get('key',0)))
+        if target and target!='None':add(target,'Blueprint scanning',f'Scan {trigger}; '+(f"{scan.get('totalFragments')} fragments required." if scan.get('isFragment')=='True' else 'scanner unlock.'),'PDAData.scanner')
+    for block in re.split(r'^\t{3}\[\d+\]\n',section('analysisTech'),flags=re.M)[1:]:
+        trigger=re.search(r'SInt32 techType = (\d+)',block);unlock=re.search(r'List`1 unlockTechTypes\n(.*?)(?=\n\t{4}[^\t]|\Z)',block,re.S)
+        if trigger and unlock:
+            for n in re.findall(r'SInt32 data = (\d+)',unlock[1]):add(enum.get(int(n)),'Item analysis','KnownTech analysis of '+enum.get(int(trigger[1]),trigger[1])+'.','PDAData.analysisTech / KnownTech.Analyze')
+    for block in re.split(r'^\t{3}\[\d+\]\n',section('compoundTech'),flags=re.M)[1:]:
+        target=re.search(r'SInt32 techType = (\d+)',block)
+        if target:
+            dependencies=[enum.get(int(n),n) for n in re.findall(r'SInt32 data = (\d+)',block)]
+            add(enum.get(int(target[1])),'Combined blueprints','Requires all: '+', '.join(dependencies)+'.','PDAData.compoundTech / KnownTech')
+    return routes
+
+def read(path, default):return json.loads(path.read_text()) if path and path.is_file() else default
+
+
+def build(encyclopedia,pda,enum_path,tech_data,prefab_data,code_dir,metadata=None,tech_info=None,recipes=None,events=None):
+    enum={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum_path.read_text(),re.M)}
+    pda_text=pda.read_text().replace('\r\n','\n');doc=read(encyclopedia,{'entries':[]});prefabs=read(prefab_data,{'by_tech':{}})
+    meta=read(metadata,{'types':[]});info=read(tech_info,{});recipe_list=read(recipes,[]);event_list=read(events,{'events':[]})
+    td={enum.get(e['techType'],str(e['techType'])):e for e in jsonc(tech_data)['entries']}
+    entries={e['id']:{'sections':[],'acquisition':[],'techtypes':[]} for e in doc['entries']};tech_to_entries=collections.defaultdict(set)
+    for key in entries:
+        if key in enum.values():tech_to_entries[key].add(key)
+    for scan in scanner_records(pda_text):
+        key=json.loads(scan.get('encyclopedia','""'));tech=enum.get(int(scan['key'])) if 'key' in scan else None
+        if key in entries and tech:
+            tech_to_entries[tech].add(key)
+            seconds=float(scan.get('scanTime',0));fragment=scan.get('isFragment')=='True'
+            entries[key]['acquisition'].append({'method':'Scanning','description':f'Scan {tech}; scan duration {seconds:g} seconds'+(f'; fragment count {scan.get("totalFragments")}' if fragment else '')+'.','source':'PDAData.scanner'})
+    # Default encyclopedia availability is explicitly serialized, independent of default blueprint ownership.
+    for record in entries_from_dump(pda_text):
+        key=record['id'];section=re.search(r'string key = '+re.escape(json.dumps(key))+r'\n(.*?)(?=\n\t{3}\[|\Z)',pda_text,re.S)
+        if section and re.search(r'bool unlocked = True\b',section[1]) and key in entries:
+            entries[key]['acquisition'].append({'method':'Default','description':'Available by default in the PDA encyclopedia.','source':'PDAData.encyclopedia.unlocked'})
+    extra=[];recipe_by_tech={r['tech_type']:r for r in recipe_list}
+    routes=acquisition_routes(pda_text,enum)
+    all_tech=set(td)|set(prefabs.get('by_tech',{}))|set(info.get('by_tech',{}))|set(recipe_by_tech)|set(routes)
+    # The spawner produces the mobile Warper; its controller is not an animal with its own creature statistics.
+    if 'Warper' in all_tech:tech_to_entries['WarperSpawner'].update(tech_to_entries['Warper'])
+    names={r['tech_type']:r['name'] for r in recipe_list}
+    for tech in sorted(all_tech):
+        if not tech_to_entries[tech]:
+            key='tech:'+tech;tech_to_entries[tech].add(key);entries[key]={'sections':[],'acquisition':[],'techtypes':[]}
+            category=recipe_by_tech.get(tech,{}).get('category','Objects')
+            if isinstance(category,list):category=' / '.join(category)
+            extra.append({'id':key,'title':names.get(tech,human(tech)),'category':['Game reference',category],'body':'','image':None})
+        for key in tech_to_entries[tech]:
+            entry=entries[key];entry['techtypes'].append(tech);entry['acquisition'].extend(routes.get(tech,[]))
+            stats={**info.get('by_tech',{}).get(tech,{})}
+            for entity in meta['types']:
+                if entity['tech']==tech:stats.update(info.get('by_entity',{}).get(entity['id'],{}))
+            if stats:entry['sections'].append({'title':tech+' — item statistics','rows':[{'label':k,'value':str(v),'source':'tech-info.json: '+tech} for k,v in stats.items()]})
+            data=td.get(tech,{})
+            if data:
+                rows=[]
+                for k,v in data.items():
+                    if k in ('techType','ingredients','linkedItems','processed'):continue
+                    rows.append({'label':human(k),'value':json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else str(v),'source':'TechData: '+tech})
+                if rows:entry['sections'].append({'title':tech+' — crafting and equipment','rows':rows})
+            recipe=recipe_by_tech.get(tech)
+            if recipe and recipe.get('ingredients'):
+                lookup={r['id']:r['name'] for r in recipe_list}
+                entry['sections'].append({'title':tech+' — crafting cost','rows':[{'label':lookup.get(i['item'],i['item']),'value':str(i['quantity']),'source':'TechData.ingredients'} for i in recipe['ingredients']]})
+            pdata=prefabs.get('by_tech',{}).get(tech,{})
+            entry['sections'].extend(pdata.get('sections',[]))
+            if pdata.get('model'):
+                entry.setdefault('model',pdata['model']);entry.setdefault('models',[]).append({'name':tech,'path':pdata['model']})
+    localized_tech={r['name'].casefold():r['tech_type'] for r in recipe_list}
+    for event in event_list['events']:
+        for effect in event.get('effects',[]):
+            blueprint=re.fullmatch(r'(?:Make blueprint available|Add scanner blueprint progress/unlockable): (.+)\.',effect)
+            if blueprint:
+                tech=localized_tech.get(blueprint[1].casefold(),blueprint[1])
+                for key in tech_to_entries.get(tech,[]):entries[key]['acquisition'].append({'method':event.get('category','Story')+' blueprint','description':event['title']+'; '+'; '.join(event.get('conditions',[])),'source':event.get('source','events.json')})
+            match=re.fullmatch(r'Add encyclopedia entry (.+)\.',effect)
+            if match and match[1] in entries:
+                description=event.get('trigger','') or '; '.join(event.get('conditions',[])) or event['title']
+                entries[match[1]]['acquisition'].append({'method':event.get('category','Story'),'description':description,'source':event.get('source','events.json')})
+    # Literal script grants are discovered by Cecil, with their declaring method and IL location.
+    for grant in read(code_dir/'encyclopedia-code.json',{}).get('grants',[]):
+        if grant['entry'] in entries:entries[grant['entry']]['acquisition'].append({'method':'Game script','description':grant['method'],'source':grant['source']})
+    properties=warper_properties(prefabs,code_dir)
+    for key in tech_to_entries.get('Warper',set())|tech_to_entries.get('WarperSpawner',set()):
+        if properties:entries[key]['sections'].append({'title':'Warper actor and spawner','rows':[{'label':k,'value':v,'source':'Warper prefab / WarperSpawner prefab / WarperMeleeAttack.GetBiteDamage'} for k,v in properties.items()]})
+    add_rules(entries,tech_to_entries,prefabs,code_dir)
+    for entry in entries.values():
+        entry['techtypes']=sorted(set(entry['techtypes']))
+        for key in ('sections','acquisition'):
+            seen=set();entry[key]=[r for r in entry[key] if not (json.dumps(r,sort_keys=True) in seen or seen.add(json.dumps(r,sort_keys=True)))]
+    return {'schema_version':1,'entries':entries,'extra_entries':extra,'provenance':{'method':'Selected game PDAData, TechData, EntTechData-prefab mapping, serialized prefab defaults, local decompilation and story goals.','coverage':'Serialized defaults and discovered code rules are not a complete runtime simulation. Missing values or unlock routes are not guessed.'}}
+
+
+def add_rules(entries,mapping,prefabs,code):
+    def source(name):
+        p=code/(name+'.cs');return p.read_text() if p.is_file() else ''
+    def attach(tech,title,rows,notes=()):
+        for key in mapping.get(tech,[]):
+            entries[key]['sections'].append({'title':title,'rows':[{'label':k,'value':str(v),'source':src} for k,v,src in rows if v is not None],'notes':[{'text':text,'source':src} for text,src in notes]})
+    # Values are parsed from the selected build, not copied from the previously reviewed installation.
+    warper=source('Warper');spawner=source('WarperSpawner');melee=source('WarperMeleeAttack')
+    threshold=number(warper,'kAttackInfectionThreshold');out=number(warper,'warpOutDuration')
+    rows=[('Attack infection threshold',threshold,'Warper.kAttackInfectionThreshold'),('Warp-out duration (s)',out,'Warper.warpOutDuration')]
+    notes=[]
+    if 'infectedAmount > 0.33f' in melee:notes.append(('Melee requires infection strictly greater than the threshold. Vehicle attacks check the occupying player.','WarperMeleeAttack.CanBite'))
+    if 'attackDamage.Evaluate(time)' in melee:notes.append(('Melee damage comes from the infection-dependent attackDamage curve, rather than the inherited biteDamage field.','WarperMeleeAttack.GetBiteDamage'))
+    if 'warper == null && Time.time > nextWarpTime' in spawner:notes.append(('Each spawner maintains at most one live Warper; Update has no global population-count or infection check.','WarperSpawner.Update'))
+    for field,label in [('warpPause','Initial spawn base delay (s)'),('warpInterval','Replacement base delay (s)')]:
+        value=prefabs.get('by_tech',{}).get('WarperSpawner',{}).get('scalars',{}).get('WarperSpawner',{}).get(field,number(spawner,field));rows.append((label,value,'WarperSpawner.'+field))
+    jitter=re.search(r'Random.value \* ([\d.]+)f',spawner)
+    if jitter:rows.append(('Additional random spawn delay (s)','0–'+jitter[1],'WarperSpawner.OnEnable / OnWarpOut'))
+    if 'GetSpawnPosition' in spawner:
+        radius=re.search(r'float num = ([\d.]+)f;',spawner)
+        if radius:rows.append(('Spawn offset radius (m)',radius[1],'WarperSpawner.GetSpawnPosition'))
+    for tech in ('Warper','WarperSpawner'):attach(tech,'Warper behaviour',rows,notes)
+    # Every code formula is retained verbatim and labelled, rather than disguising code as a measured rate.
+    for tech,typename in [('SolarPanel','SolarPanel'),('ThermalPlant','ThermalPlant'),('BaseBioReactor','BaseBioReactor'),('BaseNuclearReactor','BaseNuclearReactor')]:
+        text=source(typename);rules=[]
+        for m in re.finditer(r'\b(?:private|public) const (?:float|int) (\w+) = ([^;]+);',text):rules.append((human(m[1]),m[2],typename+'.'+m[1]))
+        for line in text.splitlines():
+            line=line.strip()
+            if re.match(r'float (?:amount|num) = ',line) and ('DayNightCycle' in line or 'Mathf.' in line or 'GetRechargeScalar' in line):rules.append(('Power formula',line,typename))
+        attach(tech,'Power generation rules',rules)
+    # Preserve the complete indexed hull-strength tables and depth expression. Per-piece totals
+    # depend on cells/faces created by the builder, so a guessed one-value-per-TechType is unsafe.
+    base=source('Base');hull=source('BaseHullStrength');rows=[]
+    for name in ('CellHullStrength','FaceHullStrength'):
+        match=re.search(r'float\[\] '+name+r' = new float\[\d+\]\s*\{([^}]+)\}',base,re.S)
+        if match:
+            enum_name='CellType' if name.startswith('Cell') else 'FaceType'
+            enum=re.search(r'enum '+enum_name+r'[^\{]*\{([^}]+)\}',base,re.S)
+            names=[]
+            if enum:
+                for item in enum[1].split(','):
+                    value=item.strip().split('=')[0].strip()
+                    if value:names.append(value)
+            values=re.findall(r'-?[\d.]+f?',match[1])
+            rows.extend((enum_name+' · '+(names[i] if i<len(names) else str(i)),v.rstrip('f'),'Base.'+name) for i,v in enumerate(values))
+    for name in ('InitialStrength','CrushPeriod','damagePerCrush'):rows.append((human(name),number(hull,name),'BaseHullStrength.'+name))
+    depth=re.search(r'(?:private|public) static float ApplyDepthScaling\([^)]*\)\s*\{(.*?)\n\t\}',base,re.S)
+    if depth:rows.append(('Depth scaling rule',' '.join(depth[1].split()),'Base.ApplyDepthScaling'))
+    for tech in mapping:
+        if tech.startswith('Base'):attach(tech,'Base structural integrity',rows,[("Contributions are calculated from the actual submerged cells and faces created by construction; glass and depth scaling are applied by Base.GetHullStrength.",'Base.GetHullStrength / BaseHullStrength.OnPostRebuildGeometry')])
+
+
+def warper_properties(prefabs,code_dir):
+    actor=prefabs.get('by_tech',{}).get('Warper',{});spawner=prefabs.get('by_tech',{}).get('WarperSpawner',{})
+    result={}
+    for component,values in actor.get('scalars',{}).items():
+        for field in ('maxHealth','health','biteInterval','damageThreshold','minWarpInterval','maxWarpInterval'):
+            if field in values:result['Warper actor · '+component+' · '+human(field)]=str(values[field])
+    for component,values in spawner.get('scalars',{}).items():
+        if component=='WarperSpawner':
+            for field,value in values.items():
+                if not field.startswith('m_') and isinstance(value,(int,float,bool,str)):result['Spawner · '+human(field)]=str(value)
+    for text in actor.get('documents',{}).get('WarperMeleeAttack',[]):
+        keys=curve(text,'attackDamage')
+        if keys:
+            result['Warper actor · Melee damage source']='WarperMeleeAttack.attackDamage evaluated at target infection amount'
+            try:result['Warper actor · Infection / melee damage']='; '.join(f'{t:g}: {evaluate(keys,t):.4g}' for t in [0.0,0.33,0.5,0.67,1.0])
+            except ValueError:result['Warper actor · Melee curve']='See serialized curve keys; native Unity evaluation required'
+    code=(code_dir/'Warper.cs').read_text() if (code_dir/'Warper.cs').is_file() else ''
+    if (v:=number(code,'kAttackInfectionThreshold')) is not None:result['Warper actor · Attack infection threshold']=str(v)
+    return result
+
+def update_warper_info(info,prefabs,metadata,code_dir):
+    properties=warper_properties(prefabs,code_dir)
+    if not properties:return info
+    by_tech=info.setdefault('by_tech',{});base={**by_tech.get('Warper',{}),**properties}
+    by_tech['Warper']=base;by_tech['WarperSpawner']={**base,'Object role':'Spawn controller; actor statistics describe the Warper it creates'}
+    for entity in metadata.get('types',[]):
+        if entity.get('tech')=='WarperSpawner':info.setdefault('by_entity',{})[entity['id']]=dict(by_tech['WarperSpawner'])
+    return info
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ['encyclopedia','pda','enum','tech-data','prefab-data','code','output']:p.add_argument('--'+name,type=Path,required=True)
+    for name in ['metadata','tech-info','recipes','events']:p.add_argument('--'+name,type=Path)
+    a=p.parse_args();doc=build(a.encyclopedia,a.pda,a.enum,a.tech_data,a.prefab_data,a.code,a.metadata,a.tech_info,a.recipes,a.events);a.output.write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n');
+    if a.tech_info and a.tech_info.is_file():a.tech_info.write_text(json.dumps(update_warper_info(read(a.tech_info,{}),read(a.prefab_data,{}),read(a.metadata,{}),a.code),ensure_ascii=False)+'\n')
+    print(json.dumps({'entries':len(doc['entries']),'extra_entries':len(doc['extra_entries'])}))
+if __name__=='__main__':main()

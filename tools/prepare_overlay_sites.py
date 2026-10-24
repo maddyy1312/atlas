@@ -7,6 +7,7 @@ p=argparse.ArgumentParser();p.add_argument('game',type=Path);p.add_argument('--a
 BASE=Path(__file__).resolve().parents[1];ROOT=BASE;BUNDLES=bundle_dir(a.game);meta=json.loads((BASE/'data/metadata.json').read_text())
 b=(a.game/'StreamingAssets/SNUnmanagedData/prefabs.db').read_bytes();count=struct.unpack_from('<i',b)[0];offset=4;prefabs={}
 for _ in range(count):k,offset=msg(b,offset);v,offset=msg(b,offset);prefabs[k.decode()]=v.decode()
+# Keep each source export in its own directory to avoid colliding AssetStudio path IDs.
 def dump(item):
  path,folder=item;stem=Path(path).stem.lower();dst=ROOT/'work'/folder/stem;dst.parent.mkdir(parents=True,exist_ok=True)
  if (dst/'assets.xml').exists():return

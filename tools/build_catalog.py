@@ -36,6 +36,7 @@ def category(e):
 
 def numberless(name):
  return ' '.join(re.sub(r'\d+',' ',name.replace('_',' ')).split())
+# Keep identity-sensitive objects such as wrecks and lifepods separate when merging numbered variants.
 def protected(e):
  return any(s in e['prefab'].lower().split('/')[-1] for s in ['escapepod','lifepod','wreck','pda','console','terminal','teleporter','entry_door','entry door'])
 def signature(e,info):

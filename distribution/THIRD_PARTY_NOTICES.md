@@ -19,3 +19,7 @@ If needed, first-run setup downloads Microsoft's .NET 8 runtime privately into t
 The private Python environment installs NumPy 2.2.6 (BSD-3-Clause), Shapely 2.1.2 (BSD-3-Clause, including GEOS under LGPL-2.1), and Pillow 11.3.0 (HPND and bundled library licenses). Installed wheels retain their license metadata. They are fetched from PyPI during setup, and are not included in the application archive. https://numpy.org/ https://shapely.readthedocs.io/ https://python-pillow.org/
 
 The approved download addresses, versions and runtime archive hashes are recorded in `distribution/tool-catalog.json`. No game data is downloaded from the internet.
+
+## Local game audio
+
+Atlas reads audio banks using the FMOD library from the user-selected game installation. Neither that library nor any game sounds or music are redistributed. Audio playback in Atlas uses Rodio and its Rust dependencies; their versions and license texts are included in the generated Rust notices.

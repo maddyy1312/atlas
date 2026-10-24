@@ -19,6 +19,7 @@ ROOTS={
  'ea65ef91-e875-4157-99f9-a8f4f6dc92f8':'precursor_lavacastlebase_ioncrystalpedestal',
  '2db600ca-25f7-4000-93a5-f8c2a4ec0387':'precursor_lavacastlebase_drillable_ioncrystalpedestal',
 }
+# Recover pedestal contents from actual exported prefab templates before instantiating placements.
 def templates():
  out={};used=set()
  for cid,stem in ROOTS.items():

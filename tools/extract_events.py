@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Build a spoiler event reference from selected-game serialized story data and code.
+
+The input dumps and C# evidence are generated locally. No game code is executed,
+no saves are read. Descriptions are localization text or generated from extracted fields.
+"""
+import argparse, hashlib, json, re
+from pathlib import Path
+from extract_encyclopedia import jsonc
+
+KINDS={0:'PDA',1:'Radio',2:'Encyclopedia',3:'Story'}
+
+def field(text,name,kind='string',default=None):
+ pattern=r'^\s*'+re.escape(kind)+' '+re.escape(name)+r' = (.*)$'
+ match=re.search(pattern,text,re.M)
+ if not match:
+  if default is not None:return default
+  raise ValueError('Missing event field '+name)
+ value=match[1].strip()
+ return json.loads(value) if kind=='string' else float(value) if kind=='float' else int(value)
+
+def blocks(text,kind):
+ text=text.replace('\r\n','\n')
+ section=re.search(r'^\t'+re.escape(kind)+r'\[\] \w+\n(.*?)(?=^\t[^\t]|\Z)',text,re.M|re.S)
+ if not section:raise ValueError('Missing '+kind+' array')
+ expected=field(section[1],'size','int')
+ result=re.findall(r'^\t{3}\[\d+\]\n\t{3}'+re.escape(kind)+r' data\n(.*?)(?=^\t{3}\[\d+\]\n|\Z)',section[1],re.M|re.S)
+ if len(result)!=expected:raise ValueError(f'Incomplete {kind} array: {len(result)}/{expected}')
+ return result
+
+def clean(text):
+ # Unity subtitle timing and formatting controls are not visible dialogue.
+ return re.sub(r'<[^>]*>','',text).strip()
+
+# Retain evidence from game code separately from serialized goal fields when describing triggers.
+def runtime_facts(text):
+ """Expose actual expressions from local code, without hand-written event narratives.
+
+ Keep complete statements whose values determine story timing, damage, callbacks
+ or audiovisual playback. A changed game constant therefore changes the output.
+ """
+ facts=[]
+ for line in text.splitlines():
+  line=line.strip()
+  if re.match(r'(?:private|public) const (?:float|int|string) \w+ = ',line) or (
+   line.endswith(';') and re.search(r'(?:timeToStart|countdownStartingTime|Random\.Range|RadiusDamage|\.Trigger\(|StartEvent\(|PlayFMODAsset\(|OnGoalComplete\(|Invoke\(|PlayTelepathy\()',line)):
+   if line not in facts:facts.append(line)
+ return facts
+
+def extract(dump,pda,language,tech_enum,code,output):
+ lang=jsonc(language);tech={int(v):n for n,v in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',tech_enum.read_text(),re.M)}
+ def item(n):return lang.get(tech.get(n,''),tech.get(n,f'TechType {n}'))
+ def title(key):
+  fallback=re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])',' ',key.replace('_',' '))
+  return clean(lang.get('Log_'+key,lang.get('Ency_'+key,fallback)))
+ records={};sources={};trigger_counts={}
+ def record(key,kind=3):
+  if key not in records:
+   category='Contacts' if re.search('Emperor|Telepath',key,re.I) else 'Radio' if kind==1 or key.startswith('Radio') else 'Story'
+   records[key]=dict(id=key,title=title(key),category=category,message=clean(lang.get(key,lang.get('EncyDesc_'+key,''))),trigger='',reason='',conditions=[],effects=[],source='',reason_inferred=False)
+  if kind==1:records[key]['category']='Radio'
+  return records[key]
+ def add(key,kind,condition,delay,source):
+  r=record(key,kind);r['conditions'].append(condition+f' Then schedule after {delay:g} game-time seconds.')
+  r.setdefault('_delays',[]).append(delay);sources.setdefault(key,set()).add(source)
+  trigger_counts[source]=trigger_counts.get(source,0)+1
+  if kind==1:
+   effect='Radio goal: '+key+'. Playback goal: OnPlay'+key+'.'
+  elif kind==0:effect='Add the PDA log entry '+key+'.'
+  elif kind==2:effect='Add encyclopedia entry '+key+'.'
+  else:effect='Complete story goal '+key+'.'
+  if effect not in r['effects']:r['effects'].append(effect)
+ ptext=pda.read_text().replace('\r\n','\n');logsection=ptext.split('List`1 log',1)[1].split('\n\tList`1 ',1)[0]
+ keys=re.findall(r'^\t{4}string key = ("(?:\\.|[^"\\])*")',logsection,re.M)
+ if len(keys)!=field(logsection,'size','int'):raise ValueError('Incomplete PDA log array')
+ for key in keys:record(json.loads(key))
+ for name,kind in [('BiomeGoalData','BiomeGoal'),('ItemGoalData','ItemGoal'),('LocationGoalData','LocationGoal'),('CompoundGoalData','CompoundGoal')]:
+  path=dump/(name+'.txt')
+  for block in blocks(path.read_text(),kind):
+   key=field(block,'key');goaltype=field(block,'goalType','SInt32');delay=field(block,'delay','float')
+   if kind=='BiomeGoal':condition=f'Enter biome ID {field(block,"biome")}; remain there for at least {field(block,"minStayDuration","float"):g} game-time seconds.'
+   elif kind=='ItemGoal':condition=f'Add {item(field(block,"techType","SInt32"))} to inventory/equipment, or construct that TechType.'
+   elif kind=='LocationGoal':
+    xyz=[field(block,a,'float') for a in 'xyz'];condition=f'Enter within {field(block,"range","float"):g} m of {field(block,"location")} at ({xyz[0]:g}, {xyz[1]:g}, {xyz[2]:g}); remain for {field(block,"minStayDuration","float"):g} game-time seconds.'
+   else:
+    required=[json.loads(v) for v in re.findall(r'^\s*string data = ("(?:\\.|[^"\\])*")',block,re.M)]
+    condition='All prerequisite story goals completed: '+', '.join(required)+'.'
+    for prerequisite in required:record(prerequisite)['effects'].append('Can satisfy a prerequisite for '+key+'.')
+   add(key,goaltype,condition,delay,name+'.txt')
+ custom=(dump/'StoryGoalCustomEventHandler.txt').read_text()
+ for name,condition in [('sunbeamDestroyEventInRange','sunbeamDestroyEventInRange'),('sunbeamDestroyEventOutOfRange','sunbeamDestroyEventOutOfRange')]:
+  section=re.search(r'^\tStoryGoal '+name+r'\n(.*?)(?=^\t[^\t]|\Z)',custom,re.M|re.S)
+  if not section:raise ValueError('Missing Sunbeam handler branch '+name)
+  block=section[1];add(field(block,'key'),field(block,'goalType','SInt32'),'StoryGoalCustomEventHandler.'+condition,field(block,'delay','float'),'StoryGoalCustomEventHandler.txt')
+ for block in blocks(custom,'SunbeamGoal'):
+  key=field(block,'key');add(key,field(block,'goalType','SInt32'),'StoryGoalCustomEventHandler SunbeamGoal trigger: '+field(block,'trigger')+'.',field(block,'delay','float'),'StoryGoalCustomEventHandler.txt')
+ for block in blocks((dump/'OnGoalUnlockData.txt').read_text(),'OnGoalUnlock'):
+  key=field(block,'goal');r=record(key);sources.setdefault(key,set()).add('OnGoalUnlockData.txt')
+  for data in re.findall(r'UnlockBlueprintData data\n(.*?)(?=\n\t{4,6}[^\t]|\Z)',block,re.S):
+   n=field(data,'techType','SInt32');unlock=field(data,'unlockType','SInt32');r['effects'].append(('Make blueprint available: ' if unlock==1 else 'Add scanner blueprint progress/unlockable: ')+item(n)+'.')
+  for data in re.findall(r'UnlockItemData data\n(.*?)(?=\n\t{4,6}[^\t]|\Z)',block,re.S):
+   r['effects'].append(f'Add {field(data,"count","SInt32")} × {item(field(data,"techType","SInt32"))} to inventory.')
+  for label in re.findall(r'string targetDescription = ("(?:\\.|[^"\\])*")',block):
+   v=json.loads(label);r['effects'].append('Unlock signal: '+lang.get(v,v)+'.')
+  for data in re.findall(r'\b(?:SInt32|int) data = (\d+)',block):r['effects'].append('Unlock achievement enum ID '+data+'.')
+  r['conditions'].append('Story goal completed: '+key+'.')
+ # Local C# evidence is presented verbatim for runtime-dependent world events.
+ def source_file(name):
+  candidates=[code/(name+'.cs'),code/('hazards-'+name+'.cs')]
+  for p in candidates:
+   if p.is_file():return p
+  raise ValueError('Missing locally decompiled event evidence: '+name)
+ def world(key,name,typename):
+  text=source_file(typename).read_text()
+  r=record(key);r.update(title=name,category='World',source=typename+'.cs',code=text)
+  r['effects'].extend(runtime_facts(text))
+ world('world:aurora-explosion','Aurora explosion','CrashedShipExploder')
+ world('world:sunbeam-countdown','Sunbeam arrival and destruction','StoryGoalCustomEventHandler')
+ world('world:radio-playback','Radio queue and playback','Story.StoryGoalManager')
+ world('world:radiation-repair','Aurora radiation repair','LeakingRadiation')
+ world('world:emperor-dialogue','Sea Emperor aquarium dialogue','SeaEmperor')
+ handler=source_file('StoryGoalCustomEventHandler').read_text()
+ for branch in re.finditer(r'(?:else )?if \(string.Equals\(key, "([^"]+)", StringComparison.OrdinalIgnoreCase\)\)\s*\{(.*?)(?=\n\t\t(?:else |if )|\n\t\})',handler,re.S):
+  key,body=branch.groups();r=record(key)
+  amount=re.search(r'IncreaseInfectedAmount\(([\d.]+)f\)',body)
+  if amount:r['effects'].append('Call InfectedMixin.IncreaseInfectedAmount with '+amount[1]+'.')
+  if 'RemoveInfection()' in body:r['effects'].append('Remove the player infection (InfectedMixin.RemoveInfection).')
+  telepathy=re.search(r'PlayTelepathy\(([\d.]+)f, showModel: (true|false)\)',body)
+  if telepathy:r['effects'].append('Play telepathy visual sequence for '+telepathy[1]+' Unity-time seconds; emperor model '+('shown' if telepathy[2]=='true' else 'hidden')+'.')
+  if amount or telepathy or 'RemoveInfection()' in body:
+   r['code']='StoryGoalCustomEventHandler.NotifyGoalComplete branch: '+key+'\n'+body.strip();sources.setdefault(key,set()).add('StoryGoalCustomEventHandler.cs')
+ landing=[field(custom,a,'float') for a in 'xyz']
+ records['world:sunbeam-countdown']['effects'].append(f'Landing site: ({landing[0]:g}, {landing[1]:g}, {landing[2]:g}); radius {field(custom,"landingSiteRadius","float"):g} m.')
+ for key,r in records.items():
+  if key.startswith('OnPlay') and key[6:] in records:
+   r['conditions'].insert(0,'Listen to radio message '+key[6:]+'.')
+   sources.setdefault(key,set()).add('Story.StoryGoalManager.cs')
+  if key in sources:r['source']='; '.join(sorted(sources[key]))
+  if r['conditions']:
+   r['trigger']=r['trigger'] or ('Alternative routes (any one can schedule this goal):' if len(r.get('_delays',[]))>1 else 'Serialized story condition:')
+
+
+  delays=r.pop('_delays',[])
+  if delays and len(set(delays))==1:r['delay_seconds']=delays[0]
+  r['effects']=list(dict.fromkeys(r['effects']))
+  r['source']=r['source'] or 'PDAData.txt / selected English localization'
+ result=dict(schema_version=1,presentation_version=2,coverage='Local PDA log catalogue, global biome/item/location/compound story goals, goal unlocks, Sunbeam handler, and selected significant runtime event implementations.',limitations=['Spoilers: includes late-game dialogue and events.','Reference data only: no save-state tracking or live countdown prediction.','Alternate trigger routes are OR; prerequisites within a compound route are AND. Delays use DayNightCycle game-time seconds unless explicitly identified as Unity Invoke time.','Some PDA entries are triggered by scene/prefab/animation code outside the global tables. Unresolved initiating conditions are labelled explicitly.','Transcripts are the selected game installation’s English text. Subtitle timing tags are removed.'],provenance=dict(language_sha256=hashlib.sha256(language.read_bytes()).hexdigest(),pda_sha256=hashlib.sha256(pda.read_bytes()).hexdigest(),trigger_counts=trigger_counts),events=sorted(records.values(),key=lambda r:(r['category'],r['title'].casefold(),r['id'])))
+ output.mkdir(parents=True,exist_ok=True);(output/'events.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n');return result
+
+def main():
+ p=argparse.ArgumentParser(description=__doc__)
+ for flag in ['dump','pda','language','tech-enum','code','output']:p.add_argument('--'+flag,type=Path,required=True)
+ a=p.parse_args();r=extract(a.dump,a.pda,a.language,a.tech_enum,a.code,a.output);print(json.dumps(dict(events=len(r['events']),categories=sorted({e['category'] for e in r['events']}))))
+if __name__=='__main__':main()

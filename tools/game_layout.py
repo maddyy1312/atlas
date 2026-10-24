@@ -8,6 +8,7 @@ def game_root():
  if len(sys.argv)>1 and not sys.argv[1].startswith('-'):return Path(sys.argv[1])
  raise RuntimeError('Run through the Atlas importer or set ATLAS_GAME_ROOT to the game data directory.')
 
+# Hide platform-specific Addressables directory names from individual extraction stages.
 def bundle_dir(game):
  explicit=os.environ.get('ATLAS_BUNDLE_DIR')
  if explicit:return Path(explicit)

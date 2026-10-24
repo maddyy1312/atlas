@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Extract alien arch destinations and Lost River brine volumes from the selected game.
+
+Prefab root transforms are replaced by serialized world-instance transforms. Child
+transforms and collider geometry are retained. Arch destinations are authored world
+coordinates (PrecursorTeleporter.TeleportRoutine); no links are guessed from names.
+Only local game inputs are read. The output is optional for older Atlas caches.
+"""
+from pathlib import Path
+import argparse, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess
+import xml.etree.ElementTree as ET
+
+
+def pointer(text, field):
+    match = re.search(r'PPtr<[^>]+> '+re.escape(field)+r'\s+int m_FileID = (-?\d+)\s+SInt64 m_PathID = (-?\d+)', text)
+    if not match:
+        return None
+    if int(match[1]) != 0:
+        raise ValueError('External pointer requires a source resolver: '+field)
+    return int(match[2])
+
+
+def vector(text, field):
+    match = re.search(r'Vector3 '+re.escape(field)+r'\s+float x = ([^\n]+)\s+float y = ([^\n]+)\s+float z = ([^\n]+)', text)
+    if not match:
+        raise ValueError('Missing vector '+field)
+    return [float(v) for v in match.groups()]
+
+
+def rotate(q, v):
+    x,y,z,w=q;vx,vy,vz=v
+    tx=2*(y*vz-z*vy);ty=2*(z*vx-x*vz);tz=2*(x*vy-y*vx)
+    return [vx+w*tx+y*tz-z*ty,vy+w*ty+z*tx-x*tz,vz+w*tz+x*ty-y*tx]
+
+
+def local_point(transforms, tid, root, value):
+    """Apply child TRS up to, but excluding, the replaced prefab root TRS."""
+    value=list(value);seen=set()
+    while tid != root:
+        if tid in seen or tid not in transforms:
+            raise ValueError('Invalid prefab transform chain')
+        seen.add(tid);t=transforms[tid]
+        q=[t['m_LocalRotation'][k] for k in 'XYZW'];scale=[t['m_LocalScale'][k] for k in 'XYZ'];p=[t['m_LocalPosition'][k] for k in 'XYZ']
+        value=[a+b for a,b in zip(rotate(q,[a*b for a,b in zip(value,scale)]),p)]
+        if t['m_Father']['m_FileID'] != 0:
+            raise ValueError('External transform parent')
+        tid=t['m_Father']['m_PathID']
+    return value
+
+
+def collider(raw):
+    """Unity 2019 BoxCollider's fixed 52-byte layout: owner, material, flags, size, centre.
+
+    Reject other versions instead of interpreting unknown collider bytes as geometry.
+    Unity serializes size XYZ then centre XYZ after the aligned trigger/enabled flags.
+    """
+    if len(raw) != 52:
+        raise ValueError('Unsupported BoxCollider serialized layout')
+    file_id,go=struct.unpack_from('<iq',raw)
+    size=struct.unpack_from('<3f',raw,28);center=struct.unpack_from('<3f',raw,40)
+    if file_id or any(not math.isfinite(v) for v in (*size,*center)) or any(v<=0 for v in size):
+        raise ValueError('Invalid BoxCollider geometry')
+    return go,size,center,bool(raw[24]),bool(raw[25])
+
+
+def box_corners(size, center):
+    return [[center[j]+size[j]*(.5 if mask&(1<<j) else -.5) for j in range(3)] for mask in range(8)]
+
+
+def selected_path(path):
+    lower=path.lower()
+    return ('/environment/' in lower and 'teleporter' in lower) or '/atmosphere/lostriver/' in lower
+
+
+def load_template(folder, cid):
+    records=list(ET.parse(folder/'assets.xml').getroot())
+    sources={e.findtext('Source') for e in records}
+    if len(sources)!=1:
+        raise ValueError('Expected source-scoped prefab export: '+str(folder))
+    transforms={};monos=[];boxes={}
+    for record in records:
+        path=folder/(record.findtext('PathID')+'.txt');kind=record.findtext('Type');name=record.findtext('Name')
+        if kind=='Transform':
+            t=json.loads(path.read_text());transforms[t['m_PathID']]=t
+        elif kind=='MonoBehaviour':
+            monos.append((name,path.read_text().replace('\r\n','\n'),record.findtext('PathID')))
+        elif kind=='BoxCollider':
+            boxes[int(record.findtext('PathID'))]=folder/'raw'/(record.findtext('PathID')+'.dat')
+    roots=[pointer(text,'m_GameObject') for name,text,_ in monos if name=='PrefabIdentifier' and f'string classId = "{cid}"' in text]
+    if len(roots)!=1:
+        raise ValueError('Cannot identify one prefab root for '+cid)
+    go_to_t={t['m_GameObject']['m_PathID']:tid for tid,t in transforms.items()}
+    root=go_to_t[roots[0]];arches=[];brine=[]
+    acidic=[]
+    for name,text,pathid in monos:
+        if name=='PrecursorTeleporter':
+            key=re.search(r'string teleporterIdentifier = "([^"]*)"',text)
+            tid=go_to_t[pointer(text,'m_GameObject')]
+            fx=pointer(text,'portalFxSpawnPoint')
+            if fx in transforms:tid=fx
+            arches.append(dict(id=pathid,position=local_point(transforms,tid,root,[0,0,0]),destination_xyz=vector(text,'warpToPos'),identifier=key[1] if key else '',always_on=bool(re.search(r'bool alwaysOn = True',text))))
+        elif name=='AcidicBrineDamageTrigger':
+            acidic.append(pointer(text,'box'))
+    # Acid triggers are exact hazardous bounds. Non-acidic pool volumes (e.g. Tree Cove)
+    # use their authored atmosphere collider, and are labelled as atmosphere bounds.
+    if acidic:
+        chosen=[(bid,True,'AcidicBrineDamageTrigger.box') for bid in acidic]
+    else:
+        chosen=[]
+        for name,text,_ in monos:
+            if name!='AtmosphereVolume':continue
+            biome=re.search(r'string overrideBiome = "([^"]+)"',text)
+            if not biome or not re.search(r'(Lake|Water|Pool|Stream)',biome[1]):continue
+            go=pointer(text,'m_GameObject')
+            for bid,raw in boxes.items():
+                if raw.is_file() and collider(raw.read_bytes())[0]==go:chosen.append((bid,False,'AtmosphereVolume collider'))
+    for bid,acid,source in chosen:
+        raw=boxes.get(bid)
+        if raw is None or not raw.is_file():raise ValueError('Missing brine collider export')
+        go,size,center,trigger,enabled=collider(raw.read_bytes())
+        if not enabled:continue
+        tid=go_to_t[go]
+        corners=[local_point(transforms,tid,root,p) for p in box_corners(size,center)]
+        brine.append(dict(id=str(bid),corners=corners,acidic=acid,bounds_source=source,trigger=trigger))
+    return dict(arches=arches,brine=brine)
+
+
+def run(args):
+    os.environ['ATLAS_GAME_ROOT']=str(args.game)
+    import extract_world as world
+    from game_layout import bundle_dir
+    meta=json.loads((args.data/'metadata.json').read_text());targets={e['id']:e for e in meta['types'] if selected_path(e['prefab'])}
+    args.work.mkdir(parents=True,exist_ok=True)
+    bundles=bundle_dir(args.game);used=set()
+    def export(item):
+        cid,entity=item;stem=Path(entity['prefab']).stem.lower();folder=args.work/stem
+        matches=list(bundles.glob(stem+'.prefab_*.bundle'))
+        if len(matches)!=1:raise ValueError('Expected one prefab bundle: '+stem)
+        bundle=matches[0];used.add(bundle)
+        if not (folder/'complete.json').is_file():
+            if folder.exists():shutil.rmtree(folder)
+            folder.mkdir()
+            with (folder/'export.log').open('w') as log:
+                command=[str(args.dotnet),str(args.assetstudio),str(bundle),'-m','dump','--load-all','-g','none','-f','pathID','--assembly-folder',str(args.game/'Managed'),'--export-asset-list','xml','-o',str(folder)]
+                subprocess.run(command,check=True,stdout=log,stderr=log,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'))
+                ids=[e.findtext('PathID') for e in ET.parse(folder/'assets.xml').getroot() if e.findtext('Type')=='BoxCollider']
+                if ids:
+                    command=[str(args.dotnet),str(args.assetstudio),str(bundle),'-m','exportRaw','--load-all','--filter-by-pathid',','.join(ids),'-g','none','-f','pathID','-o',str(folder/'raw')]
+                    subprocess.run(command,check=True,stdout=log,stderr=log,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'))
+            (folder/'complete.json').write_text('{}')
+        return cid,load_template(folder,cid)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:templates=dict(pool.map(export,targets.items()))
+    templates={cid:v for cid,v in templates.items() if v['arches'] or v['brine']}
+    # Read the same serialized source trees as the object import, retaining instance TRS.
+    records=list(struct.iter_unpack('<fffII',(args.data/'objects.bin').read_bytes()))
+    sources={meta['sources'][source] for _,_,_,entity,source in records if meta['types'][entity]['id'] in templates}
+    arches=[];brine=[];seen=set()
+    def ingest(data,source):
+        objects=world.decode_tree(data,source)
+        if source.startswith('BatchObjectsCache/'):
+            batch=[int(v) for v in Path(source).stem.split('-')[-3:]]
+            for obj in objects.values():
+                if not obj['parent'] and obj['trs']:
+                    _,q,s=obj['trs'];obj['trs']=([v*160+off for v,off in zip(batch,[-2048,-3040,-2048])],q,s)
+        for obj in objects.values():
+            if obj['cid'] not in templates or obj['id'] in seen:continue
+            seen.add(obj['id']);template=templates[obj['cid']];entity=targets[obj['cid']]
+            for arch in template['arches']:
+                p=world.point(obj,arch['position'],objects)
+                arches.append(dict(id=obj['id']+':'+arch['id'],name=Path(entity['prefab']).stem.replace('_',' '),position_xyz=p,destination_xyz=arch['destination_xyz'],identifier=arch['identifier'],always_on=arch['always_on'],prefab=entity['prefab'],source=source))
+            for pool in template['brine']:
+                corners=[world.point(obj,p,objects) for p in pool['corners']]
+                brine.append(dict(id=obj['id']+':'+pool['id'],name=Path(entity['prefab']).stem.replace('_',' '),corners_xyz=corners,acidic=pool['acidic'],bounds_source=pool['bounds_source'],prefab=entity['prefab'],source=source))
+    build=args.game/'StreamingAssets/SNUnmanagedData/Build18'
+    for source in sorted(sources):
+        path=build/source;used.add(path);data=path.read_bytes()
+        if source.startswith('BatchObjectsCache/'):ingest(data,source)
+        else:
+            m,p=world.msg(data,0);header=world.fields(m)
+            for _ in range(world.one(header,2)):
+                m,p=world.msg(data,p);f=world.fields(m)
+                for k in [3,4,5]:
+                    n=world.one(f,k)
+                    if n:ingest(data[p:p+n],source)
+                    p+=n
+            if p!=len(data):raise ValueError('Incomplete source tree')
+    # Build-cache duplicates can repeat the same arch under separate serialized IDs.
+    # Preserve one physical location and its authored destination instead of drawing stacked pins.
+    arches=list({(a['identifier'],tuple(round(v,2) for v in a['position_xyz']),tuple(round(v,2) for v in a['destination_xyz'])):a for a in arches}.values())
+    exits=[]
+    for arch in arches:
+        nearest=min((other for other in arches if other['id']!=arch['id']),key=lambda other:sum((a-b)**2 for a,b in zip(arch['destination_xyz'],other['position_xyz'])),default=None)
+        if nearest and math.dist(arch['destination_xyz'],nearest['position_xyz'])<40:
+            arch['destination_arch_id']=nearest['id']
+        else:
+            # The target position is explicit even if its separate arch prefab is absent from
+            # the streamed object cache. Label this as an exit, not as a recovered arch model.
+            endpoint=dict(id=arch['id']+':exit',name='Arch exit · '+arch['identifier'],position_xyz=arch['destination_xyz'],identifier=arch['identifier'],endpoint_only=True,prefab=arch['prefab'],source='PrecursorTeleporter.warpToPos → '+arch['source'])
+            arch['destination_arch_id']=endpoint['id'];exits.append(endpoint)
+    arches.extend(exits)
+    result=dict(schema_version=1,arches=sorted(arches,key=lambda a:a['id']),brine_pools=sorted(brine,key=lambda a:a['id']),provenance=dict(arches='PrecursorTeleporter.warpToPos is used directly as world coordinates by TeleportRoutine.',endpoints='Arches lacking a recovered opposite prefab retain an explicit authored exit point; no reverse destination is inferred.',brine='Authored transformed BoxCollider bounds. Acidic pools use AcidicBrineDamageTrigger.box; non-acidic pools use the atmosphere volume. Bounds describe triggers/atmospheres, not detailed visible fluid meshes.'))
+    args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,indent=2)+'\n')
+    report=dict(arches=len(arches),links=sum('destination_xyz'in a for a in arches),destination_only_endpoints=len(exits),brine_pools=len(brine),acidic_pools=sum(p['acidic']for p in brine),source_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(used)})
+    (args.work/'extraction-report.json').write_text(json.dumps(report,indent=2)+'\n')
+    print(json.dumps({k:v for k,v in report.items()if k!='source_sha256'}))
+    return result
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for key in ['game','data','work','output','assetstudio','dotnet']:p.add_argument('--'+key,type=Path,required=True)
+    run(p.parse_args())
+if __name__=='__main__':main()

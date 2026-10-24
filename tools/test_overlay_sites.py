@@ -1,10 +1,11 @@
+from test_support import data_file, evidence_file
 from pathlib import Path
 import json,math,unittest
 from extract_overlay_sites import kind,local_point
 BASE=Path(__file__).resolve().parents[1]
 class OverlaySiteTests(unittest.TestCase):
  def test_records_and_no_lighting_pins(self):
-  sites=json.loads((BASE/'data/overlay-sites.json').read_text())['sites']
+  sites=json.loads((data_file('overlay-sites.json')).read_text())['sites']
   self.assertEqual(len({s['id'] for s in sites}),len(sites))
   for s in sites:
    self.assertTrue(all(math.isfinite(v) and abs(v)<4096 for v in s['position_xyz']))
@@ -12,7 +13,7 @@ class OverlaySiteTests(unittest.TestCase):
   self.assertGreater(sum(s['kind']=='DataBox' for s in sites),30)
   self.assertGreater(sum(s['kind']=='PDA' for s in sites),30)
  def test_databoxes_have_recorded_blueprints(self):
-  sites=json.loads((BASE/'data/overlay-sites.json').read_text())['sites'];boxes=[s for s in sites if s['kind']=='DataBox']
+  sites=json.loads((data_file('overlay-sites.json')).read_text())['sites'];boxes=[s for s in sites if s['kind']=='DataBox']
   self.assertTrue(any(s['properties'].get('TechType')=='PlasteelTank' for s in boxes))
   self.assertTrue(any('Only while' in s['properties'].get('Spawn rule','') for s in boxes))
  def test_relative_transform_excludes_prefab_root(self):

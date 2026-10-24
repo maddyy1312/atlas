@@ -9,7 +9,7 @@ from game_layout import game_root,bundle_dir,find_bundle,dotnet
 import json,re,struct,collections,hashlib,xml.etree.ElementTree as ET
 import extract_world as w
 BASE=Path(__file__).resolve().parents[1];ROOT=BASE
-META=json.loads((BASE/'data/metadata.json').read_text());BUILD=w.GAME/'StreamingAssets/SNUnmanagedData/Build18'
+BUILD=w.GAME/'StreamingAssets/SNUnmanagedData/Build18'
 
 def kind(path):
  p=path.lower()
@@ -23,6 +23,7 @@ def goid(text):
  m=re.search(r'PPtr<GameObject> m_GameObject\n\t\tint m_FileID = 0\n\t\tSInt64 m_PathID = (-?\d+)',text)
  return int(m[1]) if m else None
 
+# Follow the exported transform chain to place nested prefab objects in the correct coordinate frame.
 def local_point(transforms,tid,root):
  v=[0.,0.,0.];seen=set()
  while tid!=root:
@@ -45,6 +46,7 @@ def load_dump(folder):
  return transforms,monos
 
 def run():
+ META=json.loads((BASE/'data/metadata.json').read_text())
  pb=w.GAME/'StreamingAssets/SNUnmanagedData/prefabs.db';b=pb.read_bytes();n=int.from_bytes(b[:4],'little');offset=4;prefabs={}
  for _ in range(n):key,offset=w.msg(b,offset);value,offset=w.msg(b,offset);prefabs[key.decode()]=value.decode()
  enum=w.enum(BASE/'evidence/TechType.cs');lang=w.jsonc(w.GAME/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json')

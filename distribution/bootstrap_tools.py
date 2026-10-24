@@ -63,6 +63,7 @@ def hash_matches(path, entry):
             h.update(chunk)
     return h.hexdigest().lower() == entry[algorithm].lower()
 
+# Verify the pinned artifact before installation; incomplete downloads must not become reusable tools.
 def download(entry, cache, reporter):
     reporter.check()
     check_url(entry['url'])
@@ -93,6 +94,7 @@ def download(entry, cache, reporter):
     finally:
         if temporary.exists(): temporary.unlink()
 
+# Reject archive members that would escape the app-private extraction directory.
 def safe_path(root, name):
     posix = PurePosixPath(name.replace('\\', '/'))
     if posix.is_absolute() or '..' in posix.parts or any(':' in part for part in posix.parts):
@@ -208,7 +210,8 @@ def prepare_python(value, cache, permit_downloads, reporter):
     if not permit_downloads:
         raise SetupError('Python needs numpy, Shapely 2 and Pillow. Enable tool downloads to create an app-private environment, or provide a Python 3.10–3.13 environment containing these packages.')
     reporter.emit('python', 'Preparing the app-private Python environment')
-    run([base, '-m', 'venv', str(venv)], reporter, cache / 'logs/python-venv.log')
+    # Recreate unusable environments: app updates/moves can leave dead interpreter links.
+    run([base, '-m', 'venv', '--clear', str(venv)], reporter, cache / 'logs/python-venv.log')
     requirements = [f'{name}=={version}' for name, version in CATALOG['python_packages'].items()]
     run([str(executable), '-m', 'pip', 'install', '--disable-pip-version-check', '--only-binary=:all:', *requirements], reporter, cache / 'logs/python-packages.log')
     if not python_ready(executable): raise SetupError('The installed Python environment failed its import check.')
@@ -244,14 +247,16 @@ def prepare(args, reporter):
     resource_root = BASE.parent
     rasterizers = Path(args.rasterizers).expanduser().resolve() if args.rasterizers else resource_root / 'bin'
     suffix = '.exe' if os.name == 'nt' else ''
-    for name in ['raster_mesh_depth', 'raster_cave_intervals', 'build_small_caves']:
+    for name in ['raster_mesh_depth', 'raster_cave_intervals', 'build_small_caves', 'build_view_mesh']:
         if not (rasterizers / (name + suffix)).is_file(): raise SetupError('Missing packaged terrain helper: ' + str(rasterizers / (name + suffix)))
     schema = Path(args.schema_probe).expanduser().resolve() if args.schema_probe else resource_root / 'schema-probe/SchemaProbe.dll'
     if not schema.is_file():
         fallback = resource_root / 'importer/SchemaProbe/published/SchemaProbe.dll'
         if fallback.is_file(): schema = fallback
         else: raise SetupError('Missing prebuilt SchemaProbe.dll. Rebuild the distribution package; end users do not need an SDK.')
-    config = dict(assetstudio=str(asset), dotnet=str(Path(dotnet).resolve()), python=python, rasterizers=str(rasterizers), schema_probe=str(schema), platform=host)
+    terrain = Path(args.terrain_probe).expanduser().resolve() if getattr(args, 'terrain_probe', None) else resource_root / 'terrain-probe/TerrainProbe.dll'
+    # Older packages can still import Mini2; the full-terrain importer reports a missing helper.
+    config = dict(terrain_probe=str(terrain) if terrain.is_file() else None, assetstudio=str(asset), dotnet=str(Path(dotnet).resolve()), python=python, rasterizers=str(rasterizers), schema_probe=str(schema), platform=host)
     output = cache / 'tool-config.json'; temp = output.with_suffix('.tmp'); temp.write_text(json.dumps(config, indent=2)+'\n'); temp.replace(output)
     return dict(event='ready', **config, config_path=str(output))
 
@@ -262,7 +267,7 @@ def parser():
     p.add_argument('--download-tools', action='store_true')
     p.add_argument('--check-only', action='store_true', help='Check configured/cached tools without downloads or package installation')
     p.add_argument('--assetstudio'); p.add_argument('--dotnet'); p.add_argument('--python')
-    p.add_argument('--rasterizers'); p.add_argument('--schema-probe'); p.add_argument('--cancel-file')
+    p.add_argument('--rasterizers'); p.add_argument('--schema-probe'); p.add_argument('--terrain-probe'); p.add_argument('--cancel-file')
     return p
 
 def main():

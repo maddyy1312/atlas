@@ -1,0 +1,507 @@
+"""Read a Subnautica save without modifying or executing any of its content."""
+import argparse
+import hashlib
+import json
+import math
+import re
+import struct
+import zipfile
+import zlib
+from pathlib import Path
+
+# A slot should be far smaller; this is a hard ceiling for accidental or hostile inputs.
+LIMIT = 64 * 1024 * 1024
+
+
+def varint(data, pos):
+    """Read one protobuf base-128 integer and return (value, next_offset)."""
+    value = 0
+    for shift in range(0, 70, 7):
+        if pos >= len(data):
+            raise ValueError('Truncated save data')
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value, pos
+    raise ValueError('Invalid save varint')
+
+
+def message(data, pos):
+    """Read one protobuf length-delimited record, enforcing the input ceiling."""
+    length, pos = varint(data, pos)
+    end = pos + length
+    if length > LIMIT or end > len(data):
+        raise ValueError('Truncated or oversized save record')
+    return data[pos:end], end
+
+
+def fields(data):
+    """Decode one protobuf message into field-number -> repeated values.
+
+    Length-delimited values remain bytes. Callers decode them only when the known
+    schema says they contain a nested message or UTF-8 string.
+    """
+    result = {}
+    pos = 0
+    count = 0
+    while pos < len(data):
+        tag, pos = varint(data, pos)
+        key, wire = tag >> 3, tag & 7
+        if not key:
+            raise ValueError('Invalid save field')
+        if wire == 0:
+            value, pos = varint(data, pos)
+        elif wire == 2:
+            value, pos = message(data, pos)
+        elif wire in (1, 5):
+            width = 8 if wire == 1 else 4
+            if pos + width > len(data):
+                raise ValueError('Truncated numeric field')
+            value = struct.unpack_from('<d' if width == 8 else '<f', data, pos)[0]
+            if not math.isfinite(value):
+                raise ValueError('Non-finite save value')
+            pos += width
+        else:
+            raise ValueError('Unsupported save wire type')
+        result.setdefault(key, []).append(value)
+        count += 1
+        if count > 100000:
+            raise ValueError('Too many save fields')
+    return result
+
+
+def one(data, key, default=None):
+    return data.get(key, [default])[-1]
+
+
+def text(data, key):
+    return one(data, key, b'').decode('utf-8')
+
+
+def numbers(values):
+    result = []
+    for value in values:
+        if isinstance(value, bytes):
+            pos = 0
+            while pos < len(value):
+                number, pos = varint(value, pos)
+                result.append(number)
+        else:
+            result.append(value)
+    return sorted(set(result))
+
+
+def vector(data, size=3, default=None):
+    values = fields(data) if data else {}
+    fallback = default or [0.0] * size
+    return [one(values, i + 1, fallback[i]) for i in range(size)]
+
+
+def transform_point(obj, point, objects):
+    """Apply every local TRS in order, including ancestor rotations/scales.
+
+    An unresolved parent is not a world root. Returning None prevents plotting
+    local coordinates as apparently valid world coordinates.
+    """
+    trail = set()
+    while obj is not None:
+        if obj['id'] in trail or obj['local'] is None or len(trail) >= 256:
+            return None
+        trail.add(obj['id'])
+        trs = obj['local']
+        vx, vy, vz = [a * b for a, b in zip(point, trs['scale'])]
+        x, y, z, w = trs['rotation']
+        tx, ty, tz = 2*(y*vz-z*vy), 2*(z*vx-x*vz), 2*(x*vy-y*vx)
+        point = [vx+w*tx+y*tz-z*ty, vy+w*ty+z*tx-x*tz, vz+w*tz+x*ty-y*tx]
+        point = [a + b for a, b in zip(point, trs['position'])]
+        if not all(math.isfinite(v) and abs(v) < 1_000_000 for v in point):
+            return None
+        if not obj['parent']:
+            return point
+        obj = objects.get(obj['parent'])
+    return None
+
+
+def world_position(obj, objects, trail=None):
+    return transform_point(obj, [0.0, 0.0, 0.0], objects)
+
+
+def _tree_record(data, pos=0, single=False):
+    """Decode saved GameObjects and components from a serialized object tree.
+
+    Scene component trees start with a count header but no stream signature. The
+    global-object file starts with both signature/version and count headers. Older
+    individual scene records contain exactly one GameObject and set `single=True`.
+    """
+    count = 1
+    if not single:
+        header, pos = message(data, pos)
+        header = fields(header)
+        if one(header, 1) == 1369164567:
+            if one(header, 2) != 4:
+                raise ValueError('Unsupported object stream version')
+            header, pos = message(data, pos)
+            header = fields(header)
+        count = one(header, 1, 0)
+    if count > 100000:
+        raise ValueError('Too many saved objects')
+    objects = []
+    for _ in range(count):
+        raw, pos = message(data, pos)
+        obj = fields(raw)
+        raw, pos = message(data, pos)
+        components = {}
+        component_count = one(fields(raw), 1, 0)
+        if component_count > 10000:
+            raise ValueError('Too many saved components')
+        for _ in range(component_count):
+            raw, pos = message(data, pos)
+            name = text(fields(raw), 1)
+            raw, pos = message(data, pos)
+            components[name] = fields(raw)
+        transform = components.get('UnityEngine.Transform', {})
+        local = None
+        if 1 in transform:
+            local = {'position': vector(one(transform, 1)), 'rotation': vector(one(transform, 2), 4, [0, 0, 0, 1]), 'scale': vector(one(transform, 3), 3, [1, 1, 1])}
+        objects.append({'id': text(obj, 6), 'parent': text(obj, 8), 'class_id': text(obj, 7), 'local': local, 'components': components})
+    return objects, pos
+
+
+def tree(data, single=False):
+    objects, end = _tree_record(data, single=single)
+    if end != len(data):
+        raise ValueError('Unexpected trailing object data')
+    return objects
+
+
+def forest(data):
+    """EntityCell.SerializeWaiterDataAsync concatenates unframed object trees.
+
+    Serial/legacy data is one tree (possibly with a stream header); waiter data
+    may have many. Parse every tree, never discard a valid prefix silently.
+    """
+    objects, pos = [], 0
+    while pos < len(data):
+        group, pos = _tree_record(data, pos)
+        objects.extend(group)
+        if len(objects) > 250000:
+            raise ValueError('Too many cached objects')
+    return objects
+
+
+def unpack_cell(data):
+    if not data.startswith(b'CMP\x00'):
+        return data
+    decoder = zlib.decompressobj()
+    result = decoder.decompress(data[4:], LIMIT + 1)
+    if len(result) > LIMIT or decoder.unconsumed_tail:
+        raise ValueError('Decompressed cell exceeds supported size')
+    if not decoder.eof or decoder.unused_data:
+        raise ValueError('Invalid compressed cell stream')
+    return result
+
+
+def cached_objects(folder, coverage):
+    objects = []
+    total = 0
+    for archive in sorted((folder / 'CellsCache').glob('*.zip')):
+        with zipfile.ZipFile(archive) as zf:
+            if len(zf.infolist()) > 10000:
+                raise ValueError('Too many cached cell files')
+            for entry in zf.infolist():
+                if not entry.filename.endswith('.bin'):
+                    continue
+                if entry.file_size > LIMIT:
+                    raise ValueError('Cached cell exceeds supported size')
+                with zf.open(entry) as stream:
+                    compressed = stream.read(LIMIT + 1)
+                if len(compressed) > LIMIT:
+                    raise ValueError('Cached cell exceeds supported size')
+                raw = unpack_cell(compressed)
+                total += len(raw)
+                if total > 256 * 1024 * 1024:
+                    raise ValueError('Decompressed cached cells exceed supported size')
+                header, offset = message(raw, 0)
+                header = fields(header)
+                if one(header, 1) not in (9, 10):
+                    coverage['skipped_records'] += 1
+                    continue
+                count = one(header, 2, 0)
+                if count > 100000:
+                    raise ValueError('Too many cached cell records')
+                for _ in range(count):
+                    record, offset = message(raw, offset)
+                    lengths = fields(record)
+                    for field in (3, 4, 5):
+                        length = one(lengths, field, 0)
+                        if length > LIMIT or offset + length > len(raw):
+                            raise ValueError('Truncated cached object record')
+                        if length:
+                            try:
+                                group = forest(raw[offset:offset + length]) if field == 5 else tree(raw[offset:offset + length])
+                                for obj in group:
+                                    obj['source'] = 'cache'
+                                objects.extend(group)
+                                coverage['records_read'] += 1
+                            except ValueError as error:
+                                coverage['skipped_records'] += 1
+                                if len(coverage['warnings']) < 8:
+                                    coverage['warnings'].append(f'{entry.filename}: {error}')
+                        offset += length
+                if offset != len(raw):
+                    raise ValueError('Malformed cached cell record')
+    return objects
+
+
+def localized_json(path):
+    """Read the game's JSONC without depending on sibling extraction modules.
+
+    Rust embeds this reader and launches it with Python -c, so only standard
+    library modules are available regardless of the current working directory.
+    Preserve quoted strings while removing line and block comments.
+    """
+    source = path.read_text(encoding='utf-8-sig')
+    source = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
+                    lambda match: '' if match[0].startswith(('//', '/*')) else match[0], source)
+    return json.loads(source, strict=False)
+
+
+# Supplement world-object names with localized inventory-only prefabs when the source game is still available.
+def metadata_labels(data_dir):
+    labels = {}
+    if data_dir and (Path(data_dir) / 'metadata.json').is_file():
+        metadata = json.loads((Path(data_dir) / 'metadata.json').read_text())
+        labels = {item['id']: item for item in metadata.get('types', [])}
+        index_path = Path(data_dir) / 'entity-identifiers.json'
+        if index_path.is_file():
+            for class_id, item in json.loads(index_path.read_text()).items():
+                labels.setdefault(class_id, {'name': item.get('tech_name') or class_id,
+                                             'tech': item.get('tech_name') or '', 'prefab': ''})
+    # WorldEntityInfo only indexes spawnable objects. Inventory-only prefabs
+    # (for example starting supplies) are named through the selected game's catalog.
+    manifest = Path(data_dir) / 'manifest.json' if data_dir else None
+    if manifest and manifest.is_file():
+        try:
+            game = Path(json.loads(manifest.read_text())['source_game'])
+            catalog = game / 'StreamingAssets/SNUnmanagedData/prefabs.db'
+            language = game / 'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json'
+            if catalog.is_file() and language.is_file():
+                localized = localized_json(language)
+                normalize = lambda value: re.sub(r'[^a-z0-9]', '', value.lower())
+                names = {normalize(key): (key, value) for key, value in localized.items()
+                         if isinstance(value, str) and not key.startswith(('Ency', 'Tooltip'))}
+                raw = catalog.read_bytes()
+                count = struct.unpack_from('<i', raw)[0]
+                if not 0 <= count <= 1000000:
+                    raise ValueError('Invalid prefab catalog count')
+                pos = 4
+                for _ in range(count):
+                    class_id, pos = message(raw, pos)
+                    prefab, pos = message(raw, pos)
+                    prefab = prefab.decode()
+                    stem = Path(prefab).stem
+                    match = names.get(normalize(stem))
+                    if match:
+                        tech, name = match
+                        labels.setdefault(class_id.decode(), {'name': name, 'tech': tech, 'prefab': prefab})
+        except (OSError, ValueError, KeyError, struct.error):
+            pass  # Imported world names still work when the source game has moved.
+    return labels
+
+
+# Use serialized components to distinguish saved entities from editor/manager objects.
+def object_kind(obj, labels):
+    comp = obj['components']
+    if 'PlayerTimeCapsule' in comp:
+        return None  # Outgoing capsule editor, not a capsule placed in the world.
+    if 'Player' in comp:
+        return 'Player'
+    if 'EscapePod' in comp:
+        return 'Lifepod'
+    meta = labels.get(obj['class_id'], {})
+    signature = (meta.get('name', '') + ' ' + meta.get('prefab', '') + ' ' + meta.get('tech', '')).lower()
+    if 'TimeCapsule' in comp or 'timecapsule' in signature.replace(' ', '').replace('_', ''):
+        return 'Time capsule'
+    if any(key in comp for key in ('SeaMoth', 'Seamoth', 'Exosuit', 'Vehicle', 'SubRoot')) and 'fragment' not in signature:
+        return 'Vehicle'
+    if 'StorageContainer' in comp or 'ItemsContainer' in comp:
+        return 'Storage'
+    if 'Constructable' in comp or 'Base' in comp:
+        return 'Base / constructed'
+    return None
+
+
+def inventory_ownership(objects, kinds, labels):
+    """Resolve pickupables through child identifiers to their owning containers.
+
+    This runs after scene and cache records are combined. Nested storage can be
+    exposed individually while its vehicle/lifepod also lists the contained items.
+    """
+    owners = {uid for uid, kind in kinds.items() if kind in ('Storage', 'Vehicle', 'Lifepod', 'Time capsule')}
+    contents = {uid: [] for uid in owners}
+    stored = set()
+    for uid, item in objects.items():
+        if 'Pickupable' not in item['components']:
+            continue
+        current = item['parent']
+        seen = {uid}
+        while current and current in objects and current not in seen and len(seen) < 256:
+            seen.add(current)
+            if current in owners:
+                contents[current].append(labels.get(item['class_id'], {}).get('name', item['class_id'] or 'Unknown item'))
+                stored.add(uid)
+            current = objects[current]['parent']
+    return contents, stored
+
+
+def read_save(folder, data_dir=None):
+    """Build the UI snapshot from a slot without changing any file in it.
+
+    Hash checks detect a game save that changes during the read; the caller can
+    then retain its previous snapshot and ask the user to refresh later.
+    """
+    folder = Path(folder).resolve(strict=True)
+    paths = [folder / name for name in ('gameinfo.json', 'scene-objects.bin', 'global-objects.bin')] + sorted((folder / 'CellsCache').glob('*.zip'))
+    before = [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
+    if sum(size for size, _ in before) > 256 * 1024 * 1024:
+        raise ValueError('Save inputs exceed supported total size')
+    if any(size > LIMIT for size, _ in before):
+        raise ValueError('Save input exceeds supported size')
+    def bounded_read(path):
+        with path.open('rb') as stream:
+            data = stream.read(LIMIT + 1)
+        if len(data) > LIMIT:
+            raise ValueError('Save input exceeds supported size')
+        return data
+    inputs = [bounded_read(p) for p in paths]
+    info = json.loads(inputs[0].decode('utf-8-sig'))
+    if not isinstance(info, dict):
+        raise ValueError('Invalid gameinfo document')
+    if info.get('corrupted'):
+        raise ValueError('The game marks this save as corrupted')
+    if info.get('protoBufVersion') != 13:
+        raise ValueError('Unsupported save format: expected protobuf version 13')
+    raw, end = message(inputs[1], 0)
+    if end != len(inputs[1]):
+        raise ValueError('Unexpected trailing scene data')
+    dataset = fields(raw)
+    if one(dataset, 1, 0) != 1:
+        raise ValueError('Unsupported scene dataset version')
+    header, _ = message(inputs[2], 0)
+    if one(fields(header), 1) != 1369164567:
+        raise ValueError('Invalid global object stream signature')
+    objects = tree(inputs[2])
+    for pair in dataset.get(2, []):
+        scene = fields(one(fields(pair), 2))
+        if one(scene, 1, 0) not in (1, 2):
+            raise ValueError('Unsupported saved scene version')
+        objects.extend(tree(one(scene, 3), single=not one(scene, 4, False)))
+    player = next((o for o in objects if 'Player' in o['components']), None)
+    if not player:
+        raise ValueError('No player record in this save')
+    components = player['components']
+    saved = components['Player']
+    if one(saved, 1, 0) != 5:
+        raise ValueError('Unsupported player save version')
+    def dictionary(key):
+        return sorted(text(fields(pair), 1) for pair in saved.get(key, []))
+    labels = metadata_labels(data_dir)
+    coverage = {'records_read': 0, 'skipped_records': 0, 'unresolved_positions': 0, 'warnings': []}
+    cached = cached_objects(folder, coverage)
+    # Scene/global records win if the same entity appears in an inactive cache.
+    # Merge sources before resolving parent chains; a container and its contents may be in different streams.
+    object_index = {}
+    for obj in objects + cached:
+        if obj['id']:
+            object_index.setdefault(obj['id'], obj)
+    kinds = {uid: object_kind(obj, labels) for uid, obj in object_index.items()}
+    contents, stored = inventory_ownership(object_index, kinds, labels)
+    result = {'snapshot_version': 2, 'folder': str(folder), 'game_info': info,
+              'encyclopedia': dictionary(8), 'pda_log': dictionary(7),
+              'known_tech': numbers(saved.get(5, [])), 'analyzed_tech': numbers(saved.get(13, [])),
+              'completed_goals': [], 'pending_radio': [], 'scheduled': [],
+              'locations': [], 'condition': {}, 'map_objects': [], 'slots': [],
+              'coverage': coverage, 'inventories': {}}
+    inventory = components.get('Inventory', {})
+    for key, label in ((2, 'Player'), (4, 'Equipment'), (7, 'Pending')):
+        raw_inventory = one(inventory, key, b'')
+        if raw_inventory:
+            children = tree(raw_inventory)
+            result['inventories'][label] = [labels.get(obj['class_id'], {}).get('name', obj['class_id'] or 'Unknown item')
+                                            for obj in children if 'Pickupable' in obj['components']]
+    for component, condition_fields in [('LiveMixin', {1: 'Health'}), ('Survival', {2: 'Food', 3: 'Water'}), ('Oxygen', {1: 'Oxygen'})]:
+        for key, label in condition_fields.items():
+            if key in components.get(component, {}):
+                result['condition'][label] = one(components[component], key)
+    for uid, obj in object_index.items():
+        comp = obj['components']
+        for name, payload in comp.items():
+            if name.endswith('StoryGoalManager'):
+                result['completed_goals'] = sorted(v.decode() for v in payload.get(2, []))
+                result['pending_radio'] = [v.decode() for v in payload.get(4, [])]
+            elif name.endswith('StoryGoalScheduler'):
+                for value in payload.get(2, []):
+                    goal = fields(value)
+                    result['scheduled'].append({'goal': text(goal, 3), 'time': one(goal, 2), 'type': one(goal, 4, 0)})
+            elif name == 'DayNightCycle':
+                result['world_time'] = one(payload, 3, one(payload, 2))
+        position = world_position(obj, object_index)
+        if position is None:
+            if obj['class_id'] or kinds[uid]:
+                coverage['unresolved_positions'] += 1
+            continue
+        kind = kinds[uid]
+        if kind in ('Player', 'Lifepod'):
+            result['locations'].append({'name': kind, 'position': position})
+        if 'LeakingRadiation' in comp:
+            leak = comp['LeakingRadiation']
+            result['radiation'] = {'position': position, 'current_radius': one(leak, 2, 0), 'fixed': bool(one(leak, 3, 0))}
+        if 'EntitySlotsPlaceholder' in comp:
+            for index, raw_slot in enumerate(comp['EntitySlotsPlaceholder'].get(2, [])):
+                slot = fields(raw_slot)
+                slot_pos = transform_point(obj, vector(one(slot, 5, b'')), object_index)
+                if slot_pos is not None:
+                    result['slots'].append({'id': f'{uid}:{index}', 'position': slot_pos, 'slot_type': one(slot, 2, 0), 'biome': one(slot, 3, 0), 'density': one(slot, 4, 1)})
+        if 'EntitySlot' in comp:
+            slot = comp['EntitySlot']
+            result['slots'].append({'id': uid, 'position': position, 'slot_type': one(slot, 2, 0), 'biome': one(slot, 4, 0), 'density': one(slot, 7, 1)})
+        if uid in stored or 'PlayerTimeCapsule' in comp:
+            continue
+        if (obj.get('source') == 'cache' and obj['class_id']) or kind:
+            meta = labels.get(obj['class_id'], {})
+            name = meta.get('name') or kind or obj['class_id']
+            own_inventory = contents.get(uid, [])
+            has_container = any(c in comp for c in ('StorageContainer', 'ItemsContainer'))
+            inventory_status = 'available' if own_inventory or (has_container and not coverage['skipped_records']) else 'unknown'
+            result['map_objects'].append({'id': uid, 'class_id': obj['class_id'], 'name': name,
+                                          'category': 'Loaded Slots' if obj.get('source') == 'cache' else kind,
+                                          'object_kind': kind, 'position': position, 'inventory': own_inventory,
+                                          'inventory_status': inventory_status})
+    if data_dir and (Path(data_dir) / 'aurora-hazards.json').is_file() and result.get('radiation'):
+        hazards = json.loads((Path(data_dir) / 'aurora-hazards.json').read_text())
+        result['radiation']['position'] = hazards.get('radiation', {}).get('center_xyz', result['radiation']['position'])
+    coverage['partial'] = bool(coverage['skipped_records'] or coverage['unresolved_positions'])
+    if coverage['partial']:
+        for marker in result['map_objects']:
+            if marker['inventory_status'] == 'available':
+                marker['inventory_status'] = 'partial' if marker['inventory'] else 'unknown'
+    scanner = fields(one(saved, 9, b''))
+    result['scanned_tech'] = numbers(scanner.get(4, []))
+    result['partial_scans'] = [{'tech': one(f, 1), 'progress': one(f, 2, 0), 'unlocked': one(f, 3, 0)} for f in map(fields, scanner.get(3, []))]
+    after = [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
+    current_paths = [folder / name for name in ('gameinfo.json', 'scene-objects.bin', 'global-objects.bin')] + sorted((folder / 'CellsCache').glob('*.zip'))
+    if paths != current_paths or before != after or any(hashlib.sha256(bounded_read(p)).digest() != hashlib.sha256(content).digest() for p, content in zip(paths, inputs)):
+        raise ValueError('Save changed while reading; refresh after the game finishes saving')
+    return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--save', required=True)
+    parser.add_argument('--data')
+    args = parser.parse_args()
+    try:
+        print(json.dumps(read_save(args.save, args.data), allow_nan=False))
+    except (ValueError, OSError, TypeError, KeyError, UnicodeError, struct.error, zipfile.BadZipFile, zlib.error) as error:
+        parser.exit(1, f'Cannot read save: {error}\n')

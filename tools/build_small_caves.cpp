@@ -30,9 +30,12 @@ int main(int argc,char**argv){
    }
   }return pair<int,float>{selected,ceiling};
  };
- for(int iz=0;iz<1024;iz++)for(int ix=0;ix<1024;ix++){int i=iz*1024+ix;float wx=-2048+(ix+.5f)*4,wz=-2048+(iz+.5f)*4;
+ const int width=(int)sqrt((double)surface.size());
+ if((size_t)width*width!=surface.size() || offsets.size()!=surface.size()+1)throw runtime_error("Mismatched terrain dimensions");
+ const float pixelMetres=4096.0f/width;
+ for(int iz=0;iz<width;iz++)for(int ix=0;ix<width;ix++){int i=iz*width+ix;float wx=-2048+(ix+.5f)*pixelMetres,wz=-2048+(iz+.5f)*pixelMetres;
   for(uint32_t j=offsets[i];j<offsets[i+1];j++){
-   float h=pairs[j*2],top=pairs[j*2+1];int batch=batches[key(ix/40,floor((h+3040.1)/160),iz/40)];
+   float h=pairs[j*2],top=pairs[j*2+1];int batch=batches[key(floor((wx+2048)/160),floor((h+3040.1)/160),floor((wz+2048)/160))];
    if(batch==255)continue;
    groups[j]=batch==1?1:nearest(wx,h+2,wz,0,48).first;
   }

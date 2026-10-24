@@ -28,6 +28,7 @@ subprocess.run(['clang++','-O3','-std=c++17',str(base/'tools/raster_mesh_depth.c
 subprocess.run([str(binary),str(manifest),str(tags),str(base/'data')],check=True)
 print('Depth maps written to',base/'data')
 report=json.loads((base/'data/terrain-raster-stats.json').read_text())
+# Document raster orientation and missing-value semantics alongside the binary files consumed by Rust.
 report.update(width=1024,height=1024,format='float32 little endian, row0 minimum Z',pixel_metres=4,world_origin_xz=[-2048,-2048],unknown='NaN',layers={})
 for name in names:
  file=base/f'data/depth-{name}.bin';data=file.read_bytes();values=[x[0] for x in struct.iter_unpack('<f',data) if math.isfinite(x[0])]

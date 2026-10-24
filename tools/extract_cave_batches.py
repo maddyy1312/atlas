@@ -5,6 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent));import extract_world as 
 BASE=Path(__file__).resolve().parents[1]
 m=json.load((BASE/'data/metadata.json').open());names={v['id']:v['prefab'] for v in m['types']}
 results=[];strings=collections.Counter();atmos=collections.Counter()
+# Batch overrideBiome tags provide authored cave-layer membership; they are not precise volume boundaries.
 for p in (e.BUILD/'BatchObjectsCache').glob('*.bin'):
  objs=e.decode_tree(p.read_bytes(),p.name)
  for o in objs.values():

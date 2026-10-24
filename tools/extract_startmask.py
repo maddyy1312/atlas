@@ -3,6 +3,7 @@ Usage: python3 tools/extract_startmask.py /path/to/RandomStart.png
 Requires Pillow. AssetStudio exports with flip=true, so row 0 is north (+Z).
 The game's RandomStart.IsStartPointValid accepts green > 0.5.
 """
+# This exported texture uses north-first rows; preserve its orientation when producing the spawn mask.
 from pathlib import Path
 from game_layout import game_root,bundle_dir,find_bundle,dotnet
 import sys

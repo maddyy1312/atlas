@@ -12,6 +12,7 @@ def scalar(text,key):
  m=re.search(r'^\s*(?:float|SInt32) '+re.escape(key)+r' = ([-\d.eE]+)',text,re.M)
  if not m:raise ValueError(key)
  return float(m.group(1))
+# Select by component fields as well as name: exports can contain duplicate or unrelated scripts.
 def component_dump(folder,name,fields):
  # AssetStudio may give the unsuffixed filename to a MonoScript descriptor.
  # Select serialized component data by its header and required fields instead.

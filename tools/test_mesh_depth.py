@@ -3,6 +3,22 @@ from pathlib import Path
 import tempfile,subprocess,struct,math,unittest
 BASE=Path(__file__).resolve().parents[1]
 class MeshDepthTests(unittest.TestCase):
+ def test_high_resolution_captures_a_subpixel_triangle(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);binary=root/'raster'
+   subprocess.run(['clang++','-O2','-std=c++17',str(BASE/'tools/raster_mesh_depth.cpp'),'-o',str(binary)],check=True)
+   mesh=root/'Chunk-0-23-0.obj'
+   mesh.write_text('v 0 10 0\nv -0.3 10 0\nv 0 10 0.3\nvn 0 1 0\nf 1//1 2//1 3//1\n')
+   (root/'list').write_text(str(mesh)+'\n');(root/'tags').write_text('0 18 0 2\n')
+   for width in [1024,2048,4096]:
+    out=root/str(width)
+    subprocess.run([str(binary),str(root/'list'),str(root/'tags'),str(out),str(width)],check=True)
+    self.assertEqual((out/'depth-surface.bin').stat().st_size,width*width*4)
+    with (out/'depth-surface.bin').open('rb') as stream:value=struct.unpack('<f',stream.read(4))[0]
+    if width==4096:self.assertEqual(value,-56)
+    else:self.assertTrue(math.isnan(value))
+   result=subprocess.run([str(binary),str(root/'list'),str(root/'tags'),str(root/'bad'),'8192'])
+   self.assertNotEqual(result.returncode,0)
  def test_coordinate_flip_floor_and_ceiling(self):
   with tempfile.TemporaryDirectory() as t:
    root=Path(t);binary=root/'raster'

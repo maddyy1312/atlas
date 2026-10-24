@@ -38,6 +38,7 @@ def dump(folder):
   if path is not None and path.exists():components.append((name,path.read_text(errors='replace'),path))
  return components
 
+# Derive capabilities from components and scanner records; absent evidence is not a positive match.
 def classify(entity,components,hierarchy,scanner,enum=None):
  """Actual root pickup defaults plus overlapping browsing classifications."""
  props={k:None for k in ['Pickupable','Scannable','Interactive','Item']}
