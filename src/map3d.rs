@@ -11,6 +11,8 @@ use std::{
 use crate::{Atlas, Pick, color, kind_color, saved_position};
 use subnautica_atlas::*;
 
+use crate::terrain_colours;
+
 type V3 = [f32; 3];
 fn add(a: V3, b: V3) -> V3 {
     std::array::from_fn(|i| a[i] + b[i])
@@ -310,9 +312,13 @@ fn read_mesh(path: &Path) -> Result<Mesh, String> {
     })
 }
 
+type TerrainLoad = Result<terrain_colours::Data, String>;
+
 pub struct Viewer {
     root: PathBuf,
     receiver: Option<mpsc::Receiver<Result<Mesh, String>>>,
+    terrain_receiver: Option<mpsc::Receiver<TerrainLoad>>,
+    terrain_started: bool,
     gpu: Option<Arc<Mutex<Gpu>>>,
     camera: Camera,
     bounds: [f32; 6],
@@ -334,6 +340,8 @@ impl Viewer {
         Self {
             root,
             receiver: None,
+            terrain_receiver: None,
+            terrain_started: false,
             gpu: None,
             camera: Camera::default(),
             bounds: [-2048.0, -1800.0, -2048.0, 2048.0, 160.0, 2048.0],
@@ -353,6 +361,8 @@ impl Viewer {
     }
     pub fn reload(&mut self) {
         self.receiver = None;
+        self.terrain_receiver = None;
+        self.terrain_started = false;
         self.started = false;
         self.status = None;
         self.invalidated = true;
@@ -431,7 +441,171 @@ impl Viewer {
             }
         }
     }
-    /// Return true when the empty-state import action is selected.
+    fn ensure_loaded(&mut self, ctx: &egui::Context, frame: &eframe::Frame, atlas: Option<&Atlas>) {
+        if self.invalidated {
+            if let Some(gl) = frame.gl() {
+                self.destroy(gl);
+            }
+            self.invalidated = false;
+        }
+        let path = self.root.join("mesh3d/terrain.bin");
+        if !self.started && path.is_file() {
+            self.started = true;
+            let (tx, rx) = mpsc::channel();
+            self.receiver = Some(rx);
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                let _ = tx.send(read_mesh(&path));
+                ctx.request_repaint();
+            });
+        }
+        if let Some(result) = self.receiver.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.receiver = None;
+            match result {
+                Ok(mesh) => {
+                    self.bounds = mesh.bounds;
+                    self.reset();
+                    if let Some(gl) = frame.gl() {
+                        match Gpu::new(gl, &mesh, atlas) {
+                            Ok(gpu) => self.gpu = Some(Arc::new(Mutex::new(gpu))),
+                            Err(e) => self.status = Some(e),
+                        }
+                    } else {
+                        self.status = Some("The 3D view requires the OpenGL renderer.".into());
+                    }
+                }
+                Err(error) => self.status = Some(error),
+            }
+        }
+        // Decode/upload optional assets only after colours are requested; retain them
+        // across later toggles. The geometry and encyclopedia previews load independently.
+        if !self.terrain_started
+            && atlas.is_some_and(|a| a.terrain_colours)
+            && self.root.join("terrain-colours/index.json").is_file()
+            && let Some(gpu) = &self.gpu
+        {
+            self.terrain_started = true;
+            let nv = gpu.lock().unwrap().source_positions.len();
+            let root = self.root.clone();
+            let repaint = ctx.clone();
+            let (tx, rx) = mpsc::channel();
+            self.terrain_receiver = Some(rx);
+            thread::spawn(move || {
+                let ni = (std::fs::metadata(root.join("mesh3d/terrain.bin"))
+                    .map(|m| m.len())
+                    .unwrap_or(0) as usize)
+                    .saturating_sub(40 + nv * 24)
+                    / 4;
+                let _ = tx.send(terrain_colours::load(&root, nv, ni));
+                repaint.request_repaint();
+            });
+        }
+        if let Some(result) = self
+            .terrain_receiver
+            .as_ref()
+            .and_then(|r| r.try_recv().ok())
+        {
+            self.terrain_receiver = None;
+            if let (Some(gpu), Some(gl)) = (&self.gpu, frame.gl()) {
+                if let Err(e) = result.and_then(|data| gpu.lock().unwrap().attach_terrain(gl, data))
+                {
+                    self.status = Some(format!("Terrain colours: {e}"));
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+    pub fn terrain_colours_status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+    pub fn terrain_colours_ready(&self) -> bool {
+        self.gpu
+            .as_ref()
+            .is_some_and(|g| g.lock().unwrap().terrain_colours.is_some())
+    }
+    /// Paints only the local terrain. Caller draws existing 2D markers afterwards.
+    /// Returns false during loading or if the optional dataset is unavailable.
+    // egui supplies the painter/context/frame separately; keep the map coordinates explicit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_top_down(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        center: [f32; 2],
+        scale: f32,
+        atlas: &Atlas,
+    ) -> bool {
+        self.ensure_loaded(ctx, frame, Some(atlas));
+        if !self.terrain_colours_ready() || rect.width() <= 0. || rect.height() <= 0. || scale <= 0.
+        {
+            return false;
+        }
+        let Some(gl) = frame.gl() else {
+            return false;
+        };
+        let gpu = self.gpu.as_ref().unwrap().clone();
+        {
+            let mut g = gpu.lock().unwrap();
+            if !g.top_down {
+                g.top_down = true;
+                g.view_key = None;
+            }
+            g.set_view(gl, atlas);
+        }
+        let sx = 2. * scale / rect.width();
+        let sz = 2. * scale / rect.height();
+        // North is up, high surfaces win the ordinary depth test.
+        let matrix = [
+            sx,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -1. / 10000.,
+            0.,
+            0.,
+            sz,
+            0.,
+            0.,
+            -center[0] * sx,
+            -center[1] * sz,
+            0.,
+            1.,
+        ];
+        let range = [atlas.min_y, atlas.max_y];
+        let relief = atlas.depth_view;
+        painter.add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                gpu.lock().unwrap().paint(
+                    painter.gl(),
+                    painter.intermediate_fbo(),
+                    info,
+                    matrix,
+                    10000.,
+                    RenderOptions {
+                        eye: [center[0], 10000., center[1]],
+                        target: [center[0], 0., center[1]],
+                        opening: 0.,
+                        biome: false,
+                        relief,
+                        terrain: true,
+                        terrain_colours: true,
+                        range,
+                        scene: &Scene::default(),
+                        pick: None,
+                        cursor: None,
+                        clicked: false,
+                        focus: false,
+                    },
+                );
+            })),
+        });
+        true
+    }
     pub fn ui(
         &mut self,
         ctx: &egui::Context,
@@ -472,43 +646,13 @@ impl Viewer {
                 }
             }
         }
-        if self.invalidated {
-            if let Some(gl) = frame.gl() {
-                self.destroy(gl);
-            }
-            self.invalidated = false;
-        }
-        let path = self.root.join("mesh3d/terrain.bin");
-        if !self.started && path.is_file() {
-            self.started = true;
-            let (tx, rx) = mpsc::channel();
-            self.receiver = Some(rx);
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                let _ = tx.send(read_mesh(&path));
-                ctx.request_repaint();
-            });
-        }
-        if let Some(result) = self.receiver.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.receiver = None;
-            match result {
-                Ok(mesh) => {
-                    self.bounds = mesh.bounds;
-                    self.reset();
-                    if let Some(gl) = frame.gl() {
-                        match Gpu::new(gl, &mesh, atlas.as_deref()) {
-                            Ok(gpu) => self.gpu = Some(Arc::new(Mutex::new(gpu))),
-                            Err(e) => self.status = Some(e),
-                        }
-                    } else {
-                        self.status = Some("The 3D view requires the OpenGL renderer.".into());
-                    }
-                }
-                Err(error) => self.status = Some(error),
-            }
-        }
+        self.ensure_loaded(ctx, frame, atlas.as_deref());
         if let (Some(gpu), Some(a), Some(gl)) = (&self.gpu, atlas.as_deref(), frame.gl()) {
             let mut gpu = gpu.lock().unwrap();
+            if gpu.top_down {
+                gpu.top_down = false;
+                gpu.view_key = None;
+            }
             gpu.set_view(gl, a);
             if let Some(bounds) = gpu.view_bounds {
                 self.bounds = bounds;
@@ -695,7 +839,8 @@ impl Viewer {
                 let target = self.camera.target;
                 let biome = atlas.as_deref().is_none_or(|a| a.biome_map);
                 let relief=atlas.as_deref().is_none_or(|a|a.depth_view);
-                let terrain=atlas.as_deref().is_none_or(|a|a.biome_map||a.depth_view);
+                let terrain_colours=atlas.as_deref().is_some_and(|a|a.terrain_colours);
+                let terrain=atlas.as_deref().is_none_or(|a|a.biome_map||a.depth_view||a.terrain_colours);
                 let range=atlas.as_deref().map(|a|[a.min_y,a.max_y]).unwrap_or([-10000.0,10000.0]);
                 let repaint = ctx.clone();
                 let cut = if self.cutaway && !inside {
@@ -717,7 +862,7 @@ impl Viewer {
                                 target,
                                 opening,
                                 biome,
-                                relief, terrain, range,
+                                relief, terrain, terrain_colours, range,
                                 scene: &scene,
                                 pick,
                                 cursor,
@@ -1106,6 +1251,7 @@ struct RenderOptions<'a> {
     biome: bool,
     relief: bool,
     terrain: bool,
+    terrain_colours: bool,
     range: [f32; 2],
     scene: &'a Scene,
     pick: Option<(Pick, [i32; 2], f32)>,
@@ -1436,6 +1582,7 @@ impl ModelPreview {
                         biome: false,
                         relief: true,
                         terrain: true,
+                        terrain_colours: false,
                         range: [-10000.0, 10000.0],
                         scene: &Scene::default(),
                         pick: None,
@@ -1494,8 +1641,9 @@ impl ViewKey {
         }
     }
 }
-/// The terrain itself follows the active layer, independently of marker filters. Surface
-/// maps are skins; cave maps retain their floor, walls and roof from the interval dataset.
+/// Cave views isolate their selected interval. The surface view retains the complete
+/// terrain shell, including islands: its opaque roof naturally occludes enclosed caves. A 2D
+/// height or coarse biome volume cannot separate overhangs without punching holes.
 fn terrain_in_view(a: &Atlas, p: V3) -> bool {
     let x = ((p[0] - a.meta.origin[0]) / a.meta.world_size * a.meta.width as f32).floor();
     let z = ((p[2] - a.meta.origin[2]) / a.meta.world_size * a.meta.height as f32).floor();
@@ -1503,20 +1651,17 @@ fn terrain_in_view(a: &Atlas, p: V3) -> bool {
         return false;
     }
     let i = z as usize * a.meta.width + x as usize;
+    if a.layer == 1 {
+        return p[1] > 0.0
+            || biome_at(&a.meta, assets::bytes("biomes.bin"), p[0], p[2])
+                .is_some_and(|i| !a.meta.biomes[i].eq_ignore_ascii_case("void"));
+    }
     let floor = a.maps[a.layer].heights[i];
     if !floor.is_finite() {
         return false;
     }
     match a.layer {
         0 => p[1] >= -2.0,
-        1 => {
-            p[1] <= 2.0
-                && p[1] >= floor - 12.0
-                && classify_layer(&a.meta, &a.batches, p, None) <= 1
-                && a.cave_intervals.small_group(&a.meta, p, None).is_none()
-                && biome_at(&a.meta, assets::bytes("biomes.bin"), p[0], p[2])
-                    .is_some_and(|i| !a.meta.biomes[i].eq_ignore_ascii_case("void"))
-        }
         2..=5 => a
             .cave_intervals
             .near_floor_contains(&a.meta, p, floor, 12.0),
@@ -1528,6 +1673,20 @@ fn terrain_in_view(a: &Atlas, p: V3) -> bool {
             .small_contains_mesh(&a.meta, p, a.cave_step, 12.0),
         _ => false,
     }
+}
+
+/// In 2D show the selected floor rather than an opaque cave roof above it.
+fn top_down_in_view(a: &Atlas, p: V3) -> bool {
+    if a.layer < 2 {
+        return true;
+    }
+    let x = ((p[0] - a.meta.origin[0]) / a.meta.world_size * a.meta.width as f32).floor();
+    let z = ((p[2] - a.meta.origin[2]) / a.meta.world_size * a.meta.height as f32).floor();
+    if x < 0. || z < 0. || x >= a.meta.width as f32 || z >= a.meta.height as f32 {
+        return false;
+    }
+    let floor = a.maps[a.layer].heights[z as usize * a.meta.width + x as usize];
+    floor.is_finite() && p[1] <= floor + 8.0
 }
 
 struct Gpu {
@@ -1551,8 +1710,25 @@ struct Gpu {
     view_key: Option<ViewKey>,
     view_bounds: Option<[f32; 6]>,
     surface: Option<GpuSurface>,
+    terrain_colours: Option<terrain_colours::Gpu>,
+    top_down: bool,
 }
 impl Gpu {
+    fn attach_terrain(
+        &mut self,
+        gl: &glow::Context,
+        data: terrain_colours::Data,
+    ) -> Result<(), String> {
+        unsafe {
+            gl.bind_vertex_array(Some(self.vao));
+        }
+        self.terrain_colours = Some(terrain_colours::Gpu::new(gl, data)?);
+        unsafe {
+            gl.bind_vertex_array(None);
+        }
+        self.view_key = None;
+        Ok(())
+    }
     fn attach_surface(&mut self, gl: &glow::Context, surface: ModelSurface) -> Result<(), String> {
         let mut uv = surface.uv;
         for b in &surface.batches {
@@ -1641,11 +1817,11 @@ impl Gpu {
             let sources = [
                 (
                     glow::VERTEX_SHADER,
-                    "in vec3 a_pos; in vec3 a_normal; in vec3 a_color; in vec2 a_uv; out vec2 v_uv; uniform mat4 u_matrix; out vec3 v_pos; out vec3 v_normal; out vec3 v_color; void main(){v_uv=a_uv;v_pos=a_pos;v_normal=a_normal;v_color=a_color;gl_Position=u_matrix*vec4(a_pos,1.0);}",
+                    "in float a_type; uniform float u_material; out float v_material_weight; in vec3 a_pos; in vec3 a_normal; in vec3 a_color; in vec2 a_uv; out vec2 v_uv; uniform mat4 u_matrix; out vec3 v_pos; out vec3 v_normal; out vec3 v_color; void main(){v_material_weight=abs(a_type-u_material)<0.5?1.0:0.0;v_uv=a_uv;v_pos=a_pos;v_normal=a_normal;v_color=a_color;gl_Position=u_matrix*vec4(a_pos,1.0);}",
                 ),
                 (
                     glow::FRAGMENT_SHADER,
-                    "in vec2 v_uv; uniform sampler2D u_texture; uniform float u_textured; uniform vec4 u_tint; in vec3 v_pos; in vec3 v_normal; in vec3 v_color; uniform float u_cut; uniform vec3 u_eye; uniform vec3 u_target; uniform float u_opening; uniform float u_biome; uniform float u_relief; uniform vec2 u_range; out vec4 out_color; void main(){if(v_pos.y>u_cut || v_pos.y<u_range.x || v_pos.y>u_range.y)discard; vec3 axis=normalize(u_eye-u_target); vec3 rel=v_pos-u_target; float along=dot(rel,axis); if(u_opening>0.0 && along>8.0 && along<length(u_eye-u_target) && length(rel-axis*along)<u_opening)discard; vec3 n=v_normal/max(length(v_normal),0.0001);if(!gl_FrontFacing)n=-n;float light=0.48+0.52*max(dot(n,normalize(vec3(-0.5,1.0,0.4))),0.0);vec3 base=mix(vec3(0.68,0.78,0.80),v_color,u_biome);vec4 albedo=u_textured>0.5?texture(u_texture,v_uv)*u_tint:(u_textured> -0.5?vec4(base,1.0):u_tint);if(albedo.a<0.1)discard;out_color=vec4(albedo.rgb*mix(1.0,light,u_relief),albedo.a);}",
+                    "in float v_material_weight; uniform sampler2D u_cap_texture; uniform vec2 u_has_terrain_tex; uniform vec2 u_side_scale; uniform vec2 u_cap_scale; uniform vec2 u_side_offset; uniform vec2 u_cap_offset; uniform vec4 u_side_color; uniform vec4 u_cap_color; uniform vec2 u_cap_edge; uniform vec3 u_cap_params; in vec2 v_uv; uniform sampler2D u_texture; uniform float u_textured; uniform vec4 u_tint; in vec3 v_pos; in vec3 v_normal; in vec3 v_color; uniform float u_cut; uniform vec3 u_eye; uniform vec3 u_target; uniform float u_opening; uniform float u_biome; uniform float u_relief; uniform vec2 u_range; out vec4 out_color; vec4 terrain_sample(vec3 n){vec3 w=pow(abs(n),vec3(2.0*u_cap_params.z));w/=max(dot(w,vec3(1.0)),0.0001);vec4 sx=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yz*u_side_scale+u_side_offset):vec4(1.0);vec4 sz=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yx*u_side_scale+u_side_offset):vec4(1.0);vec4 sy=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.xz*u_side_scale+u_side_offset):vec4(1.0);vec4 side=(sx*w.x+sy*w.y+sz*w.z)*u_side_color;vec4 cap=(u_has_terrain_tex.y>0.5?texture(u_cap_texture,v_pos.xz*u_cap_scale+u_cap_offset):vec4(1.0));float cap_alpha=cap.a;cap*=u_cap_color;float cw=u_cap_params.x< -1.5?0.0:(u_cap_params.x<0.0?smoothstep(u_cap_edge.x-u_cap_edge.y,u_cap_edge.x+u_cap_edge.y,n.y):1.0-clamp((clamp(1.0-(n.y+u_cap_params.y)*u_cap_params.x-cap_alpha,-1.0,1.0)+u_cap_edge.y)/(2.0*u_cap_edge.y),0.0,1.0));side.a=1.0;cap.a=1.0;return mix(side,cap,cw);} void main(){if(v_pos.y>u_cut || v_pos.y<u_range.x || v_pos.y>u_range.y)discard; vec3 axis=normalize(u_eye-u_target); vec3 rel=v_pos-u_target; float along=dot(rel,axis); if(u_opening>0.0 && along>8.0 && along<length(u_eye-u_target) && length(rel-axis*along)<u_opening)discard; vec3 n=v_normal/max(length(v_normal),0.0001);if(!gl_FrontFacing)n=-n;float light=0.48+0.52*max(dot(n,normalize(vec3(-0.5,1.0,0.4))),0.0);vec3 base=mix(vec3(0.68,0.78,0.80),v_color,u_biome);vec4 albedo=u_textured>2.5?vec4(0.0,0.0,0.0,1.0):(u_textured>1.5?terrain_sample(v_normal/max(length(v_normal),0.0001)):(u_textured>0.5?texture(u_texture,v_uv)*u_tint:(u_textured> -0.5?vec4(base,1.0):u_tint)));if(albedo.a<0.1)discard;out_color=vec4(albedo.rgb*mix(1.0,light,u_relief)*(u_textured>1.5&&u_textured<2.5?v_material_weight:1.0),albedo.a);}",
                 ),
             ];
             let program = gl.create_program()?;
@@ -1670,6 +1846,7 @@ impl Gpu {
             gl.bind_attrib_location(program, 1, "a_normal");
             gl.bind_attrib_location(program, 2, "a_color");
             gl.bind_attrib_location(program, 3, "a_uv");
+            gl.bind_attrib_location(program, 4, "a_type");
             gl.link_program(program);
             for shader in shaders {
                 gl.detach_shader(program, shader);
@@ -1759,6 +1936,8 @@ impl Gpu {
                 view_key: None,
                 view_bounds: None,
                 surface: None,
+                terrain_colours: None,
+                top_down: false,
             })
         }
     }
@@ -1771,7 +1950,7 @@ impl Gpu {
         let visible: Vec<bool> = self
             .source_positions
             .iter()
-            .map(|p| terrain_in_view(atlas, *p))
+            .map(|p| terrain_in_view(atlas, *p) && (!self.top_down || top_down_in_view(atlas, *p)))
             .collect();
         let mut bounds = [f32::INFINITY; 6];
         bounds[3..].fill(f32::NEG_INFINITY);
@@ -1800,6 +1979,18 @@ impl Gpu {
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &indices, glow::STATIC_DRAW);
+            if let Some(colours) = &mut self.terrain_colours {
+                colours.update(
+                    gl,
+                    self.source_indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .copied()
+                        .filter(|f| f.iter().filter(|i| visible[**i as usize]).count() >= 2),
+                );
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+            }
             gl.bind_vertex_array(None);
         }
         self.view_key = Some(key);
@@ -1868,6 +2059,7 @@ impl Gpu {
             gl.viewport(0, 0, w, h);
             gl.disable(glow::BLEND);
             gl.disable(glow::CULL_FACE);
+            gl.front_face(if self.top_down { glow::CW } else { glow::CCW });
             gl.enable(glow::DEPTH_TEST);
             gl.depth_mask(true);
             gl.depth_func(glow::LESS);
@@ -1931,6 +2123,27 @@ impl Gpu {
                             batch.start * 4,
                         );
                     }
+                } else if let Some(colours) = self
+                    .terrain_colours
+                    .as_ref()
+                    .filter(|_| options.terrain_colours)
+                {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+                    colours.bind_fallback(gl, self.program);
+                    gl.uniform_1_f32(
+                        gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                        3.0,
+                    );
+                    gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
+                    gl.depth_mask(false);
+                    gl.depth_func(glow::EQUAL);
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::ONE, glow::ONE);
+                    colours.draw(gl, self.program);
+                    gl.disable(glow::BLEND);
+                    gl.depth_mask(true);
+                    gl.depth_func(glow::LESS);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
                 } else {
                     gl.uniform_1_f32(
                         gl.get_uniform_location(self.program, "u_textured").as_ref(),
@@ -2038,6 +2251,7 @@ impl Gpu {
             gl.bind_framebuffer(glow::FRAMEBUFFER, destination);
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.front_face(glow::CCW);
             gl.enable(glow::SCISSOR_TEST);
             let clip = info.clip_rect_in_pixels();
             gl.scissor(
@@ -2073,6 +2287,9 @@ impl Gpu {
                     }
                 }
             }
+            if let Some(colours) = self.terrain_colours.take() {
+                colours.destroy(gl);
+            }
             self.alive = false;
         }
     }
@@ -2080,6 +2297,187 @@ impl Gpu {
 
 #[cfg(test)]
 mod tests {
+    /// Manual integration check: opt-in local game cache, real driver and renderer.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires local terrain assets and a desktop OpenGL connection"]
+    fn local_terrain_gpu_renders_full_map() {
+        use std::ffi::{CString, c_char, c_void};
+        #[link(name = "OpenGL", kind = "framework")]
+        unsafe extern "C" {
+            fn CGLChoosePixelFormat(a: *const i32, p: *mut *mut c_void, n: *mut i32) -> i32;
+            fn CGLCreateContext(p: *mut c_void, share: *mut c_void, c: *mut *mut c_void) -> i32;
+            fn CGLSetCurrentContext(c: *mut c_void) -> i32;
+            fn CGLDestroyContext(c: *mut c_void) -> i32;
+            fn CGLDestroyPixelFormat(p: *mut c_void) -> i32;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        let root = PathBuf::from(
+            std::env::var("ATLAS_TERRAIN_GPU_DATA")
+                .expect("Set ATLAS_TERRAIN_GPU_DATA to the local validation cache"),
+        );
+        let output = PathBuf::from(
+            std::env::var("ATLAS_TERRAIN_GPU_OUTPUT")
+                .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into()),
+        );
+        std::fs::create_dir_all(&output).unwrap();
+        let path = root.join("mesh3d/terrain.bin");
+        let mesh = read_mesh(&path).unwrap();
+        let original_indices =
+            (std::fs::metadata(&path).unwrap().len() as usize - 40 - mesh.vertices.len()) / 4;
+        let data =
+            terrain_colours::load(&root, mesh.vertices.len() / 24, original_indices).unwrap();
+        eprintln!(
+            "Full map: {} vertices, {} original indices, {} materials, {} decoded images",
+            mesh.vertices.len() / 24,
+            original_indices,
+            data.materials.len(),
+            data.images.len()
+        );
+        unsafe {
+            let mut pf = std::ptr::null_mut();
+            let mut context = std::ptr::null_mut();
+            let mut n = 0;
+            assert_eq!(
+                CGLChoosePixelFormat([99, 0x3200, 73, 0].as_ptr(), &mut pf, &mut n),
+                0
+            );
+            assert_eq!(CGLCreateContext(pf, std::ptr::null_mut(), &mut context), 0);
+            assert_eq!(CGLSetCurrentContext(context), 0);
+            let gl = glow::Context::from_loader_function(|name| {
+                dlsym(-2isize as *mut c_void, CString::new(name).unwrap().as_ptr())
+            });
+            let mut gpu = Gpu::new(&gl, &mesh, None).unwrap();
+            gpu.attach_terrain(&gl, data).unwrap();
+            // Full surface shell: same majority-vertex clipping used by the live view.
+            let faces: Vec<_> = gpu
+                .source_indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .copied()
+                .filter(|f| {
+                    f.iter()
+                        .filter(|i| gpu.source_positions[**i as usize][1] <= 2.)
+                        .count()
+                        >= 2
+                })
+                .collect();
+            let indices: Vec<u8> = faces
+                .iter()
+                .flatten()
+                .flat_map(|i| i.to_ne_bytes())
+                .collect();
+            gpu.count = (indices.len() / 4) as i32;
+            gl.bind_vertex_array(Some(gpu.vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(gpu.indices));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &indices, glow::STATIC_DRAW);
+            gpu.terrain_colours
+                .as_mut()
+                .unwrap()
+                .update(&gl, faces.into_iter());
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(gpu.indices));
+            gl.bind_vertex_array(None);
+            let target = gl.create_framebuffer().unwrap();
+            let target_texture = gl.create_texture().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+            gl.bind_texture(glow::TEXTURE_2D, Some(target_texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                1024,
+                1024,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(target_texture),
+                0,
+            );
+            let camera = Camera::default();
+            let top = [
+                1. / 2200.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                -1. / 10000.,
+                0.,
+                0.,
+                1. / 2200.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                1.,
+            ];
+            for (name, matrix) in [
+                ("terrain-top-down", top),
+                ("terrain-angled", camera.matrix(1.)),
+            ] {
+                gpu.top_down = name == "terrain-top-down";
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024., 1024.));
+                gpu.paint(
+                    &gl,
+                    Some(target),
+                    egui::PaintCallbackInfo {
+                        viewport: rect,
+                        clip_rect: rect,
+                        pixels_per_point: 1.,
+                        screen_size_px: [1024, 1024],
+                    },
+                    matrix,
+                    10000.,
+                    RenderOptions {
+                        eye: camera.eye(),
+                        target: camera.target,
+                        opening: 0.,
+                        biome: false,
+                        relief: true,
+                        terrain: true,
+                        terrain_colours: true,
+                        range: [-10000., 10000.],
+                        scene: &Scene::default(),
+                        pick: None,
+                        cursor: None,
+                        clicked: false,
+                        focus: false,
+                    },
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+                let mut bytes = vec![0; 1024 * 1024 * 4];
+                gl.read_pixels(
+                    0,
+                    0,
+                    1024,
+                    1024,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut bytes)),
+                );
+                assert_eq!(gl.get_error(), glow::NO_ERROR);
+                let image = image::RgbaImage::from_raw(1024, 1024, bytes).unwrap();
+                image::imageops::flip_vertical(&image)
+                    .save(output.join(format!("{name}.png")))
+                    .unwrap();
+            }
+            gpu.destroy(&gl);
+            gl.delete_framebuffer(target);
+            gl.delete_texture(target_texture);
+            CGLSetCurrentContext(std::ptr::null_mut());
+            CGLDestroyContext(context);
+            CGLDestroyPixelFormat(pf);
+        }
+    }
+
     use super::*;
     #[test]
     fn texture_uv_seams_expand_only_the_preview_copy() {
@@ -2114,6 +2512,32 @@ mod tests {
         assert_eq!(north_mask_point(&meta, 512, 0, 0), p);
     }
     #[test]
+    fn surface_mesh_keeps_cliffs_and_roofs_in_cave_tagged_batches() {
+        if !assets::test_ready() {
+            return;
+        }
+        let mut atlas = Atlas::from_context(&egui::Context::default());
+        atlas.layer = 1;
+        // A synthetic cliff crosses the viewer's clustering cells. Its low side must
+        // survive even when a vertex shifts onto the upper raster cell.
+        atlas.maps[1].heights.fill(-20.0);
+        let x = atlas.meta.width / 2;
+        let z = atlas.meta.height / 2;
+        atlas.maps[1].heights[z * atlas.meta.width + x + 1] = -100.0;
+        let p = [
+            atlas.meta.origin[0]
+                + (x as f32 + 0.5) * atlas.meta.world_size / atlas.meta.width as f32,
+            -95.0,
+            atlas.meta.origin[2]
+                + (z as f32 + 0.5) * atlas.meta.world_size / atlas.meta.height as f32,
+        ];
+        atlas
+            .batches
+            .insert(batch_at(&atlas.meta, p), "JellyshroomCaves".into());
+        assert!(terrain_in_view(&atlas, p));
+        assert!(terrain_in_view(&atlas, [p[0], -400.0, p[2]]));
+    }
+    #[test]
     fn selected_layer_removes_overburden_and_unrelated_cave_geometry() {
         if !assets::test_ready() {
             return;
@@ -2146,7 +2570,8 @@ mod tests {
         atlas.layer = 0;
         assert!(!terrain_in_view(&atlas, p));
         atlas.layer = 1;
-        assert!(!terrain_in_view(&atlas, p));
+        // Cave geometry is occluded by the complete surface shell rather than deleted.
+        assert!(terrain_in_view(&atlas, p));
         let first = ViewKey::of(&atlas);
         atlas.layer = 6;
         atlas.cave_height = -200.0;

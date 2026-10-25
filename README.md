@@ -189,3 +189,18 @@ Settings is a separate page. **Settings → Unfinished** contains **3D Map** and
 Enable 3D Map to reveal its tab, or Encyclopedia Models to show the model panel
 beside the PDA image. Encyclopedia navigation separates collapsible **PDA Entries**
 and **Game Reference** lists; search applies to both.
+
+### Terrain colours
+
+In **Game data → Map → Terrain colours and textures**, import the terrain's
+material palette and ground textures from your game installation. Then enable
+**Terrain colours** in either map's **Map layer → Options**. The toggle is shared
+between the 2D and 3D views and starts off. **Terrain Depth** controls relief
+lighting; biome boundaries and markers remain available over the ground colours.
+
+This import samples the existing viewing mesh without rebuilding terrain. You can
+delete or replace terrain colours independently of the mesh. After replacing the
+viewing mesh, import terrain colours again: bindings are checked against that exact
+geometry. Ground textures do not include separate plants, props, water or the
+game's animated lighting effects. Parts of the older scanner mesh without source
+voxel data retain a neutral colour.

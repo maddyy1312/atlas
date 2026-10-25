@@ -25,7 +25,8 @@ pub fn parts() -> Vec<Part> {
 pub fn affects_map(key: &str) -> bool {
     key == "all"
         || key == "map"
-        || key != "mesh3d" && parts().iter().any(|p| p.key == key && p.group == "Map")
+        || !matches!(key, "mesh3d" | "terrain-colours")
+            && parts().iter().any(|p| p.key == key && p.group == "Map")
 }
 fn owned(key: &str) -> Vec<String> {
     parts()
@@ -289,6 +290,7 @@ mod tests {
     fn map_sections_require_restart_and_media_sections_do_not() {
         assert!(affects_map("terrain"));
         assert!(!affects_map("mesh3d"));
+        assert!(!affects_map("terrain-colours"));
         assert!(affects_map("map"));
         assert!(!affects_map("audio"));
         assert!(!affects_map("icons"));

@@ -66,7 +66,7 @@ Condition checks in `saves.rs` recognize the exact predicate wording emitted by 
 
 `extract_world_features.py` places prefab-local arch and collider geometry through serialized world-instance transforms. `PrecursorTeleporter.warpToPos` is the direct destination. Destination-only markers do not imply a reverse link. Brine bounds distinguish acid triggers from non-acidic atmosphere volumes. Optional `world-features.json` is validated by the cache loader; old imports remain usable.
 
-The 3D viewer filters its element buffer on layer changes. Surface skins and enclosed cave floor/ceiling intervals determine membership; a 12-metre tolerance accommodates the 8-metre optimized viewing mesh. Vertical range and manual cuts are shader constraints. Borders never substitute sea level for missing terrain heights. `ModelPreview` shares the renderer while owning a separate camera and GPU resources. Reference extraction tests use synthetic data; real game fixtures stay outside this repository.
+The 3D viewer filters its element buffer on layer changes. The surface keeps its full submerged shell, while enclosed cave floor/ceiling intervals determine cave membership; a 12-metre tolerance accommodates the 8-metre optimized viewing mesh. Vertical range and manual cuts are shader constraints. Borders never substitute sea level for missing terrain heights. `ModelPreview` shares the renderer while owning a separate camera and GPU resources. Reference extraction tests use synthetic data; real game fixtures stay outside this repository.
 
 
 ### Shared model/texture import batches
@@ -94,3 +94,17 @@ inodes, and validation reads only the datasets affected by the addon. This avoid
 copying and revalidating terrain when replacing encyclopedia media.
 
 Successful imports retain reusable model/texture batches and parsed model outputs under `data.import-work`; other work is removed unless `--keep-work` is set. Statistics and model checkpoints have separate directories so refreshing statistics does not invalidate model checkpoints. Source fingerprints still invalidate caches on game changes.
+
+### Terrain reuse and concurrency
+
+`importer/terrain_cache.py` owns the bounded local result cache. Restore verifies
+all files before copying them into the private build directory; never hard-link
+mutable build outputs back to this cache. `cleanup_import_work` preserves the
+cache after successful imports. Update its key/version when changing terrain
+semantics or new input dependencies. Failed cache writes are optional failures.
+
+Full mesher workers run in separate processes because the selected game's mesher
+can use static state. Strided source partitions are consumed in round-robin order
+to recover the original sorted sequence. Each worker waits for an acknowledgement,
+which bounds temporary geometry and permits safe cancellation. Native processors
+share `tools/terrain_mesh_io.h` for bounded binary reads and OBJ numeric parsing.

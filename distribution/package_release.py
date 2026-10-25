@@ -26,19 +26,19 @@ DATA_FILES = {
  'encyclopedia-details.json','encyclopedia-textures.json','encyclopedia-models.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','encyclopedia.json','crafting-icons.json','event-audio.json','metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
  'tech-info.json','overlay-sites.json','aurora-hazards.json','aurora-shape.json',
  'sea-treader-paths.json','mvb-placement.json','cave-batches.json',
- 'terrain.bin','objects.bin','slots.bin','biomes.bin','lifepod-start-mask.bin','mvb-placement-mask.bin',
+ 'vertex-types.bin','material-sampling.json','terrain.bin','objects.bin','slots.bin','biomes.bin','lifepod-start-mask.bin','mvb-placement-mask.bin',
  'cave-intervals.bin','cave-interval-offsets.bin','small-cave-groups.bin',
  'small-cave-surface-groups.bin','small-cave-surface-ceilings.bin',
 }
 BINARY_SENTINELS = [b'"slot_biomes": {', b'"candidates": {', b'"original_name": "Rudimentary Tablet"', b'CellsCache/baked-batch-cells-11-13-14.bin']
-EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d'}
+EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours'}
 
 def audit_tree(root, executable=None):
     errors=[]; files=[]
     for p in Path(root).rglob('*'):
         if not p.is_file(): continue
         relative=p.relative_to(root); files.append(str(relative))
-        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio']):errors.append(str(relative))
+        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','terrain-colours']):errors.append(str(relative))
         if any(part.lower()=='fmodstudio.bundle' for part in relative.parts) or p.name.lower() in ['fmodstudio','fmodstudio.dll','fmod.dll','fmodunity.dll','libfmodstudio.so','libfmod.so']:errors.append(str(relative))
         if p.name in {'gameinfo.json','scene-objects.bin','global-objects.bin'} or 'CellsCache' in relative.parts:errors.append(str(relative))
         if p.name in DATA_FILES or p.name.startswith('depth-') and p.suffix=='.bin':errors.append(str(relative))

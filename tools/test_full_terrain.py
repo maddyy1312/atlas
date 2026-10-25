@@ -51,6 +51,23 @@ for line in sys.stdin:
             self.assertEqual(list(args.work.iterdir()), [])
             self.assertEqual(json.loads((args.output/'full-terrain-report.json').read_text()), report)
 
+    def test_parallel_workers_are_bounded_and_keep_source_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = self.options(Path(folder));args.workers=3
+            trace=Path(folder)/'order.txt'
+            text=args.depth_rasterizer.read_text().replace(" assert pathlib.Path(file).is_file()", " assert pathlib.Path(file).is_file()\n with pathlib.Path("+repr(str(trace))+").open('a') as log:log.write(pathlib.Path(file).parent.name+'/'+pathlib.Path(file).name+'\\n')")
+            args.depth_rasterizer.write_text(text)
+            args.cave_rasterizer=None
+            real_popen=subprocess.Popen
+            def launch(command, **options):
+                if command[0]==str(args.depth_rasterizer):command=[sys.executable,*command]
+                return real_popen(command,**options)
+            with patch('extract_full_terrain.subprocess.Popen',side_effect=launch):report=extract(args)
+            self.assertEqual(report['batches'],6)
+            self.assertEqual(report['triangles'],48)
+            self.assertEqual(trace.read_text().splitlines(),[f'worker-{w}/batch-{i}.atlasmesh' for i in range(2) for w in range(3)])
+            self.assertEqual(list(args.work.iterdir()),[])
+
     def test_wrong_acknowledgment_aborts_and_cleans_temporary_geometry(self):
         with tempfile.TemporaryDirectory() as folder:
             args = self.options(Path(folder), bad=True)

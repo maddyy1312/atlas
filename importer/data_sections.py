@@ -67,10 +67,10 @@ def staged_hashes(ready,source,previous):
  return result
 
 def cleanup_import_work(scratch,build):
- """Retain reusable encyclopedia caches after success; discard unrelated exports."""
+ """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
  import shutil
  work=build/'work';data=build/'data'
- reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures'))
+ reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures','terrain-cache'))
  if not reusable:
   shutil.rmtree(scratch);return
  def prune(folder,keep):
@@ -81,7 +81,7 @@ def cleanup_import_work(scratch,build):
    else:path.unlink()
  prune(scratch,{'build','source-fingerprint.json','import.log'})
  prune(build,{'work','data'})
- prune(work,{'encyclopedia-prefabs','encyclopedia-textures'})
+ prune(work,{'encyclopedia-prefabs','encyclopedia-textures','terrain-cache'})
  prune(work/'encyclopedia-prefabs',{'bundle-cache','parsed-prefabs','parsed-models'})
  prune(work/'encyclopedia-textures',{'texture-batches','bindings'})
  # Cached parsed records point at these immutable geometry outputs on reimport.

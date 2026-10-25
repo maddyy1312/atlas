@@ -308,7 +308,8 @@ impl Encyclopedia {
                 ui.label(RichText::new(entry.category.join(" › ")).small().weak());
             }
             ui.separator();
-            let image_name = entry.image.clone();
+            let show_pda_image = !entry.id.starts_with("tech:") && entry.image.is_some();
+            let image_name = entry.image.clone().filter(|_| show_pda_image);
             if let Some(name) = &image_name {
                 if self.image.as_ref().is_none_or(|(loaded, _)| loaded != name) {
                     self.image = Some((name.clone(), load_texture(ctx, &self.data_dir, name)));
@@ -319,47 +320,43 @@ impl Encyclopedia {
             // Media stays outside the text scroller so wheel gestures cannot move both.
             let has_model = self.models_enabled
                 && (entry.details.model.is_some() || !entry.details.models.is_empty());
-            if entry.image.is_some() || has_model {
-                ui.columns(if has_model { 2 } else { 1 }, |columns| {
-                    let ui = &mut columns[0];
-                    ui.strong("PDA image");
-                    if let Some((_, image)) = &self.image {
-                        match image {
-                            Ok(texture) => {
-                                let size = fit_size(
-                                    texture.size_vec2(),
-                                    egui::vec2(ui.available_width(), 400.0),
-                                );
-                                if ui
-                                    .add(
-                                        egui::Image::new(texture)
-                                            .fit_to_exact_size(size)
-                                            .sense(egui::Sense::click()),
-                                    )
-                                    .on_hover_text("Click to enlarge")
-                                    .clicked()
-                                {
-                                    self.enlarged = true;
-                                    self.fit = true;
+            if show_pda_image || has_model {
+                ui.columns(if show_pda_image && has_model { 2 } else { 1 }, |columns| {
+                    if show_pda_image {
+                        let ui = &mut columns[0];
+                        ui.strong("PDA image");
+                        if let Some((_, image)) = &self.image {
+                            match image {
+                                Ok(texture) => {
+                                    let size = fit_size(
+                                        texture.size_vec2(),
+                                        egui::vec2(ui.available_width(), 400.0),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Image::new(texture)
+                                                .fit_to_exact_size(size)
+                                                .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_text("Click to enlarge")
+                                        .clicked()
+                                    {
+                                        self.enlarged = true;
+                                        self.fit = true;
+                                    }
+                                    ui.add_space(12.0);
                                 }
-                                if ui.small_button("View image").clicked() {
-                                    self.enlarged = true;
-                                    self.fit = true;
+                                Err(error) => {
+                                    ui.colored_label(
+                                        ui.visuals().error_fg_color,
+                                        format!("Image unavailable: {error}"),
+                                    );
                                 }
-                                ui.add_space(12.0);
-                            }
-                            Err(error) => {
-                                ui.colored_label(
-                                    ui.visuals().error_fg_color,
-                                    format!("Image unavailable: {error}"),
-                                );
                             }
                         }
-                    } else {
-                        ui.weak("No database image.");
                     }
                     if has_model {
-                        let ui = &mut columns[1];
+                        let ui = &mut columns[usize::from(show_pda_image)];
                         ui.strong("3D model");
                         let choices = &entry.details.models;
                         if choices.len() > 1 {

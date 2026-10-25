@@ -195,25 +195,136 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
         long count = 0;
         int[] tri = { 0, 1, 7, 1, 8, 7, 8, 1, 2, 2, 3, 8, 5, 8, 3, 3, 4, 5, 6, 7, 8, 8, 5, 6 };
         var offset = new Vector3(offsetX, offsetY, offsetZ) + origin;
-        Span<float> values = stackalloc float[12];
+        Span<float> faceValues = stackalloc float[96];
         foreach (var face in ws.visibleFaces)
         {
             for (int i = 0; i < tri.Length; i += 3)
             {
+                var values = faceValues.Slice(i / 3 * 12, 12);
                 var a = face.verts[tri[i]]; var b = face.verts[tri[i + 1]]; var c = face.verts[tri[i + 2]];
                 var pa = a.pos + offset; var pb = b.pos + offset; var pc = c.pos + offset;
                 values[0] = pa.x; values[1] = pa.y; values[2] = pa.z; values[3] = pb.x; values[4] = pb.y; values[5] = pb.z;
                 values[6] = pc.x; values[7] = pc.y; values[8] = pc.z; values[9] = a.normal.y; values[10] = b.normal.y; values[11] = c.normal.y;
-                var bytes = MemoryMarshal.AsBytes(values);
-                if (!BitConverter.IsLittleEndian) for (int j = 0; j < 12; j++) BinaryPrimitives.WriteSingleLittleEndian(bytes.Slice(j * 4, 4), values[j]);
-                writer.Write(bytes); count++;
+                count++;
             }
+            // All eight triangles share one buffered write; byte order and face order
+            // remain identical to the original per-triangle stream.
+            var bytes = MemoryMarshal.AsBytes(faceValues);
+            if (!BitConverter.IsLittleEndian) for (int j = 0; j < 96; j++) BinaryPrimitives.WriteSingleLittleEndian(bytes.Slice(j * 4, 4), faceValues[j]);
+            writer.Write(bytes);
         }
         return count;
+    }
+    // Sample the original viewer vertices: geometry is never rebuilt or reordered here.
+    // BuildMesh treats density >=126 as solid, and density zero uses type occupancy.
+    byte MaterialAt(Vector3 world, Vector3 normal, out int probeStage)
+    {
+        var point = world - origin;
+        byte NearestCorners(Vector3 q)
+        {
+            int x = (int)Math.Floor(q.x), y = (int)Math.Floor(q.y), z = (int)Math.Floor(q.z);
+            byte best = 0; float distance = float.PositiveInfinity;
+            for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int c = 0; c < 2; c++)
+            {
+                var v = Voxel(x + a, y + b, z + c);
+                if (v.type == 0 || !Solid(v.type, v.density)) continue;
+                float dx = x + a - q.x, dy = y + b - q.y, dz = z + c - q.z;
+                float d = dx * dx + dy * dy + dz * dz;
+                if (d < distance) { distance = d; best = v.type; }
+            }
+            return best;
+        }
+        probeStage = 0;
+        byte local = NearestCorners(point); if (local != 0) return local;
+        float magnitude = (float)Math.Sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
+        if (magnitude > 0.00001f) normal /= magnitude; else normal = new Vector3(0, 1, 0);
+        // Clustered viewer vertices can move several metres from the real boundary.
+        // Probe inward first, then outward; both sides are required for cave surfaces.
+        for (int radius = 1; radius <= 16; radius *= 2)
+        {
+            probeStage = radius;
+            byte value = NearestCorners(point - normal * radius); if (value != 0) return value;
+            value = NearestCorners(point + normal * radius); if (value != 0) return value;
+        }
+        // Averaged normals can be unreliable at corners. Bounded neighbouring probes
+        // still use real occupied voxels, never a biome or colour approximation.
+        for (int radius = 1; radius <= 16; radius *= 2)
+        {
+            probeStage = 32 + radius;
+            foreach (var direction in MaterialAxes)
+            {
+                byte value = NearestCorners(point + direction * radius); if (value != 0) return value;
+            }
+        }
+        probeStage = 0; return 0;
+    }
+    static readonly Vector3[] MaterialAxes = { new(1,0,0), new(-1,0,0), new(0,1,0), new(0,-1,0), new(0,0,1), new(0,0,-1) };
+    int SampleMaterials(string output, string mesh)
+    {
+        using var reader = new BinaryReader(new FileStream(mesh, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024));
+        if (reader.BaseStream.Length < 40 || Encoding.ASCII.GetString(reader.ReadBytes(8)) != "ATLAS3D1")
+            throw new InvalidDataException("Invalid ATLAS3D1 terrain mesh header.");
+        uint vertices = reader.ReadUInt32(), indices = reader.ReadUInt32();
+        long expected = checked(40L + (long)vertices * 24 + (long)indices * 4);
+        if (vertices == 0 || indices == 0 || indices % 3 != 0 || reader.BaseStream.Length != expected)
+            throw new InvalidDataException("Terrain mesh counts or byte length are invalid.");
+        for (int i = 0; i < 6; i++) if (!float.IsFinite(reader.ReadSingle())) throw new InvalidDataException("Nonfinite terrain bounds.");
+        string target = Path.Combine(output, "vertex-types.bin"), temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var histogram = new long[256]; var stages = new SortedDictionary<int, long>(); long unresolved = 0, unresolvedMissingTree = 0, unresolvedPresentTree = 0;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            using (var writer = new BinaryWriter(new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024)))
+            {
+                for (uint i = 0; i < vertices; i++)
+                {
+                    float x = reader.ReadSingle(), y = reader.ReadSingle(), z = reader.ReadSingle();
+                    float nx = reader.ReadSingle(), ny = reader.ReadSingle(), nz = reader.ReadSingle();
+                    if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(nx) || !float.IsFinite(ny) || !float.IsFinite(nz))
+                        throw new InvalidDataException($"Nonfinite terrain vertex {i}.");
+                    // Reject enormous finite coordinates before float-to-int conversion.
+                    if (Math.Abs(x - origin.x) > 1000000 || Math.Abs(y - origin.y) > 1000000 || Math.Abs(z - origin.z) > 1000000)
+                        throw new InvalidDataException($"Terrain vertex {i} is outside supported coordinates.");
+                    byte type = MaterialAt(new Vector3(x,y,z), new Vector3(nx,ny,nz), out int stage);
+                    writer.Write(type); histogram[type]++;
+                    if (type == 0)
+                    {
+                        unresolved++;
+                        // Mini2 includes a deep/outside hull for which some installations
+                        // ship no editable octrees. Keep that absence visible as type 0.
+                        int tx = (int)Math.Floor((x - origin.x) / 32), ty = (int)Math.Floor((y - origin.y) / 32), tz = (int)Math.Floor((z - origin.z) / 32);
+                        if (Tree(tx, ty, tz) == null) unresolvedMissingTree++; else unresolvedPresentTree++;
+                    }
+                    stages.TryGetValue(stage, out long count); stages[stage] = count + 1;
+                    if ((i + 1) % 100000 == 0) Console.WriteLine(JsonSerializer.Serialize(new { mode = "materials", sampled_vertices = i + 1, vertices, unmapped_vertices = unresolved, elapsed_seconds = started.Elapsed.TotalSeconds }));
+                }
+                for (uint i = 0; i < indices; i++) if (reader.ReadUInt32() >= vertices) throw new InvalidDataException($"Terrain index {i} is outside vertex array.");
+            }
+            ulong signature = 14695981039346656037UL;
+            reader.BaseStream.Position = 0;
+            byte[] hashBuffer = new byte[1024 * 1024]; int hashRead;
+            while ((hashRead = reader.BaseStream.Read(hashBuffer, 0, hashBuffer.Length)) > 0)
+                for (int i = 0; i < hashRead; i++) signature = unchecked((signature ^ hashBuffer[i]) * 1099511628211UL);
+            reader.BaseStream.Position = 0;
+            string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(reader.BaseStream)).ToLowerInvariant();
+            File.Move(temporary, target, true);
+            var report = new { mode = "materials", mesh = Path.GetFullPath(mesh), vertices, indices, vertex_count = vertices, index_count = indices, geometry_signature = signature.ToString("x16"), source_mesh_sha256 = sha256, output = Path.GetFullPath(target), unmapped_vertices = unresolved, unmapped_missing_tree_vertices = unresolvedMissingTree, unmapped_present_tree_vertices = unresolvedPresentTree,
+                elapsed_seconds = started.Elapsed.TotalSeconds, origin = new[] { origin.x, origin.y, origin.z }, solid_density_threshold = 126,
+                material_counts = histogram.Select((count, type) => new { type, count }).Where(v => v.count > 0), probe_stages = stages };
+            string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(Path.Combine(output, "material-sampling.json"), json);
+            Console.WriteLine(JsonSerializer.Serialize(report)); return 0;
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
     public static int Run(string[] args)
     {
         var terrain = new Terrain(args[0], args[2]); Directory.CreateDirectory(args[1]);
+        if (args.Length >= 4 && args[3] == "--materials")
+        {
+            if (args.Length != 5) throw new ArgumentException("--materials requires exactly one existing ATLAS3D1 mesh path.");
+            return terrain.SampleMaterials(args[1], args[4]);
+        }
         if (args.Length == 4 && args[3] == "--self-test")
         {
             terrain.selfTest = true;
@@ -230,16 +341,25 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
             Console.WriteLine(JsonSerializer.Serialize(new { validated_voxels = terrain.ValidateRaster(xyz[0], xyz[1], xyz[2]) })); return 0;
         }
         bool stream = Array.IndexOf(args, "--stream") >= 0;
-        var selector = args.Skip(3).FirstOrDefault(v => v != "--stream");
+        var shard = args.FirstOrDefault(v => v.StartsWith("--shard=", StringComparison.Ordinal));
+        var selector = args.Skip(3).FirstOrDefault(v => v != "--stream" && !v.StartsWith("--shard=", StringComparison.Ordinal));
         var files = Directory.GetFiles(terrain.cache, "compiled-batch-*.optoctrees").OrderBy(p => p).ToArray();
-        if (selector != null) { var xyz = selector.Split(',').Select(int.Parse).ToArray(); files = new[] { Path.Combine(terrain.cache, $"compiled-batch-{xyz[0]}-{xyz[1]}-{xyz[2]}.optoctrees") }; }
+        if (selector != null) files = selector.Split(';').Select(value => { var xyz = value.Split(',').Select(int.Parse).ToArray(); return Path.Combine(terrain.cache, $"compiled-batch-{xyz[0]}-{xyz[1]}-{xyz[2]}.optoctrees"); }).ToArray();
+        if (shard != null)
+        {
+            var parts = shard[8..].Split('/').Select(int.Parse).ToArray();
+            if (parts.Length != 2 || parts[1] < 1 || parts[1] > 8 || parts[0] < 0 || parts[0] >= parts[1]) throw new ArgumentException("Invalid terrain worker shard.");
+            // Separate processes isolate the game's static mesher state. Striding the
+            // sorted files lets the coordinator restore the original global order.
+            files = files.Where((_, i) => i % parts[1] == parts[0]).ToArray();
+        }
         long total = 0; int completed = 0;
         foreach (var file in files)
         {
             var xyz = Path.GetFileNameWithoutExtension(file)[15..].Split('-').Select(int.Parse).ToArray();
             var batch = terrain.Batch(xyz[0], xyz[1], xyz[2]);
             var output = Path.Combine(args[1], $"batch-{xyz[0]}-{xyz[1]}-{xyz[2]}.atlasmesh");
-            using (var writer = new BinaryWriter(File.Create(output)))
+            using (var writer = new BinaryWriter(new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.Read, 1024 * 1024)))
             {
                 writer.Write(Encoding.ASCII.GetBytes("ATLASM01")); writer.Write(0L); long count = 0;
                 for (int x = 0; x < 5; x++) for (int y = 0; y < 5; y++) for (int z = 0; z < 5; z++)

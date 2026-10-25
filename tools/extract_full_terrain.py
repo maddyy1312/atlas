@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stream the selected game's LOD0 terrain through both map rasterizers.
 
-At most one generated batch is retained. The mesher waits for an acknowledgment
-until both consumers finish reading that batch. No game assemblies are copied.
+A bounded set of isolated mesh workers overlaps generation with consumption.
+Each worker retains at most one batch until every consumer acknowledges it. No game assemblies are copied.
 The caller owns staging/activation; failures never touch the active data cache.
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ import queue
 import subprocess
 import tempfile
 import threading
+import time
 
 
 def line_reader(process, messages):
@@ -41,6 +42,7 @@ def extract(args):
     args.work.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=True)
     children = []
+    started = time.perf_counter()
     env = dict(os.environ, DOTNET_ROLL_FORWARD='Major')
 
     def start(command):
@@ -59,29 +61,48 @@ def extract(args):
                      for binary in (args.depth_rasterizer, args.cave_rasterizer) if binary]
         if getattr(args, 'view_builder', None):
             consumers.append(start([args.view_builder, '-', args.output/'mesh3d', '8']))
-        command = [args.dotnet, args.helper, args.game, temporary, args.metadata, '--stream']
-        if args.batch:
-            command.append(args.batch)
-        generator, messages = start(command)
+        workers = min(getattr(args, 'workers', 1), len(args.batch.split(';'))) if args.batch else getattr(args, 'workers', 1)
+        generators = []
+        for worker in range(workers):
+            folder = temporary if workers == 1 else temporary/f'worker-{worker}'
+            folder.mkdir(exist_ok=True)
+            command = [args.dotnet, args.helper, args.game, folder, args.metadata, '--stream']
+            if workers > 1:command.append(f'--shard={worker}/{workers}')
+            if args.batch:command.append(args.batch)
+            generator, messages = start(command)
+            generators.append(dict(process=generator,messages=messages,folder=folder,
+                                   record=False,triangles=0))
+        for g in generators:g['record'] = receive(g['process'],g['messages'])
+        total_batches = sum(g['record']['batches'] for g in generators if g['record'])
         count = triangles = 0
-        while (record := receive(generator, messages)) is not None:
-            mesh = Path(record['file']).resolve()
-            if mesh.parent != temporary or mesh.suffix != '.atlasmesh' or not mesh.is_file():
-                raise RuntimeError('Terrain mesher returned a file outside its temporary batch folder.')
-            for consumer, _ in consumers:
-                consumer.stdin.write(str(mesh) + '\n')
-                consumer.stdin.flush()
-            for consumer, replies in consumers:
-                reply = receive(consumer, replies)
-                if reply != {'consumed': str(mesh)}:
-                    raise RuntimeError('Terrain rasterizer did not acknowledge the current batch.')
-            mesh.unlink()
-            count, triangles = record['batch'], record['triangles']
-            print(json.dumps(dict(stage='full-terrain', batch=count,
-                                  batches=record['batches'], triangles=triangles)), flush=True)
-            generator.stdin.write('next\n')
-            generator.stdin.flush()
-        generator.stdin.close()
+        while any(g['record'] is not None for g in generators):
+            # Round-robin consumption restores the original sorted source order. This
+            # preserves floating-point sums, vertex IDs and triangle ordering exactly.
+            for g in generators:
+                if g['record'] is False:g['record'] = receive(g['process'],g['messages'])
+                record = g['record']
+                if record is None:continue
+                mesh = Path(record['file']).resolve()
+                if mesh.parent != g['folder'] or mesh.suffix != '.atlasmesh' or not mesh.is_file():
+                    raise RuntimeError('Terrain mesher returned a file outside its temporary batch folder.')
+                for consumer, _ in consumers:
+                    consumer.stdin.write(str(mesh) + '\n')
+                    consumer.stdin.flush()
+                for consumer, replies in consumers:
+                    reply = receive(consumer, replies)
+                    if reply != {'consumed': str(mesh)}:
+                        raise RuntimeError('Terrain rasterizer did not acknowledge the current batch.')
+                mesh.unlink()
+                count += 1
+                triangles += record['triangles'] - g['triangles']
+                g['triangles'] = record['triangles']
+                print(json.dumps(dict(stage='full-terrain', batch=count,batches=total_batches,
+                                      triangles=triangles,workers=workers)), flush=True)
+                g['process'].stdin.write('next\n');g['process'].stdin.flush()
+                # Receiving now would block overlap. Read this worker's next result
+                # only when the deterministic cursor returns on the next pass.
+                g['record'] = False
+        for g in generators:g['process'].stdin.close()
         for consumer, replies in consumers:
             consumer.stdin.close()
             # EOF asks each consumer to finalize its map arrays.
@@ -91,7 +112,8 @@ def extract(args):
             raise RuntimeError('No full-resolution terrain batches were extracted.')
         report = dict(source='CompiledOctreesCache', mesher='selected-game VoxelandChunk.BuildMesh',
                       lod=0, voxel_metres=1, batches=count, triangles=triangles,
-                      resolution=args.resolution, temporary_batches_retained=0)
+                      resolution=args.resolution, temporary_batches_retained=0,workers=workers,
+                      processing_seconds=time.perf_counter()-started)
         (args.output / 'full-terrain-report.json').write_text(json.dumps(report, indent=2) + '\n')
         return report
     finally:
@@ -116,7 +138,9 @@ def parser():
     result.add_argument('--view-builder', type=Path)
     result.add_argument('--dotnet', required=True)
     result.add_argument('--resolution', type=int, choices=(1024, 2048, 4096), default=2048)
-    result.add_argument('--batch', help='Extract one x,y,z batch for validation instead of the complete world')
+    result.add_argument('--workers',type=int,choices=range(1,9),default=min(4,max(1,(os.cpu_count() or 2)//2)),
+                        help='Isolated mesh workers; each retains at most one temporary batch (default up to 4)')
+    result.add_argument('--batch', help='Validate x,y,z batches separated by semicolons instead of the complete world')
     return result
 
 

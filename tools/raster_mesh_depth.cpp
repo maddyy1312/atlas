@@ -1,5 +1,6 @@
 // Rasterize Mini2 OBJ exports or full terrain ATLASM01 world-space triangles.
 // Array rows run from minimum to maximum world Z; binary streams are little-endian.
+#include "terrain_mesh_io.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,8 +20,6 @@ struct V {double x,y,z;};
 static int W=1024;
 static const float missing=numeric_limits<float>::quiet_NaN();
 static long long key(int x,int y,int z){return ((long long)x<<40)|((long long)y<<20)|z;}
-static int objindex(const string& s){return stoi(s.substr(0,s.find('/')))-1;}
-static int normindex(const string& s){auto p=s.rfind('/');if(p==string::npos||p+1>=s.size())return -1;return stoi(s.substr(p+1))-1;}
 // JSON escaping keeps acknowledgment paths exact even for unusual filenames.
 static string jsonPath(const string &value){
  ostringstream out;out<<'"';for(unsigned char c:value){
@@ -61,19 +60,10 @@ int main(int argc,char**argv){
  while(getline(meshList,path)){
   // Full meshes already carry Unity world coordinates: never apply OBJ handedness or Mini2 scale.
   if(filesystem::path(path).extension()==".atlasmesh") {
-   ifstream binary(path,ios::binary);if(!binary){cerr<<"Unreadable "<<path;return 4;}
-   char magic[8];binary.read(magic,8);uint64_t count=0;
-   for(int i=0;i<8;i++){int c=binary.get();if(c<0){cerr<<"Truncated mesh header";return 5;}count|=uint64_t(c)<<(8*i);}
-   if(string(magic,8)!="ATLASM01" || count>(numeric_limits<uint64_t>::max()-16)/48 || filesystem::file_size(path)!=16+count*48){cerr<<"Invalid triangle stream "<<path;return 5;}
-   for(uint64_t i=0;i<count;i++) {
-    // Read a complete triangle once, then decode explicitly little-endian on every host.
-    unsigned char bytes[48];binary.read(reinterpret_cast<char*>(bytes),sizeof(bytes));
-    if(!binary){cerr<<"Truncated triangle";return 5;}
-    float values[12];
-    for(int j=0;j<12;j++){const unsigned char *p=bytes+j*4;uint32_t bits=uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);memcpy(&values[j],&bits,4);if(!isfinite(values[j])){cerr<<"Non-finite triangle";return 5;}}
+   try{read_terrain_triangles(path,[&](const float* values){
     V triangle[3];for(int j=0;j<3;j++){double a[3]={values[j*3],values[j*3+1],values[j*3+2]};for(int k=0;k<3;k++){vmin[k]=min(vmin[k],a[k]);vmax[k]=max(vmax[k],a[k]);}triangle[j]={(a[0]+2048)/pixelMetres,a[1],(a[2]+2048)/pixelMetres};}
     double ny=values[9]+values[10]+values[11];rasterize(triangle[0],triangle[1],triangle[2],ny>0.03);
-   }
+   });}catch(const exception& e){cerr<<e.what();return 5;}
    meshes++;if(streaming)cout<<"{\"consumed\":"<<jsonPath(path)<<"}"<<endl;continue;
   }
   string name=filesystem::path(path).stem().string();int cx,cy,cz;
@@ -81,19 +71,17 @@ int main(int argc,char**argv){
   ifstream f(path);if(!f){cerr<<"Unreadable "<<path;return 4;}
   vector<V>verts,norms;string line;
   while(getline(f,line)){
-   istringstream in(line);string kind;in>>kind;
-   if(kind=="v"){
-    V v;in>>v.x>>v.y>>v.z;
-    // AssetStudio's OBJ conversion negates Unity X. MiniWorld coordinates are 1/4 world scale.
-    v={(cx*32.0-v.x)*rasterScale,(cy*32.0+v.y)*4.0-3040.0,(cz*32.0+v.z)*rasterScale};
-    verts.push_back(v);double a[3]={v.x*pixelMetres-2048,v.y,v.z*pixelMetres-2048};for(int j=0;j<3;j++){vmin[j]=min(vmin[j],a[j]);vmax[j]=max(vmax[j],a[j]);}
-   }else if(kind=="vn"){V v;in>>v.x>>v.y>>v.z;norms.push_back(v);}
-   else if(kind=="f"){
-    string a,b,c;in>>a>>b>>c;int ia=objindex(a),ib=objindex(b),ic=objindex(c);
-    if(ia<0||ib<0||ic<0||ia>=verts.size()||ib>=verts.size()||ic>=verts.size()){cerr<<"Bad face";return 5;}
-    int na=normindex(a),nb=normindex(b),nc=normindex(c);double ny=0;
-    if(na>=0&&nb>=0&&nc>=0&&na<(int)norms.size()&&nb<(int)norms.size()&&nc<(int)norms.size())ny=norms[na].y+norms[nb].y+norms[nc].y;
-    rasterize(verts[ia],verts[ib],verts[ic],ny>0.03);
+   const char* text=line.c_str();while(*text==' '||*text=='\t')text++;
+   if(line.size()>2&&text[0]=='v'&&(text[1]==' '||text[1]=='\t')){text+=2;V v;v.x=terrain_number(text);v.y=terrain_number(text);v.z=terrain_number(text);
+    v={(cx*32.0-v.x)*rasterScale,(cy*32.0+v.y)*4.0-3040.0,(cz*32.0+v.z)*rasterScale};verts.push_back(v);double a[3]={v.x*pixelMetres-2048,v.y,v.z*pixelMetres-2048};for(int j=0;j<3;j++){vmin[j]=min(vmin[j],a[j]);vmax[j]=max(vmax[j],a[j]);}
+   }else if(line.size()>3&&text[0]=='v'&&text[1]=='n'&&(text[2]==' '||text[2]=='\t')){text+=3;V v;v.x=terrain_number(text);v.y=terrain_number(text);v.z=terrain_number(text);norms.push_back(v);}
+   else if(line.size()>2&&text[0]=='f'&&(text[1]==' '||text[1]=='\t')){text+=2;int ids[3],ns[3];for(int j=0;j<3;j++){
+    ids[j]=terrain_index(text);ns[j]=-1;const char* token=text;terrain_token_end(text);const char* slash=nullptr;for(const char* q=token;q<text;q++)if(*q=='/')slash=q;
+    if(slash&&slash+1<text){const char* normal=slash+1;ns[j]=terrain_index(normal);}
+    if(ids[j]>=int(verts.size())){cerr<<"Bad face";return 5;}
+   }
+   double ny=0;if(ns[0]>=0&&ns[1]>=0&&ns[2]>=0&&ns[0]<int(norms.size())&&ns[1]<int(norms.size())&&ns[2]<int(norms.size()))ny=norms[ns[0]].y+norms[ns[1]].y+norms[ns[2]].y;
+   rasterize(verts[ids[0]],verts[ids[1]],verts[ids[2]],ny>0.03);
    }
   }
   meshes++;if(meshes%500==0)cerr<<meshes<<" meshes, "<<triangles<<" triangles\n";

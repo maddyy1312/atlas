@@ -49,6 +49,18 @@
     ]
   },
   {
+    "key": "terrain-colours",
+    "group": "Map",
+    "label": "Terrain colours and textures",
+    "files": [
+      "terrain-colours"
+    ],
+    "requires": [
+      "metadata.json",
+      "mesh3d/terrain.bin"
+    ]
+  },
+  {
     "key": "item-data",
     "group": "Map",
     "label": "Item properties and filters",

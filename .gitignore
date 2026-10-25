@@ -65,3 +65,6 @@ Thumbs.db
 /crafting-icons.json
 /event-audio.json
 /mesh3d/
+
+# Optional locally extracted terrain materials and textures
+/terrain-colours/

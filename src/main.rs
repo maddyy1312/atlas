@@ -15,6 +15,7 @@ mod maps;
 mod overlays;
 mod saves;
 mod setup;
+mod terrain_colours;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
 use subnautica_atlas::*;
@@ -73,6 +74,7 @@ struct Atlas {
     layer: usize,
     depth_view: bool,
     biome_map: bool,
+    terrain_colours: bool,
     biome_borders: bool,
     hover_tooltip: bool,
     hover_biome: Option<usize>,
@@ -425,6 +427,7 @@ impl Atlas {
             layer: 1,
             depth_view: true,
             biome_map: true,
+            terrain_colours: false,
             biome_borders: false,
             hover_tooltip: false,
             hover_biome: None,
@@ -646,7 +649,7 @@ impl Atlas {
                 slot_tag,
             )
         } else {
-            self.layer == layer
+            self.layer == layer || self.layer == 1 && layer == 0
         }
     }
     // Recompute filtered visibility after selection, layer, or capability changes.
@@ -1367,7 +1370,15 @@ impl Atlas {
     fn interface_shared(
         &mut self,
         ctx: &egui::Context,
+        view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
+    ) -> bool {
+        self.interface_maps(ctx, view, None)
+    }
+    fn interface_maps(
+        &mut self,
+        ctx: &egui::Context,
         mut view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
+        mut terrain_view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
     ) -> bool {
         egui::TopBottomPanel::top("panel_toggles").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1474,9 +1485,11 @@ impl Atlas {
                                         }
                                     }
                                 } else {
+                                    // Surface includes land; preserve the dataset indices for caves.
+                                    self.biome_step = self.biome_step.clamp(1, 5);
                                     ui.label(LAYER_NAMES[self.biome_step]);
                                     ui.add(
-                                        egui::Slider::new(&mut self.biome_step, 0..=5)
+                                        egui::Slider::new(&mut self.biome_step, 1..=5)
                                             .integer()
                                             .step_by(1.0)
                                             .show_value(false),
@@ -1518,6 +1531,9 @@ impl Atlas {
                                 ui.collapsing("Options", |ui| {
                                     ui.checkbox(&mut self.depth_view, "Terrain Depth");
                                     ui.checkbox(&mut self.biome_map, "Biome map");
+                                    let available = setup::app_dir().join("data/terrain-colours/index.json").is_file();
+                                    ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain colours"))
+                                        .on_hover_text(if available { "Show the game's ground textures in both maps." } else { "Import Terrain colours and textures in Game data." });
                                     ui.checkbox(&mut self.biome_borders, "Biome borders");
                                     ui.checkbox(&mut self.names.show_techtype, "Show TechType Name, ID")
                                         .on_hover_text("Use symbolic TechType names and numeric game IDs in both object lists and information. Objects without a TechType show their prefab name and explicitly labelled prefab ID.");
@@ -1848,7 +1864,19 @@ impl Atlas {
                     } else {
                         self.biome_map.then(|| self.maps[self.layer].biome.id())
                     };
-                    if let Some(image) = image {
+                    let textured = self.terrain_colours
+                        && terrain_view.as_mut().is_some_and(|(viewer, frame)| {
+                            viewer.paint_top_down(
+                                ctx,
+                                frame,
+                                &painter,
+                                rect,
+                                self.center,
+                                scale,
+                                self,
+                            )
+                        });
+                    if let Some(image) = image.filter(|_| !textured) {
                         painter.image(
                             image,
                             Rect::from_min_max(screen(minx, maxz), screen(maxx, minz)),
@@ -2392,6 +2420,12 @@ impl Atlas {
                             .small()
                             .weak(),
                     );
+                    if self.terrain_colours
+                        && let Some((viewer, _)) = terrain_view.as_ref()
+                        && let Some(status) = viewer.terrain_colours_status()
+                    {
+                        ui.weak(status);
+                    }
                 });
         });
         false
@@ -2677,7 +2711,7 @@ impl eframe::App for DistributionApp {
                 }
                 if let Some(atlas) = &mut self.atlas {
                     atlas.marker_scale = self.marker_scale;
-                    atlas.update(ctx, frame);
+                    atlas.interface_maps(ctx, None, Some((&mut self.map3d, frame)));
                 } else {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         if self.map_restart && self.map_error.is_none() {

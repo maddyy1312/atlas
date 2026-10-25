@@ -15,7 +15,7 @@ The currently supported world layout is version 4 compact octrees, 128 × 100 ×
 
 Each meshed root includes a three-voxel neighbour halo, including adjoining batches, so the game's density positioning and relaxation can work across root boundaries. The adapter uses the game's high-resolution face subdivision, density intersection, vertex welding, relaxation and normal calculations. It disables grass generation and supplies neutral material metadata because materials do not change these terrain vertex positions. The shipped scene uses density surface value 0 and non-blocky geometry, as used by this adapter.
 
-The mesher writes a world-coordinate `ATLASM01` triangle batch. `tools/extract_full_terrain.py` feeds its path to both native rasterizers, waits for both acknowledgments, removes it, and only then allows the next batch. Temporary geometry is bounded to one batch. Child processes stop before temporary files are cleaned up, including on errors. Import cancellation stops the complete process group.
+The mesher writes world-coordinate `ATLASM01` triangle batches. Up to four isolated mesher processes work ahead, each retaining at most one batch. `tools/extract_full_terrain.py` sends batches to the native rasterizers and viewing-mesh builder in the original sorted source order. A worker proceeds only after every consumer acknowledges its previous file. This overlaps meshing and processing without changing floating-point sums or vertex/triangle ordering. Temporary geometry is bounded by the worker count. All children stop before cleanup on failure or cancellation. `--terrain-workers 1` selects serial operation; the importer accepts one to eight workers and defaults to at most four.
 
 The same triangle projections produce surface/island depth, major cave floors, and enclosed floor/ceiling intervals. Existing small-cave processing then runs normally. Map grid metadata and biome labels are staged with those rasters, and validation must pass before cache replacement. A failed import retains the active cache. Mini2 uses its existing export path and never requires the full-terrain adapter.
 
@@ -38,3 +38,37 @@ Game-derived investigation outputs and geometry belong outside the distribution 
 `ATLAS3D1` contains an 8-byte magic, two little-endian uint32 counts (vertices and indices), six float32 world bounds, six float32 values per vertex (XYZ and normal XYZ), then uint32 triangle indices. The importer validates lengths, bounds, finite values, references and index metadata before activation. Rust validates the mesh again during asynchronous loading. Source streams remain temporary; the indexed viewing cache remains local in the user's data directory.
 
 The 3D-only import avoids resizing or replacing 2D maps. Importing all terrain updates both datasets atomically. GPU resources are created on the graphics thread, uploaded once, and drawn through an egui glow callback with a private colour/depth framebuffer. An orbit camera supplies a perspective view; panning and zooming operate in world coordinates. The height cut is a fragment clipping plane. A separate camera-facing cylindrical opening clips only the terrain between the camera and cave focus; cave-interval occupancy disables it inside enclosed space. Occupancy uses the imported interval raster (including shallow-cave ceilings), so its precision follows the chosen raster quality. This is not game collision simulation. The first-person camera has its own position; mouse look and movement preserve the orbit target when switching modes. Shared map panels stay owned by `Atlas`; GPU depth-tested point/line buffers consume its current selections. Picking reads one depth sample to reject hidden markers and unprojects terrain hits for inspection and pin placement. Biome colours are computed once from the imported surface and underground biome fields and uploaded as a vertex attribute. The loader also removes duplicate faces from older caches, without rewriting imported data. GPU resources are released on reload and exit. Camera and parsing tests live in `src/map3d.rs`; native geometry tests live in `tools/test_view_mesh.py`.
+
+## Import speed and local reuse
+
+Mini2 readers parse ASCII numeric fields directly rather than creating a stream
+and token strings for each OBJ line. Full terrain readers use bounded binary
+blocks rather than one I/O call per triangle. The viewing-mesh builder uses flat
+cell/face lookup tables, preserving insertion IDs and the original accumulation
+order. Mini2 depth, cave and viewing-mesh processors run concurrently. The managed
+mesher writes each eight-triangle face in one buffered operation.
+
+Completed terrain results are retained under
+`data.import-work/build/work/terrain-cache/`, with at most two variants. Cache keys
+include source files and timestamps, processor contents, exporter/mesher identity,
+quality, geometry origin, cave slots and labels. Every restored file is checked
+against its size and SHA-256 before being copied into staging. Quality/source or
+input changes invalidate reuse. Cached and active files do not share writable
+inodes. An optional cache-write failure does not fail an otherwise valid import.
+Deleting that private cache forces a fresh import and frees its disk space.
+
+Local checks on the inspected installation (timings vary by machine):
+
+| Workload | Before | Optimized |
+| --- | ---: | ---: |
+| Mini2 viewing-mesh processing, 6,016 meshes | 23.81 s | 10.54 s |
+| Mini2 depth rasterization | 31.63 s | 9.56 s |
+| Mini2 cave rasterization | 28.97 s | 7.56 s |
+| Full LOD0 pipeline sample, 27 batches / 5,155,832 triangles | 4.38 s | 2.33 s |
+
+All generated binary outputs and processing statistics were byte-identical for
+those comparisons. The full-resolution figure covers the stated sample, not an
+entire-world timing. A complete new Mini2 terrain import, including export,
+processing, cave grouping, validation and activation, took 32.40 seconds; its next
+validated cached import took 3.68 seconds. The individual processor timings above
+are sequential measurements; the actual import runs those processors together.

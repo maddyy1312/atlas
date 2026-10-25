@@ -8,7 +8,7 @@ sys.path.insert(0,str(BASE))
 spec=importlib.util.spec_from_file_location('packager',BASE/'package_release.py');p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 class PackagingTests(unittest.TestCase):
  def test_rejects_game_assets_and_generated_data(self):
-  for name in ['encyclopedia-textures.json','encyclopedia-details.json','encyclopedia-prefab-data.json','encyclopedia-models.json','world-features.json','metadata.json','objects.bin','Assembly-CSharp.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','terrain.assets','terrain.bin','batch.atlasmesh','compiled-batch.optoctrees','map.png','encyclopedia.json','recipes.json','events.json','voice.wav','music.ogg','Master Bank.bank','fmodstudio.dll','libfmodstudio.so','FMODUnity.dll','crafting-icons.json','event-audio.json','gameinfo.json','scene-objects.bin','global-objects.bin']:
+  for name in ['encyclopedia-textures.json','encyclopedia-details.json','encyclopedia-prefab-data.json','encyclopedia-models.json','world-features.json','metadata.json','objects.bin','Assembly-CSharp.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','terrain.assets','terrain.bin','vertex-types.bin','material-sampling.json','batch.atlasmesh','compiled-batch.optoctrees','map.png','encyclopedia.json','recipes.json','events.json','voice.wav','music.ogg','Master Bank.bank','fmodstudio.dll','libfmodstudio.so','FMODUnity.dll','crafting-icons.json','event-audio.json','gameinfo.json','scene-objects.bin','global-objects.bin']:
    with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp)/name).write_bytes(b'fixture')
     with self.assertRaises(p.SetupError):p.audit_tree(Path(tmp))
@@ -31,7 +31,7 @@ class PackagingTests(unittest.TestCase):
  def test_sources_exclude_private_outputs(self):
   with tempfile.TemporaryDirectory() as tmp:
    root=Path(tmp);src=root/'src';src.mkdir()
-   for folder in ['data','evidence','outputs','work','target','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d']:
+   for folder in ['data','evidence','outputs','work','target','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours']:
     (src/folder).mkdir();(src/folder/'private.txt').write_text('private')
    (src/'authored.py').write_text('pass')
    p.copy_sources(src,root/'out')

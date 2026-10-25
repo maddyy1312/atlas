@@ -55,7 +55,7 @@ An incomplete cache is never activated. Import validates all 27 runtime files,
 references, binary lengths and cave intervals, writes SHA-256 hashes into
 `manifest.json`, then replaces the final cache. Failure or cancellation preserves
 the previous complete cache. Scratch exports can be reused only when the game
-fingerprint matches; Reusable model/texture caches are retained after success to speed up reimports. Other temporary exports are removed; `--keep-work` retains all temporary files for diagnosis. These private caches live under `<name>.import-work/build/work/encyclopedia-*` and are invalidated when the selected game fingerprint changes.
+fingerprint matches; Reusable model/texture caches are retained after success to speed up reimports. The two most recent terrain variants are also retained in `data.import-work/build/work/terrain-cache/`; source, quality and processor changes invalidate them. Other temporary exports are removed; `--keep-work` retains all temporary files for diagnosis. These private caches live under `<name>.import-work/build/work/encyclopedia-*` and are invalidated when the selected game fingerprint changes.
 No game file is modified. Generated evidence and decompiled snippets remain in
 private scratch and must not be included in a release.
 
@@ -100,3 +100,27 @@ Recipe definitions come from TechData and CraftData. Radio transcripts come from
 Crafting imports also export the Items SpriteAtlas to private `crafting-icons/` PNGs. Events imports resolve serialized PDA/FMOD references and associated runtime music, then use the installed game’s native FMOD library to render private `event-audio/` WAVs without opening an audio device. The managed binding supplies the ABI version. Depth-gated previews record their parameter values; silent cues are marked dynamically and are not offered as blank audio. These media folders are included in cache hashes and excluded from release/source archives.
 
 `--section KEY` independently replaces a dataset or section. Keys and ownership are authored in `distribution/data-sections.json`. Partial caches are supported; metadata links are repaired when recipes/entries or media are replaced. `importer/manage_data.py --data PATH --delete KEY` deletes only the selected dataset paths, updates their manifest and media links, and atomically replaces the cache. Personal state is stored outside this folder.
+
+## Optional terrain materials
+
+`--section terrain-colours` reads the installed game's active global voxel palette,
+resolves its material and texture references, and samples material types for the
+existing `mesh3d/terrain.bin`. It does not remesh or resize either map. Its only
+owned directory is `terrain-colours/`, containing decoded albedo PNGs, the material
+index, a byte per source vertex, and a sampling report. The index binds to the
+mesh through its vertex/index counts, SHA-256 and FNV-1a fingerprint. The renderer
+checks that identity before using the textures; replacing the mesh requires a
+new material sample. Missing source octrees are recorded as neutral type 0.
+
+Both map views project the extracted textures from world position and blend
+material membership over triangles. The 2D view renders the same mesh from above;
+cave views cut roofs above the selected floor. This is an albedo preview, without
+separate scene objects or animated game rendering effects. Texture deletion and
+replacement reload independently and do not invalidate the core map cache.
+
+Terrain imports use up to four isolated mesher workers automatically; pass
+`--terrain-workers 1` for serial operation or choose one to eight workers. No
+terrain detail is reduced by the speed optimizations. Completed terrain variants
+are verified and reused on matching reimports; remove the private `terrain-cache`
+folder to force fresh extraction. See [terrain import](../docs/TERRAIN_IMPORT.md)
+for ownership, invalidation and benchmark details.
