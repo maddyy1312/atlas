@@ -34,7 +34,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     defaults:
       run:
-        shell: bash
+        shell: ${{ matrix.platform == 'win-x64' && 'pwsh' || 'bash' }}
     steps:
       - uses: actions/checkout@v4
         with:
