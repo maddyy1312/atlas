@@ -68,6 +68,36 @@ for line in sys.stdin:
             self.assertEqual(trace.read_text().splitlines(),[f'worker-{w}/batch-{i}.atlasmesh' for i in range(2) for w in range(3)])
             self.assertEqual(list(args.work.iterdir()),[])
 
+    def test_detail_tile_is_compressed_before_next_source_batch(self):
+        import zlib
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); args = self.options(root)
+            args.mesh_detail = .25; args.cave_rasterizer = None; args.depth_rasterizer = None
+            builder = root/'builder'; args.view_builder = builder
+            builder.write_text("""import json,pathlib,sys
+out=pathlib.Path(sys.argv[2]);tiles=out/'tiles';tiles.mkdir(parents=True)
+records=[]
+for line in sys.stdin:
+ for prior in records:
+  assert (out/(prior['file']+'.z')).is_file(), 'Previous raw tile was retained'
+  assert not (out/prior['file']).exists()
+ key=pathlib.Path(line.strip()).stem
+ tile=tiles/(key+'.bin');tile.write_bytes(b'canonical mesh bytes')
+ records.append(dict(key=key,file='tiles/'+key+'.bin'))
+ print(json.dumps({'consumed':line.strip()}),flush=True)
+(out/'index.json').write_text(json.dumps(dict(tiles=records)))
+""")
+            real_popen = subprocess.Popen
+            def launch(command, **options):
+                if command[0] == str(builder): command = [sys.executable, *command]
+                return real_popen(command, **options)
+            with patch('extract_full_terrain.subprocess.Popen', side_effect=launch): extract(args)
+            index = json.loads((args.output/'mesh3d/index.json').read_text())
+            for tile in index['tiles']:
+                self.assertEqual(tile['compression'], 'zlib')
+                self.assertEqual(zlib.decompress((args.output/'mesh3d'/tile['file']).read_bytes()), b'canonical mesh bytes')
+            self.assertFalse(list((args.output/'mesh3d/tiles').glob('*.bin')))
+
     def test_wrong_acknowledgment_aborts_and_cleans_temporary_geometry(self):
         with tempfile.TemporaryDirectory() as folder:
             args = self.options(Path(folder), bad=True)

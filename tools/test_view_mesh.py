@@ -47,4 +47,25 @@ class ViewMeshTests(unittest.TestCase):
    data=(root/'out/terrain.bin').read_bytes();bounds=struct.unpack_from('<6f',data,16)
    self.assertEqual(bounds,(0,-96,0,32,-96,32))
 
+ def test_detail_tiles_preserve_overview_and_fractional_source_geometry(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root=Path(folder);mesh=root/'source.atlasmesh'
+   faces=[(0,0,0, .4,0,0, 0,0,.4),(0,2,0, 16,2,0, 0,2,16)]
+   mesh.write_bytes(b'ATLASM01'+struct.pack('<Q',len(faces))+b''.join(struct.pack('<12f',*face,1,1,1) for face in faces))
+   (root/'list').write_text(str(mesh)+'\n')
+   subprocess.run([str(self.binary),str(root/'list'),str(root/'overview'),'8'],check=True)
+   for detail in (4,2,1,.5,1/3,.25):
+    out=root/str(detail)
+    subprocess.run([str(self.binary),str(root/'list'),str(out),'8','--tiles',str(out/'tiles'),'--detail',str(detail)],check=True)
+    self.assertEqual((out/'terrain.bin').read_bytes(),(root/'overview/terrain.bin').read_bytes())
+    index=json.loads((out/'index.json').read_text());tile=index['tiles'][0]
+    self.assertAlmostEqual(index['detail_metres'],detail,places=5)
+    self.assertEqual(tile['key'],'source');self.assertEqual(tile['file'],'tiles/source.bin')
+    payload=(out/tile['file']).read_bytes();nv,ni=struct.unpack_from('<II',payload,8)
+    self.assertEqual(len(payload),40+24*nv+4*ni)
+    self.assertEqual(tile['vertices'],nv);self.assertEqual(tile['indices'],ni)
+    if detail<=1/3:self.assertEqual(tile['triangles'],2)
+    if detail>=.5:self.assertEqual(tile['triangles'],1)
+    self.assertLessEqual(nv,6)
+
 if __name__=='__main__':unittest.main()

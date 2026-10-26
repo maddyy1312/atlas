@@ -87,7 +87,9 @@ class ReferenceMediaTests(unittest.TestCase):
    ready=Path(t)/'ready';sections.clone_unchanged(source,ready)
    (ready/'manifest.json').write_text('{"new":true}');self.assertEqual((source/'manifest.json').read_text(),'{}')
    previous={'large.bin':{'bytes':8,'sha256':hashlib.sha256(b'original').hexdigest()}}
+   profile=ready/'map-imports/full-quarter';profile.mkdir(parents=True);(profile/'tile.bin.z').write_bytes(b'independent')
    self.assertEqual(sections.staged_hashes(ready,source,previous),previous)
+   self.assertTrue((profile/'tile.bin.z').is_file())
    (ready/'large.bin').unlink();(ready/'large.bin').write_bytes(b'replaced')
    self.assertEqual((source/'large.bin').read_bytes(),b'original')
    self.assertNotEqual(sections.staged_hashes(ready,source,previous)['large.bin']['sha256'],previous['large.bin']['sha256'])

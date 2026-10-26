@@ -1,6 +1,9 @@
 //! Build terrain textures and smoothed biome boundaries from imported raster data.
 use eframe::egui::{self, Color32};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use subnautica_atlas::*;
 pub struct MapView {
     pub names: Vec<String>,
@@ -41,10 +44,28 @@ impl MapView {
             .id()
     }
 }
+fn profile_pixels(meta: &Metadata) -> Result<usize, String> {
+    let pixels = meta
+        .width
+        .checked_mul(meta.height)
+        .ok_or("Map dimensions overflow")?;
+    if meta.width < 2
+        || meta.height < 2
+        || pixels > 16_777_216
+        || !meta.world_size.is_finite()
+        || meta.world_size <= 0.
+        || meta.origin.iter().any(|v| !v.is_finite())
+        || meta.biomes.len() > 256
+    {
+        return Err("Invalid profile map dimensions or coordinates".into());
+    }
+    Ok(pixels)
+}
 pub fn load(
     ctx: &egui::Context,
     meta: &Metadata,
     batches: &BTreeMap<[i32; 3], String>,
+    caves: &CaveIntervals,
 ) -> Vec<MapView> {
     let datasets: [&[u8]; 6] = [
         subnautica_atlas::assets::bytes("depth-islands.bin"),
@@ -54,17 +75,99 @@ pub fn load(
         subnautica_atlas::assets::bytes("depth-ilz.bin"),
         subnautica_atlas::assets::bytes("depth-lava-lakes.bin"),
     ];
-    datasets
+    load_datasets(
+        ctx,
+        meta,
+        batches,
+        caves,
+        assets::bytes("biomes.bin"),
+        &datasets,
+    )
+    .expect("Valid imported map rasters")
+}
+pub fn load_profile(
+    ctx: &egui::Context,
+    meta: &Metadata,
+    batches: &BTreeMap<[i32; 3], String>,
+    caves: &CaveIntervals,
+    biomes: &[u8],
+    root: &Path,
+) -> Result<Vec<MapView>, String> {
+    let pixels = profile_pixels(meta)?;
+    let mut bytes = Vec::new();
+    for name in [
+        "depth-islands.bin",
+        "depth-surface.bin",
+        "depth-jellyshroom.bin",
+        "depth-lost-river.bin",
+        "depth-ilz.bin",
+        "depth-lava-lakes.bin",
+    ] {
+        let path = root.join(name);
+        if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() != pixels as u64 * 4 {
+            return Err(format!(
+                "Profile raster {name} does not match map dimensions"
+            ));
+        }
+        bytes.push(std::fs::read(path).map_err(|e| format!("Profile raster {name}: {e}"))?);
+    }
+    let datasets: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+    load_datasets(ctx, meta, batches, caves, biomes, &datasets)
+}
+fn load_datasets(
+    ctx: &egui::Context,
+    meta: &Metadata,
+    batches: &BTreeMap<[i32; 3], String>,
+    caves: &CaveIntervals,
+    biomes: &[u8],
+    datasets: &[&[u8]],
+) -> Result<Vec<MapView>, String> {
+    let pixels = profile_pixels(meta)?;
+    if biomes.len() != pixels || biomes.iter().any(|b| *b as usize >= meta.biomes.len()) {
+        return Err("Profile biomes do not match map dimensions or biome names".into());
+    }
+    if datasets.len() != 6 || datasets.iter().any(|b| b.len() != pixels * 4) {
+        return Err("Profile depth rasters do not match map dimensions".into());
+    }
+    if datasets.iter().any(|b| {
+        b.as_chunks::<4>()
+            .0
+            .iter()
+            .any(|v| f32::from_le_bytes(*v).is_infinite())
+    }) {
+        return Err("Profile depth raster contains infinite heights".into());
+    }
+    if caves.offsets.len() != pixels + 1 {
+        return Err("Profile cave intervals do not match map dimensions".into());
+    }
+    Ok(datasets
         .iter()
         .enumerate()
         .map(|(layer, bytes)| {
-            let heights: Vec<f32> = bytes
+            let mut heights: Vec<f32> = bytes
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .map(|b| f32::from_le_bytes(*b))
                 .collect();
             assert_eq!(heights.len(), meta.width * meta.height);
+            if layer >= 2 {
+                for (i, height) in heights.iter_mut().enumerate() {
+                    if !height.is_finite() {
+                        continue;
+                    }
+                    let x = meta.origin[0]
+                        + (i % meta.width) as f32 * meta.world_size / meta.width as f32
+                        + 0.5 * meta.world_size / meta.width as f32;
+                    let z = meta.origin[2]
+                        + (i / meta.width) as f32 * meta.world_size / meta.height as f32
+                        + 0.5 * meta.world_size / meta.height as f32;
+                    if let Some(pair) = caves.major_floor(meta, batches, i, [x, z], *height, layer)
+                    {
+                        *height = pair[0];
+                    }
+                }
+            }
             let mut names: Vec<String> = if layer == 1 {
                 meta.biomes.clone()
             } else if layer == 0 {
@@ -84,7 +187,7 @@ pub fn load(
             let mut regions = vec![REGION_NONE; heights.len()];
             for (i, h) in heights.iter().enumerate() {
                 if layer == 1 {
-                    regions[i] = subnautica_atlas::assets::bytes("biomes.bin")[i] as u16;
+                    regions[i] = biomes[i] as u16;
                     continue;
                 }
                 if !h.is_finite() {
@@ -105,7 +208,7 @@ pub fn load(
             }
             render(ctx, meta, layer, names, regions, heights)
         })
-        .collect()
+        .collect())
 }
 
 // Blur each region mask before tracing its boundary, smoothing the source raster stair steps.
@@ -248,6 +351,22 @@ pub fn contour_world(meta: &Metadata, point: [f32; 2]) -> [f32; 2] {
 }
 
 // Bake biome color and terrain shading into one texture rather than stacking opaque maps.
+/// Rebuild surface relief from the imported water-space floor beneath the island.
+/// Keep the original raster cached by the caller so toggling is reversible.
+pub fn without_floating_island(ctx: &egui::Context, meta: &Metadata, surface: &MapView, caves: &CaveIntervals, bounds: [f32; 4]) -> MapView {
+    let mut heights = surface.heights.clone();
+    for (i, height) in heights.iter_mut().enumerate() {
+        let x = meta.origin[0] + (i % meta.width) as f32 * meta.world_size / meta.width as f32;
+        let z = meta.origin[2] + (i / meta.width) as f32 * meta.world_size / meta.height as f32;
+        if x >= bounds[0] && x <= bounds[2] && z >= bounds[1] && z <= bounds[3] && *height > -100.0 {
+            *height = caves.column(i).iter().map(|pair| pair[0])
+                .filter(|floor| floor.is_finite() && *floor <= -100.0)
+                .max_by(f32::total_cmp).unwrap_or(f32::NAN);
+        }
+    }
+    render(ctx, meta, 1, surface.names.clone(), surface.regions.clone(), heights)
+}
+
 fn render(
     ctx: &egui::Context,
     meta: &Metadata,
@@ -321,41 +440,207 @@ fn render(
 }
 
 pub fn crater_outline(meta: &Metadata) -> Vec<[[f32; 2]; 2]> {
-    let void = meta
-        .biomes
-        .iter()
-        .position(|v| v == "void")
-        .expect("Game void biome");
-    let regions: Vec<_> = subnautica_atlas::assets::bytes("biomes.bin")
+    crater_outline_from(meta, assets::bytes("biomes.bin"))
+}
+pub fn crater_outline_from(meta: &Metadata, biomes: &[u8]) -> Vec<[[f32; 2]; 2]> {
+    if meta.width < 2 || meta.height < 2 || biomes.len() != meta.width.saturating_mul(meta.height) {
+        return Vec::new();
+    }
+    let Some(void) = meta.biomes.iter().position(|v| v == "void") else {
+        return Vec::new();
+    };
+    let regions: Vec<_> = biomes
         .iter()
         .map(|b| if *b as usize == void { REGION_NONE } else { 0 })
         .collect();
     contours(&regions, meta.width, meta.height, 1)
 }
+#[derive(Default)]
 pub struct CaveIntervals {
+    small_groups: Vec<u8>,
+    surface_groups: Vec<u8>,
+    surface_floor: Vec<f32>,
+    surface_ceiling: Vec<f32>,
     offsets: Vec<u32>,
     pairs: Vec<[f32; 2]>,
 }
+/// Roof tops can bound small cracks above the main chamber. Prefer the enclosed
+/// air space with the greatest clearance below the raster's upper surface, rather
+/// than treating that surface as the floor. Biome/group membership is checked by
+/// the caller so a deeper, unrelated cave cannot win this comparison.
+fn chamber_floor(
+    pairs: &[[f32; 2]],
+    upper_surface: f32,
+    belongs: impl Fn(&[f32; 2]) -> bool,
+) -> Option<[f32; 2]> {
+    pairs
+        .iter()
+        .filter(|p| p[0] <= upper_surface + 1.0 && belongs(p))
+        .max_by(|a, b| {
+            (a[1] - a[0])
+                .total_cmp(&(b[1] - b[0]))
+                .then(a[0].total_cmp(&b[0]))
+        })
+        .copied()
+}
 impl CaveIntervals {
+    fn column(&self, index: usize) -> &[[f32; 2]] {
+        &self.pairs[self.offsets[index] as usize..self.offsets[index + 1] as usize]
+    }
+    fn major_floor(
+        &self,
+        meta: &Metadata,
+        batches: &BTreeMap<[i32; 3], String>,
+        index: usize,
+        xz: [f32; 2],
+        upper_surface: f32,
+        layer: usize,
+    ) -> Option<[f32; 2]> {
+        chamber_floor(self.column(index), upper_surface, |p| {
+            [p[0] + 1.0, (p[0] + p[1]) * 0.5, p[1] - 1.0]
+                .iter()
+                .any(|y| {
+                    batches
+                        .get(&batch_at(meta, [xz[0], *y, xz[1]]))
+                        .and_then(|name| cave_layer(name))
+                        == Some(layer)
+                })
+        })
+    }
+    /// A cut inside the selected air space excludes both the ceiling's underside
+    /// and its upward-facing rock surface. Open cave entrances have no ceiling.
+    pub fn floor_cut(&self, index: usize, floor: f32) -> f32 {
+        if !floor.is_finite() {
+            return f32::NAN;
+        }
+        self.column(index)
+            .iter()
+            .filter(|p| (p[0] - floor).abs() < 0.5)
+            .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+            .map(|p| (p[0] + p[1]) * 0.5)
+            .unwrap_or(floor + 8.0)
+    }
     pub fn load() -> Self {
-        let offsets = subnautica_atlas::assets::bytes("cave-interval-offsets.bin")
+        let offsets = assets::bytes("cave-interval-offsets.bin");
+        if offsets.is_empty() {
+            return Self::default();
+        }
+        Self::from_files(
+            offsets,
+            assets::bytes("cave-intervals.bin"),
+            assets::bytes("small-cave-groups.bin"),
+            assets::bytes("small-cave-surface-groups.bin"),
+            assets::bytes("depth-surface.bin"),
+            assets::bytes("small-cave-surface-ceilings.bin"),
+            offsets.len() / 4 - 1,
+        )
+        .expect("Valid imported cave intervals")
+    }
+    pub fn load_from(root: &Path, meta: &Metadata) -> Result<Self, String> {
+        let pixels = profile_pixels(meta)?;
+        let mut files = Vec::new();
+        for (name, max) in [
+            ("cave-interval-offsets.bin", (pixels + 1) * 4),
+            ("cave-intervals.bin", 512 * 1024 * 1024),
+            ("small-cave-groups.bin", 64 * 1024 * 1024),
+            ("small-cave-surface-groups.bin", pixels),
+            ("depth-surface.bin", pixels * 4),
+            ("small-cave-surface-ceilings.bin", pixels * 4),
+        ] {
+            let path = root.join(name);
+            let size = std::fs::metadata(&path)
+                .map_err(|e| format!("Profile cave file {name}: {e}"))?
+                .len();
+            if size > max as u64 {
+                return Err(format!("Profile cave file {name} exceeds its size budget"));
+            }
+            files.push(std::fs::read(path).map_err(|e| e.to_string())?);
+        }
+        Self::from_files(
+            &files[0], &files[1], &files[2], &files[3], &files[4], &files[5], pixels,
+        )
+    }
+    fn from_files(
+        offsets: &[u8],
+        pairs: &[u8],
+        groups: &[u8],
+        surface_groups: &[u8],
+        floor: &[u8],
+        ceiling: &[u8],
+        pixels: usize,
+    ) -> Result<Self, String> {
+        if offsets.len() != (pixels + 1) * 4
+            || !pairs.len().is_multiple_of(8)
+            || groups.len() != pairs.len() / 8
+            || surface_groups.len() != pixels
+            || floor.len() != pixels * 4
+            || ceiling.len() != pixels * 4
+        {
+            return Err("Profile cave array dimensions do not match".into());
+        }
+        let offsets: Vec<u32> = offsets
             .as_chunks::<4>()
             .0
             .iter()
             .map(|b| u32::from_le_bytes(*b))
             .collect();
-        let pairs = subnautica_atlas::assets::bytes("cave-intervals.bin")
+        let pairs: Vec<[f32; 2]> = pairs
             .as_chunks::<8>()
             .0
             .iter()
-            .map(|b| {
+            .map(|p| {
                 [
-                    f32::from_le_bytes(b[..4].try_into().unwrap()),
-                    f32::from_le_bytes(b[4..].try_into().unwrap()),
+                    f32::from_le_bytes(p[..4].try_into().unwrap()),
+                    f32::from_le_bytes(p[4..].try_into().unwrap()),
                 ]
             })
             .collect();
-        Self { offsets, pairs }
+        if offsets.first() != Some(&0)
+            || offsets.last().copied() != Some(pairs.len() as u32)
+            || offsets.windows(2).any(|p| p[0] > p[1])
+            || pairs
+                .iter()
+                .any(|p| !p[0].is_finite() || !p[1].is_finite() || p[0] > p[1])
+        {
+            return Err("Invalid profile cave offsets or interval pairs".into());
+        }
+        if groups
+            .iter()
+            .chain(surface_groups)
+            .any(|g| *g as usize > SMALL_CAVES.len())
+        {
+            return Err("Invalid profile small cave group".into());
+        }
+        let decode = |b: &[u8]| {
+            b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| f32::from_le_bytes(*p))
+                .collect::<Vec<_>>()
+        };
+        let surface_floor = decode(floor);
+        let surface_ceiling = decode(ceiling);
+        if surface_floor
+            .iter()
+            .chain(&surface_ceiling)
+            .any(|v| v.is_infinite())
+            || surface_groups.iter().enumerate().any(|(i, g)| {
+                *g != 0
+                    && (!surface_floor[i].is_finite()
+                        || !surface_ceiling[i].is_finite()
+                        || surface_floor[i] > surface_ceiling[i])
+            })
+        {
+            return Err("Invalid profile shallow cave floor or ceiling".into());
+        }
+        Ok(Self {
+            offsets,
+            pairs,
+            small_groups: groups.to_vec(),
+            surface_groups: surface_groups.to_vec(),
+            surface_floor,
+            surface_ceiling,
+        })
     }
     /// Mesh clipping uses a small tolerance for the optimized viewer's displaced vertices.
     pub fn near_floor_contains(
@@ -404,7 +689,7 @@ impl CaveIntervals {
             return false;
         };
         let range = self.offsets[i] as usize..self.offsets[i + 1] as usize;
-        let groups = assets::bytes("small-cave-groups.bin");
+        let groups = &self.small_groups;
         if groups[range.clone()]
             .iter()
             .zip(&self.pairs[range])
@@ -414,13 +699,13 @@ impl CaveIntervals {
         {
             return true;
         }
-        if assets::bytes("small-cave-surface-groups.bin")[i] as usize != group + 1 {
+        if self.surface_groups[i] as usize != group + 1 {
             return false;
         }
-        let f = assets::bytes("depth-surface.bin");
-        let c = assets::bytes("small-cave-surface-ceilings.bin");
-        let floor = f32::from_le_bytes(f[i * 4..i * 4 + 4].try_into().unwrap());
-        let ceiling = f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
+        let f = &self.surface_floor;
+        let c = &self.surface_ceiling;
+        let floor = f[i];
+        let ceiling = c[i];
         p[1] >= floor - tolerance && p[1] <= ceiling + tolerance
     }
     /// Find an open interval near a selected cave floor, avoiding camera starts in its roof.
@@ -448,14 +733,14 @@ impl CaveIntervals {
         {
             return true;
         }
-        let groups = assets::bytes("small-cave-surface-groups.bin");
+        let groups = &self.surface_groups;
         if groups[i] == 0 {
             return false;
         }
-        let floor = assets::bytes("depth-surface.bin");
-        let ceilings = assets::bytes("small-cave-surface-ceilings.bin");
-        let floor = f32::from_le_bytes(floor[i * 4..i * 4 + 4].try_into().unwrap());
-        let ceiling = f32::from_le_bytes(ceilings[i * 4..i * 4 + 4].try_into().unwrap());
+        let floor = &self.surface_floor;
+        let ceilings = &self.surface_ceiling;
+        let floor = floor[i];
+        let ceiling = ceilings[i];
         position[1] > floor + 1.0 && position[1] < ceiling - 1.0
     }
     pub fn contains(&self, meta: &Metadata, position: [f32; 3], height: f32) -> bool {
@@ -573,22 +858,23 @@ impl CaveIntervals {
         index: usize,
     ) -> MapView {
         assert!(index < SMALL_CAVES.len());
-        let groups = subnautica_atlas::assets::bytes("small-cave-groups.bin");
-        let surface_groups = subnautica_atlas::assets::bytes("small-cave-surface-groups.bin");
-        let surface = subnautica_atlas::assets::bytes("depth-surface.bin");
+        let groups = &self.small_groups;
+        let surface_groups = &self.surface_groups;
+        let surface = &self.surface_floor;
         let mut heights = vec![f32::NAN; meta.width * meta.height];
         let mut regions = vec![REGION_NONE; heights.len()];
         for i in 0..heights.len() {
             let range = self.offsets[i] as usize..self.offsets[i + 1] as usize;
+            let mut clearance = -1.0;
             for (group, pair) in groups[range.clone()].iter().zip(&self.pairs[range]) {
-                if *group as usize == index + 1 && (!heights[i].is_finite() || pair[0] > heights[i])
-                {
+                if *group as usize == index + 1 && pair[1] - pair[0] > clearance {
                     heights[i] = pair[0];
+                    clearance = pair[1] - pair[0];
                 }
             }
             if surface_groups[i] as usize == index + 1 {
-                let value = f32::from_le_bytes(surface[i * 4..i * 4 + 4].try_into().unwrap());
-                if !heights[i].is_finite() || value > heights[i] {
+                let value = surface[i];
+                if !heights[i].is_finite() {
                     heights[i] = value;
                 }
             }
@@ -628,21 +914,21 @@ impl CaveIntervals {
                 return Some(group - 1);
             }
         }
-        let groups = subnautica_atlas::assets::bytes("small-cave-groups.bin");
+        let groups = &self.small_groups;
         let range = self.offsets[i] as usize..self.offsets[i + 1] as usize;
         for (group, pair) in groups[range.clone()].iter().zip(&self.pairs[range]) {
             if *group > 0 && position[1] >= pair[0] - 2.0 && position[1] <= pair[1] + 2.0 {
                 return Some(*group as usize - 1);
             }
         }
-        let group = subnautica_atlas::assets::bytes("small-cave-surface-groups.bin")[i];
+        let group = self.surface_groups[i];
         if group == 0 {
             return None;
         }
-        let floor = subnautica_atlas::assets::bytes("depth-surface.bin");
-        let ceilings = subnautica_atlas::assets::bytes("small-cave-surface-ceilings.bin");
-        let floor = f32::from_le_bytes(floor[i * 4..i * 4 + 4].try_into().unwrap());
-        let ceiling = f32::from_le_bytes(ceilings[i * 4..i * 4 + 4].try_into().unwrap());
+        let floor = &self.surface_floor;
+        let ceilings = &self.surface_ceiling;
+        let floor = floor[i];
+        let ceiling = ceilings[i];
         (position[1] >= floor - 4.0 && position[1] <= ceiling).then_some(group as usize - 1)
     }
 }
@@ -650,6 +936,141 @@ impl CaveIntervals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires an explicitly imported local profile fixture"]
+    fn local_profile_arrays_load() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("ATLAS_PROFILE_TEST_DATA").expect("Set ATLAS_PROFILE_TEST_DATA"),
+        );
+        let meta: Metadata =
+            serde_json::from_slice(&std::fs::read(root.join("metadata.json")).unwrap()).unwrap();
+        let biomes = std::fs::read(root.join("biomes.bin")).unwrap();
+        let caves = CaveIntervals::load_from(&root, &meta).unwrap();
+        let ctx = egui::Context::default();
+        let views = load_profile(&ctx, &meta, &BTreeMap::new(), &caves, &biomes, &root).unwrap();
+        assert_eq!(views.len(), 6);
+        assert!(
+            views
+                .iter()
+                .all(|v| v.heights.len() == meta.width * meta.height)
+        );
+        let slice = caves.view(&ctx, &meta, &BTreeMap::new(), -100.);
+        assert_eq!(slice.heights.len(), meta.width * meta.height);
+        let small = caves.small_view(&ctx, &meta, &BTreeMap::new(), 2);
+        assert_eq!(small.heights.len(), meta.width * meta.height);
+        let _outline = crater_outline_from(&meta, &biomes);
+        eprintln!(
+            "Profile grid {}x{}, {} intervals, {} surface groups",
+            meta.width,
+            meta.height,
+            caves.pairs.len(),
+            caves.surface_groups.iter().filter(|g| **g > 0).count()
+        );
+    }
+    #[test]
+    fn profile_caves_and_rasters_own_their_data_and_reject_bad_offsets() {
+        let root =
+            std::env::temp_dir().join(format!("atlas-map-profile-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut meta = Metadata {
+            width: 2,
+            height: 2,
+            world_size: 2.,
+            origin: [-1., 0., -1.],
+            biomes: Vec::new(),
+            types: Vec::new(),
+            sources: Vec::new(),
+            slot_biomes: BTreeMap::new(),
+            candidates: BTreeMap::new(),
+        };
+        meta.width = 2;
+        meta.height = 2;
+        meta.world_size = 2.;
+        meta.origin = [-1., 0., -1.];
+        meta.biomes = vec!["safeShallows".into(), "void".into()];
+        let offsets: Vec<u8> = [0u32, 1, 1, 1, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        std::fs::write(root.join("cave-interval-offsets.bin"), &offsets).unwrap();
+        std::fs::write(
+            root.join("cave-intervals.bin"),
+            [-20f32, -10.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        std::fs::write(root.join("small-cave-groups.bin"), [3]).unwrap();
+        std::fs::write(root.join("small-cave-surface-groups.bin"), [0; 4]).unwrap();
+        let surface: Vec<u8> = [0f32; 4].into_iter().flat_map(f32::to_le_bytes).collect();
+        std::fs::write(
+            root.join("small-cave-surface-ceilings.bin"),
+            [f32::NAN; 4]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for name in [
+            "depth-islands.bin",
+            "depth-surface.bin",
+            "depth-jellyshroom.bin",
+            "depth-lost-river.bin",
+            "depth-ilz.bin",
+            "depth-lava-lakes.bin",
+        ] {
+            std::fs::write(root.join(name), &surface).unwrap();
+        }
+        let caves = CaveIntervals::load_from(&root, &meta).unwrap();
+        let p = [-0.5, -15., -0.5];
+        assert!(caves.encloses(&meta, p));
+        assert_eq!(caves.small_group(&meta, p, None), Some(2));
+        std::fs::write(root.join("small-cave-groups.bin"), [1]).unwrap();
+        assert_eq!(caves.small_group(&meta, p, None), Some(2));
+        let biomes = [0u8, 1, 0, 1];
+        let ctx = egui::Context::default();
+        assert_eq!(
+            load_profile(&ctx, &meta, &BTreeMap::new(), &caves, &biomes, &root)
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(!crater_outline_from(&meta, &biomes).is_empty());
+        assert!(load_profile(&ctx, &meta, &BTreeMap::new(), &caves, &[255; 4], &root).is_err());
+        std::fs::write(
+            root.join("cave-interval-offsets.bin"),
+            [0u32, 1, 0, 1, 1]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(CaveIntervals::load_from(&root, &meta).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn roof_and_upper_cracks_do_not_replace_the_chamber_floor() {
+        let pairs = [[-900.0, -500.0], [-280.0, -190.0], [-180.0, -174.0]];
+        // A larger unrelated cavern below must not steal this biome's floor.
+        assert_eq!(
+            chamber_floor(&pairs, -180.0, |p| p[0] > -400.0),
+            Some(pairs[1])
+        );
+        // A raster that already contains the proper floor remains unchanged.
+        assert_eq!(
+            chamber_floor(&pairs, -280.0, |p| p[0] > -400.0),
+            Some(pairs[1])
+        );
+        let cave = CaveIntervals {
+            offsets: vec![0, 3],
+            pairs: pairs.to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(cave.floor_cut(0, -280.0), -235.0);
+        assert_eq!(cave.floor_cut(0, -180.0), -177.0);
+        assert!(cave.floor_cut(0, f32::NAN).is_nan());
+    }
     #[test]
     fn small_caves_have_distinct_authored_regions_and_vertical_membership() {
         if !subnautica_atlas::assets::test_ready() {
@@ -806,8 +1227,10 @@ mod tests {
             serde_json::from_slice(&std::fs::read(root.join("metadata.json")).unwrap()).unwrap();
         let bytes = std::fs::read(root.join("depth-surface.bin")).unwrap();
         let heights: Vec<_> = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         let biomes = std::fs::read(root.join("biomes.bin")).unwrap();
         let regions: Vec<_> = biomes.iter().map(|v| *v as u16).collect();
@@ -882,7 +1305,12 @@ mod tests {
         let batches: Vec<CaveBatch> =
             serde_json::from_str(subnautica_atlas::assets::text("cave-batches.json")).unwrap();
         let batches = batches.into_iter().map(|b| (b.batch, b.biome)).collect();
-        let maps = load(&egui::Context::default(), &meta, &batches);
+        let maps = load(
+            &egui::Context::default(),
+            &meta,
+            &batches,
+            &CaveIntervals::load(),
+        );
         assert_eq!(maps.len(), 6);
         for map in maps {
             assert_eq!(map.heights.len(), meta.width * meta.height);

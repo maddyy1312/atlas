@@ -52,6 +52,19 @@ def validate_view_mesh(folder):
  if any(not math.isfinite(v) or abs(v)>10000 for v in values) or max(refs)>=vertices:raise ValueError('Invalid 3D terrain geometry')
  index=json.loads((folder/'index.json').read_text())
  if index.get('version')!=1 or index.get('vertices')!=vertices or index.get('triangles')!=indices//3:raise ValueError('3D terrain index does not match its geometry')
+ seen=set()
+ for tile in index.get('tiles',[]):
+  relative=Path(tile['file']);key=tile['key']
+  if key in seen or relative.is_absolute() or '..' in relative.parts:raise ValueError('Invalid terrain tile path or duplicate key')
+  seen.add(key);source=folder/relative
+  if source.is_symlink():raise ValueError('Terrain tile must not be a symbolic link')
+  raw=source.read_bytes()
+  if tile.get('compression')=='zlib':
+   import zlib
+   raw=zlib.decompress(raw)
+  if len(raw)<40 or raw[:8]!=b'ATLAS3D1':raise ValueError('Invalid terrain tile header')
+  count,refs=struct.unpack_from('<II',raw,8)
+  if count!=tile['vertices'] or refs!=tile['indices'] or refs%3 or len(raw)!=40+count*24+refs*4:raise ValueError('Truncated terrain tile')
  return {'vertices':vertices,'triangles':indices//3}
 
 def validate_terrain_colours(data):
@@ -79,6 +92,23 @@ def validate_terrain_colours(data):
    if relative.is_absolute() or '..' in relative.parts or relative.suffix.lower()!='.png':raise ValueError('Invalid terrain texture path')
    target=folder/relative
    if not target.is_file() or folder.resolve() not in target.resolve().parents:raise ValueError('Missing terrain texture: '+name)
+ tile_index=data/'mesh3d/index.json'
+ tiles=json.loads(tile_index.read_text()).get('tiles',[]) if tile_index.is_file() else []
+ if tiles:
+  sampling=json.loads((folder/'material-sampling-index.json').read_text())
+  bindings={item['key']:item for item in sampling.get('tiles',[])}
+  for tile in tiles:
+   binding=bindings.get(tile['key'])
+   if not binding:raise ValueError('Missing terrain tile material bindings')
+   relative=Path(binding['file'])
+   if relative.is_absolute() or '..' in relative.parts:raise ValueError('Invalid tile binding path')
+   report=binding['report']
+   if (folder/relative).stat().st_size!=tile['vertices'] or report['vertex_count']!=tile['vertices']:raise ValueError('Truncated terrain tile material bindings')
+   raw=(data/'mesh3d'/tile['file']).read_bytes()
+   if tile.get('compression')=='zlib':
+    import zlib
+    raw=zlib.decompress(raw)
+   if report['source_mesh_sha256']!=hashlib.sha256(raw).hexdigest():raise ValueError('Terrain tile material bindings belong to another mesh')
  return {'vertices':vertices,'materials':len(materials)}
 
 # Validate a staged cache before activation; partially generated data must never replace the live cache.
@@ -180,7 +210,7 @@ class Importer:
   self.output=args.output.expanduser().resolve()
   if self.output==self.game or self.game in self.output.parents:raise ValueError('Generated data must be outside the game directory')
   self.output.parent.mkdir(parents=True,exist_ok=True)
-  self.scratch=self.output.parent/(self.output.name+'.import-work')
+  self.scratch=self.output.parent/('map-import-work' if getattr(args,'map_profile',None) else self.output.name+'.import-work')
   self.scratch.mkdir(parents=True,exist_ok=True)
   # Reuse exports only for the same game inputs; mixing versions would corrupt cross-file identifiers.
   fingerprint={'game':str(self.game),'assembly':hashlib.sha256((self.game/'Managed/Assembly-CSharp.dll').read_bytes()).hexdigest(),'prefabs':hashlib.sha256((self.game/'StreamingAssets/SNUnmanagedData/prefabs.db').read_bytes()).hexdigest(),'bundles':[(p.name,p.stat().st_size,p.stat().st_mtime_ns) for p in sorted(self.bundles.glob('*.bundle'))]}
@@ -223,7 +253,7 @@ class Importer:
        except ProcessLookupError:pass
       process.wait()
      raise ImportCancelled('Import cancelled; last complete dataset retained.')
-    if label in ('extract_full_terrain.py','extract_encyclopedia_prefabs.py','extract_model_textures.py'):
+    if label in ('extract_full_terrain.py','extract_encyclopedia_prefabs.py','extract_model_textures.py','extract_aurora_models.py','extract_structure_models.py'):
      # Full terrain can take several minutes; relay batch progress from the bounded worker.
      with self.log.open(encoding='utf8',errors='replace') as reader:
       reader.seek(progress_position);progress_buffer+=reader.read();progress_position=reader.tell()
@@ -234,6 +264,8 @@ class Importer:
       if isinstance(record,dict) and record.get('event')=='prefab':emit(stage=self.stage,message='Reading object reference: '+record['techtype'],progress=min(self.completed/self.total,.99))
       if isinstance(record,dict) and record.get('event') in ('model-batch','texture-batch'):
        emit(stage=self.stage,message=f"Reading shared {'model' if record['event']=='model-batch' else 'texture'} bundles: {record['batch']} / {record['batches']} batches",progress=min(self.completed/self.total,.99))
+      if isinstance(record,dict) and record.get('event') in ('structure-prefab','structure-model'):
+       emit(stage=self.stage,message=record.get('message','Importing base models'),progress=min(self.completed/self.total,.99))
       if isinstance(record,dict) and record.get('stage')=='full-terrain':
        batch,total=record['batch'],record['batches']
        emit(stage=self.stage,message=f"Full terrain: {batch:,} / {total:,} batches · {record['triangles']:,} triangles",progress=min((max(self.completed-1,0)+batch/max(total,1))/self.total,.99))
@@ -307,20 +339,23 @@ class Importer:
     '--work',self.build/'work/full-terrain','--resolution',str(width),
     '--workers',str(getattr(self.args,'terrain_workers',min(4,max(1,(os.cpu_count() or 2)//2)))),
     * ([] if mesh_only else ['--depth-rasterizer',self.compile('raster_mesh_depth'),'--cave-rasterizer',self.compile('raster_cave_intervals')]),
-    '--view-builder',self.compile('build_view_mesh'))
+    '--view-builder',self.compile('build_view_mesh'), * (['--mesh-detail',str(self.args.mesh_detail)] if getattr(self.args,'tiled_mesh',False) else []))
   else:
    folder=self.build/'work/terrain-meshes'
    self.asset(self.bundle('main-discrete_assets_worldmeshes_'),folder,'-t','mesh')
    meshes=sorted(folder.rglob('Chunk-*.obj'))
    if not meshes:raise ValueError('Game did not contain expected Mini2 terrain meshes')
    manifest=self.build/'work/terrain-mesh-list.txt';manifest.write_text('\n'.join(str(p.resolve()) for p in meshes)+'\n')
-   commands=[([self.compile('build_view_mesh'),manifest,self.build/'data/mesh3d','8'],'Preparing 3D terrain')]
+   commands=[([self.compile('build_view_mesh'),manifest,self.build/'data/mesh3d','8', * (['--tiles',self.build/'data/mesh3d/tiles','--detail',str(self.args.mesh_detail)] if getattr(self.args,'tiled_mesh',False) else [])],'Preparing 3D terrain')]
    for name in ([] if mesh_only else ['raster_mesh_depth','raster_cave_intervals']):
     commands.append(([self.compile(name),manifest,tags,self.build/'data',str(width)],'Generating '+name))
    # Independent readers share the immutable exported meshes; their outputs do not overlap.
    with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
     futures=[pool.submit(self.run,command,label=label) for command,label in commands]
     for future in concurrent.futures.as_completed(futures):future.result()
+  if getattr(self.args,'tiled_mesh',False):
+   from map_profiles import compress_tiles
+   compress_tiles(self.build/'data/mesh3d')
   if mesh_only:
    if cache:cache.store()
    return
@@ -337,7 +372,7 @@ class Importer:
   output=self.build/'data/terrain-colours'
   if output.exists():shutil.rmtree(output)
   self.tool('extract_terrain_colours.py','--game',self.game,'--output',output,'--work',self.build/'work/terrain-colours','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')
-  self.run([self.args.dotnet,helper,self.game,output,data/'metadata.json','--materials',data/'mesh3d/terrain.bin'],label='Sampling existing terrain materials')
+  self.run([self.args.dotnet,helper,self.game,output,data/'metadata.json',* (['--materials-folder',data/'mesh3d'] if getattr(self.args,'tiled_mesh',False) else ['--materials',data/'mesh3d/terrain.bin'])],label='Sampling existing terrain materials')
   report=json.loads((output/'material-sampling.json').read_text())
   document=json.loads((output/'index.json').read_text())
   document.update({key:report[key] for key in ('vertex_count','index_count','geometry_signature','source_mesh_sha256')})
@@ -428,18 +463,20 @@ class Importer:
  def world_features(self):
   self.tool('extract_world_features.py','--game',self.game,'--data',self.build/'data','--work',self.build/'work/world-features','--output',self.build/'data/world-features.json','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet)
  def execute_encyclopedia(self):self.execute_addon('encyclopedia')
- def execute_addon(self,key):
+ def execute_addon(self,key,skip_textures=False):
   parts=sections.selected(key)
+  if key=='map':parts=[p for p in parts if p['key'] not in ('aurora-models','base-models','object-models')]  # Optional media imports separately.
+  if skip_textures:parts=[p for p in parts if p['key']!='terrain-colours']
   manifest=sections.read(self.output,'manifest.json',{})
   assembly=hashlib.sha256((self.game/'Managed/Assembly-CSharp.dll').read_bytes()).hexdigest()
   if manifest and manifest.get('source_assembly_sha256')!=assembly:raise ValueError('The selected game differs from this cache. Import all game data first.')
-  owned=sections.files(key)
+  owned=[name for part in parts for name in part['files']]
   for part in parts:
    for dependency in part.get('requires',[]):
     supplied=any(dependency==name or dependency.startswith(name+'/') for name in owned)
     if not (self.output/dependency).exists() and not supplied:raise ValueError('Import the parent dataset first; missing '+dependency)
   seed=['metadata.json','tech-info.json','encyclopedia.json','encyclopedia-details.json','encyclopedia-prefab-data.json','recipes.json','events.json']
-  if any(p['group']=='Map' for p in parts) and key!='terrain-colours':seed=list(dict.fromkeys([*REQUIRED_FILES,*seed]))
+  if any(p['group']=='Map' for p in parts) and key not in ('terrain-colours','aurora-models','base-models','object-models'):seed=list(dict.fromkeys([*REQUIRED_FILES,*seed]))
   for name in seed:
    if (self.output/name).is_file():shutil.copy2(self.output/name,self.build/'data'/name)
   self.total=5
@@ -448,15 +485,21 @@ class Importer:
   if 'terrain' in ids:
    owned=list(dict.fromkeys([*owned,'metadata.json','biomes.bin','mesh3d']))
   if any(p['group']=='Map' for p in parts) and key!='terrain-colours':
-   if key not in ('terrain','mesh3d'):self.schema()
+   if key not in ('terrain','mesh3d','aurora-models','base-models','object-models'):self.schema()
    if key=='mesh3d':self.rasterize(mesh_only=True)
    elif key=='terrain':self.rasterize()
    elif key=='world_features':self.world_features()
    elif key=='lifepod':self.spawn_area()
    elif key=='aurora':self.aurora()
+   elif key=='aurora-models':self.aurora_models()
+   elif key=='base-models':self.base_models()
+   elif key=='object-models':self.object_models()
    elif key in ('sea-treader','vehicle-bay'):self.routes()
    elif key in ('world','sites','item-data'):self.world_data()
    else:self.map_data()
+  if 'aurora-models' in ids and key!='aurora-models':self.aurora_models()
+  if 'base-models' in ids and key!='base-models':self.base_models()
+  if 'object-models' in ids and key!='object-models':self.object_models()
   if 'terrain-colours' in ids:self.terrain_colours(self.build/'data' if ids & {'terrain','mesh3d'} else self.output)
   if ids & {'encyclopedia-entries','encyclopedia-images'}:self.encyclopedia()
   if 'recipes' in ids:self.schema();self.recipes(icons='icons' in ids)
@@ -502,6 +545,7 @@ class Importer:
   ready=self.output.parent/(self.output.name+'.ready-'+uuid.uuid4().hex)
   if self.output.exists():sections.clone_unchanged(self.output,ready)
   else:ready.mkdir()
+  if skip_textures and key=='map':shutil.rmtree(ready/'terrain-colours',ignore_errors=True)
   for name in owned:
    source=self.build/'data'/name;target=ready/name
    if target.is_dir():shutil.rmtree(target)
@@ -514,7 +558,7 @@ class Importer:
   manifest['files']=sections.staged_hashes(ready,self.output,manifest.get('files',{}))
   (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
   # An encyclopedia refresh does not alter or need to rescan multi-gigabyte terrain.
-  if any(p['group']=='Map' for p in parts) and key!='terrain-colours':
+  if any(p['group']=='Map' for p in parts) and key not in ('terrain-colours','aurora-models','base-models','object-models'):
    if (ready/'mesh3d').exists():validate_view_mesh(ready/'mesh3d')
    if all((ready/name).is_file() for name in REQUIRED_FILES):validate_data(ready)
   if 'terrain-colours' in ids:validate_terrain_colours(ready)
@@ -524,6 +568,54 @@ class Importer:
  def copy_encyclopedia(self,ready):
   shutil.copy2(self.build/'data/encyclopedia.json',ready/'encyclopedia.json')
   shutil.copytree(self.build/'data/encyclopedia-images',ready/'encyclopedia-images')
+ def execute_setup(self,identities,addons,textures=None):
+  """Build core data once, then retain only the explicitly selected map variants.
+
+  The first map also supplies the core terrain, avoiding another terrain extraction.
+  Optional tab data uses the existing isolated section import path afterwards.
+  """
+  import map_profiles
+  requested=set(filter(None,identities.split(',')))
+  if not requested or requested-set(map_profiles.BY_ID):raise ValueError('Select at least one supported map import')
+  textured=requested if textures is None else set(filter(None,textures.split(',')))
+  if textured-requested:raise ValueError('Textures require a selected matching mesh')
+  extra=set(filter(None,addons.split(',')))
+  if extra-{'encyclopedia','crafting','events','event-entries','audio','aurora-models','base-models','object-models'}:raise ValueError('Unknown setup data section')
+  # Audio needs native files outside a copied Data folder. Fail before costly
+  # terrain/model extraction when audio was explicitly requested.
+  if extra & {'events','audio'}:self.tool('extract_event_audio.py','--game',self.game,'--check-library')
+  choices=[o for o in map_profiles.OPTIONS if o['id'] in requested]
+  first=choices[0]
+  self.args.terrain_source=first['source'];self.args.terrain_resolution=first['raster_resolution']
+  self.args.mesh_detail=first['cell_metres'];self.args.tiled_mesh=True
+  # Individual activation normally prunes evidence needed by subsequent setup steps.
+  keep_work=self.args.keep_work;self.args.keep_work=True
+  self.execute_addon('map',skip_textures=first['id'] not in textured)
+  # Core and saved profiles are immutable after publication; activation replaces trees.
+  target=self.output/'map-imports'/first['id']
+  map_profiles.safe_tree(target)
+  stage=self.output.parent/('map-profile.ready-'+uuid.uuid4().hex)
+  try:
+   stage.mkdir()
+   for name in (*map_profiles.MAP_FILES,'mesh3d','terrain-colours'):
+    if name=='terrain-colours' and first['id'] not in textured:continue
+    source=self.output/name
+    if source.is_dir():shutil.copytree(source,stage/name,copy_function=os.link)
+    elif source.is_file():shutil.copy2(source,stage/name)
+   fingerprint=hashlib.sha256((self.scratch/'source-fingerprint.json').read_bytes()).hexdigest()
+   map_profiles.describe(stage,first,fingerprint)
+   self.check_cancel();map_profiles.activate(stage,target)
+  finally:
+   if stage.exists():shutil.rmtree(stage)
+  for option in choices[1:]:map_profiles.execute(self,option['id'],'all' if option['id'] in textured else 'mesh','import')
+  for key in ('encyclopedia','crafting','aurora-models','base-models','object-models'):
+   if key in extra:self.execute_addon(key)
+  if 'events' in extra or {'event-entries','audio'}<=extra:self.execute_addon('events')
+  elif 'event-entries' in extra:self.execute_addon('event-entries')
+  elif 'audio' in extra:self.execute_addon('audio')
+  self.args.keep_work=keep_work
+  if not keep_work:sections.cleanup_import_work(self.scratch,self.build)
+  emit(event='complete',stage='Setup complete',message='Selected Atlas imports are ready.',progress=1.0,output=str(self.output))
  def execute(self):
   self.step('Validating tools and game files');self.run([self.args.dotnet,'--info']);self.schema(events=True)
   self.tool('extract_event_audio.py','--game',self.game,'--check-library')
@@ -552,6 +644,15 @@ class Importer:
   if width in (1024,2048,4096):self.resize_world(width)
  def spawn_area(self):
   self.step('Reading starting-position mask');self.asset(self.bundle('essentials.unity_'),self.build/'work/start-texture','-t','tex2d','--filter-by-name','RandomStart','-g','none');self.tool('extract_startmask.py',next((self.build/'work/start-texture').rglob('RandomStart.png')))
+ def base_models(self):
+  self.step('Importing placed Alien and Degasi base models')
+  self.tool('extract_structure_models.py','--game',self.game,'--data',self.output,'--output',self.build/'data/base-models','--work',self.build/'work/base-models','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')
+ def object_models(self):
+  self.step('Importing placed wreck, lifepod and static prop models')
+  self.tool('extract_structure_models.py','--game',self.game,'--data',self.output,'--output',self.build/'data/object-models','--work',self.build/'work/object-models','--categories','wreck,lifepod,prop','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')
+ def aurora_models(self):
+  self.step('Importing intact and exploded Aurora models and textures')
+  self.tool('extract_aurora_models.py','--game',self.game,'--output',self.build/'data/aurora-models','--work',self.build/'work/aurora-models','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')
  def aurora(self):
   self.step('Reading Aurora scene geometry');aurora=self.bundle('aurora.unity_');self.asset(aurora,self.build/'work/aurora-dump','-m','dump','--load-all','-t','all','--export-asset-list','xml','-g','none')
   self.asset(aurora,self.build/'work/aurora-all-meshes','-t','mesh','--filter-by-name','^starship_(crashed|exploded_)|^hull$','--filter-with-regex','-f','assetName_pathID','-g','none')
@@ -577,6 +678,12 @@ class Importer:
   if (ready/'terrain-colours').is_dir():validate_terrain_colours(ready)
   self.activate(ready)
  def activate(self,ready):
+  # Core refreshes keep independently saved maps; profile activation never enters this path.
+  profiles=self.output/'map-imports'
+  if profiles.is_dir() and not (ready/'map-imports').exists():
+   from map_profiles import safe_tree
+   safe_tree(profiles)
+   shutil.copytree(profiles,ready/'map-imports',copy_function=os.link)
   backup=self.output.parent/(self.output.name+'.previous')
   if backup.exists():shutil.rmtree(backup)
   if self.output.exists():self.output.replace(backup)
@@ -588,7 +695,14 @@ class Importer:
   if not self.args.keep_work:sections.cleanup_import_work(self.scratch,self.build)
 
 def main(argv=None):
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--terrain-source',choices=['mini2','full'],default='mini2');p.add_argument('--terrain-workers',type=int,choices=range(1,9),default=min(4,max(1,(os.cpu_count() or 2)//2)));p.add_argument('--terrain-probe',type=Path);p.add_argument('--terrain-resolution',type=int,choices=[1024,2048,4096],default=2048);p.add_argument('--game',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--tool-config',type=Path);p.add_argument('--assetstudio',type=Path);p.add_argument('--dotnet');p.add_argument('--schema-probe',type=Path);p.add_argument('--ilspycmd',help='Compatibility option; not needed because SchemaProbe embeds ILSpy engine');p.add_argument('--rasterizers',type=Path);p.add_argument('--cancel-file',type=Path);p.add_argument('--keep-work',action='store_true');mode=p.add_mutually_exclusive_group();mode.add_argument('--encyclopedia-only',action='store_true',help='Add PDA encyclopedia to an existing map cache without rebuilding terrain');mode.add_argument('--crafting-only',action='store_true',help='Import crafting recipes without rebuilding the map');mode.add_argument('--events-only',action='store_true',help='Import radio and event records without rebuilding the map');mode.add_argument('--section',choices=[p['key'] for p in sections.CATALOG]+list(sections.GROUPS));a=p.parse_args(argv)
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--terrain-source',choices=['mini2','full'],default='mini2');p.add_argument('--terrain-workers',type=int,choices=range(1,9),default=min(4,max(1,(os.cpu_count() or 2)//2)));p.add_argument('--terrain-probe',type=Path);p.add_argument('--terrain-resolution',type=int,choices=[1024,2048,4096],default=2048);p.add_argument('--game',type=Path);p.add_argument('--output',type=Path,required=True);p.add_argument('--tool-config',type=Path);p.add_argument('--assetstudio',type=Path);p.add_argument('--dotnet');p.add_argument('--schema-probe',type=Path);p.add_argument('--ilspycmd',help='Compatibility option; not needed because SchemaProbe embeds ILSpy engine');p.add_argument('--rasterizers',type=Path);p.add_argument('--cancel-file',type=Path);p.add_argument('--keep-work',action='store_true');mode=p.add_mutually_exclusive_group();mode.add_argument('--encyclopedia-only',action='store_true',help='Add PDA encyclopedia to an existing map cache without rebuilding terrain');mode.add_argument('--crafting-only',action='store_true',help='Import crafting recipes without rebuilding the map');mode.add_argument('--events-only',action='store_true',help='Import radio and event records without rebuilding the map');mode.add_argument('--section',choices=[p['key'] for p in sections.CATALOG]+list(sections.GROUPS));p.add_argument('--setup-maps');p.add_argument('--setup-textures');p.add_argument('--setup-sections',default='');p.add_argument('--map-profile');p.add_argument('--profile-part',choices=['mesh','textures','all'],default='all');p.add_argument('--profile-action',choices=['import','reimport','delete'],default='import');p.add_argument('--list',action='store_true');a=p.parse_args(argv)
+ if a.list:
+  import map_profiles
+  print(json.dumps(map_profiles.status(a.output)));return 0
+ if a.map_profile and a.profile_action=='delete':
+  import map_profiles
+  map_profiles.delete(a.output,a.map_profile,a.profile_part);emit(event='complete',stage='Map profiles deleted');return 0
+ if not a.game:p.error('--game is required for import')
  if a.tool_config:
   config=json.loads(a.tool_config.read_text())
   for key in ['assetstudio','dotnet','schema_probe','rasterizers','terrain_probe']:
@@ -603,7 +717,11 @@ def main(argv=None):
  if not a.dotnet:p.error('.NET runtime not found; install it or provide --dotnet')
  try:
   importer=Importer(a)
-  if a.section:importer.execute_addon(a.section)
+  if a.setup_maps is not None:importer.execute_setup(a.setup_maps,a.setup_sections,a.setup_textures)
+  elif a.map_profile:
+   import map_profiles
+   map_profiles.execute(importer,a.map_profile,a.profile_part,a.profile_action)
+  elif a.section:importer.execute_addon(a.section)
   elif a.encyclopedia_only:importer.execute_encyclopedia()
   elif a.crafting_only:importer.execute_addon('crafting')
   elif a.events_only:importer.execute_addon('events')

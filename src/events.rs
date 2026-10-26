@@ -43,6 +43,7 @@ struct Event {
 pub struct Events {
     data_dir: PathBuf,
     pub save: Option<std::sync::Arc<serde_json::Value>>,
+    pub display: crate::identifiers::DisplayOptions,
     document: Option<Document>,
     error: Option<String>,
     search: String,
@@ -56,6 +57,7 @@ impl Events {
         let mut result = Self {
             data_dir,
             save: None,
+            display: Default::default(),
             document: None,
             error: None,
             search: String::new(),
@@ -137,72 +139,62 @@ impl Events {
                         }
                         for (category, indices) in &groups {
                             let open = !self.closed.contains(category);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{} {} ({})",
-                                            if open { "v" } else { ">" },
-                                            category,
-                                            indices.len()
-                                        ))
-                                        .strong(),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
+                            let response = egui::CollapsingHeader::new(format!(
+                                "{} ({})",
+                                category,
+                                indices.len()
+                            ))
+                            .id_salt(("event_category", category))
+                            .open(Some(open))
+                            .show(ui, |ui| {
+                                for &index in indices {
+                                    let event = &document.events[index];
+                                    ui.horizontal(|ui| {
+                                        let badge = self
+                                            .save
+                                            .as_ref()
+                                            .map(|save| event_badge(save, &event.id));
+                                        let color = badge
+                                            .as_ref()
+                                            .map(|(_, color)| *color)
+                                            .unwrap_or(ui.visuals().text_color());
+                                        let reserved = badge
+                                            .as_ref()
+                                            .map(|(text, _)| {
+                                                ui.painter()
+                                                    .layout_no_wrap(
+                                                        text.clone(),
+                                                        egui::TextStyle::Small.resolve(ui.style()),
+                                                        color,
+                                                    )
+                                                    .size()
+                                                    .x
+                                                    + 12.0
+                                            })
+                                            .unwrap_or(0.0);
+                                        let width = (ui.available_width() - reserved).max(32.0);
+                                        let response = event_row(
+                                            ui,
+                                            width,
+                                            self.selected == Some(index),
+                                            &event.title,
+                                            color,
+                                        );
+                                        if response.on_hover_text(&event.title).clicked() {
+                                            self.selected = Some(index);
+                                        }
+                                        if let Some((badge, color)) = badge {
+                                            ui.label(RichText::new(badge).small().color(color));
+                                        }
+                                    });
+                                }
+                            });
+                            if response.header_response.clicked() {
                                 if open {
                                     self.closed.insert(category.clone());
                                 } else {
                                     self.closed.remove(category);
                                 }
-                            }
-                            if open {
-                                ui.indent(category, |ui| {
-                                    for &index in indices {
-                                        let event = &document.events[index];
-                                        ui.horizontal(|ui| {
-                                            let badge = self
-                                                .save
-                                                .as_ref()
-                                                .map(|save| event_badge(save, &event.id));
-                                            let color = badge
-                                                .as_ref()
-                                                .map(|(_, color)| *color)
-                                                .unwrap_or(ui.visuals().text_color());
-                                            let reserved = badge
-                                                .as_ref()
-                                                .map(|(text, _)| {
-                                                    ui.painter()
-                                                        .layout_no_wrap(
-                                                            text.clone(),
-                                                            egui::TextStyle::Small
-                                                                .resolve(ui.style()),
-                                                            color,
-                                                        )
-                                                        .size()
-                                                        .x
-                                                        + 12.0
-                                                })
-                                                .unwrap_or(0.0);
-                                            let width = (ui.available_width() - reserved).max(32.0);
-                                            let response = event_row(
-                                                ui,
-                                                width,
-                                                self.selected == Some(index),
-                                                &event.title,
-                                                color,
-                                            );
-                                            if response.on_hover_text(&event.title).clicked() {
-                                                self.selected = Some(index);
-                                            }
-                                            if let Some((badge, color)) = badge {
-                                                ui.label(RichText::new(badge).small().color(color));
-                                            }
-                                        });
-                                    }
-                                });
                             }
                         }
                     });
@@ -287,7 +279,7 @@ impl Events {
                         }
                         ui.collapsing("Game data", |ui| {
                             ui.label(format!("Record ID: {}", event.id));
-                            if !event.source.is_empty() {
+                            if self.display.file_paths && !event.source.is_empty() {
                                 ui.label(&event.source);
                             }
                             if !event.code.is_empty() {

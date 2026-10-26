@@ -15,7 +15,7 @@ Atlas creates its maps from **your installed copy of Subnautica**. The download 
 
 Initial import can take several minutes and needs several gigabytes of free disk space. The game files are read only. You can cancel and retry; an incomplete import does not replace a previously completed atlas.
 
-The current release archive is for **macOS Apple Silicon**. Windows, Linux and Intel Mac releases must be built on the matching platform. Local builds are unsigned; use your operating system's normal app-opening controls. Public release maintainers can sign and notarize packages with their own certificates.
+Download the ZIP for your platform from [GitHub Releases](https://github.com/maddyy1312/atlas/releases): macOS Apple Silicon (`osx-arm64`), macOS Intel (`osx-x64`), Linux x64, or Windows x64. Extract the entire archive. Packages are unsigned; macOS builds use an ad-hoc signature. Release maintainers can sign and notarize with their own certificates. Linux requires OpenGL, ALSA, and X11 or Wayland runtime libraries. This repository is private, so downloads require repository access.
 
 ## Explore
 
@@ -52,13 +52,15 @@ Release packages include Python, terrain processors and the assembly-reading hel
 
 If setup fails, expand **Import log** and check the displayed error. Confirm that you selected the installed game rather than its save folder, have enough free space, and can access the tool download hosts. Close older running copies before opening an updated release and retrying the import.
 
-The data path appears in the setup screen. For continuity between updates, local data is stored under the stable folder name `Subnautica Atlas Distribution`:
+Choose **Settings → Game data storage → Choose folder… → Use folder and restart** to select where imported datasets are stored. Select an empty folder for new imports, or an existing Atlas data folder containing `manifest.json`. Atlas restarts to reopen its cache, and storage changes are unavailable while imports are running or queued. Existing files are not moved or deleted: to relocate them, copy the contents of the current imported data folder into your new folder before selecting it. All dataset imports, map profiles, deletion controls, and save-data lookups use the selected location.
+
+The current imported-data path also appears in setup. By default it is the `data` subfolder beneath the stable application folder `Subnautica Atlas Distribution`:
 
 - macOS: `~/Library/Application Support/Subnautica Atlas Distribution`
 - Windows: `%LOCALAPPDATA%\Subnautica Atlas Distribution`
 - Linux: `$XDG_DATA_HOME/Subnautica Atlas Distribution`, or `~/.local/share/Subnautica Atlas Distribution`
 
-This folder contains generated map data, downloaded tools, pins and visited state. Keep it private; share the release archive rather than your generated data folder. See [third-party notices](distribution/THIRD_PARTY_NOTICES.md) for extraction-tool licenses and provenance.
+The application folder holds preferences, the saved storage location (`storage.json`), downloaded tools, pins and visited state. Imported game content stays in the selected data folder; import staging work is created beside it. Keep it private; share the release archive rather than your generated data folder. See [third-party notices](distribution/THIRD_PARTY_NOTICES.md) for extraction-tool licenses and provenance.
 
 ## Build from source
 
@@ -204,3 +206,67 @@ viewing mesh, import terrain colours again: bindings are checked against that ex
 geometry. Ground textures do not include separate plants, props, water or the
 game's animated lighting effects. Parts of the older scanner mesh without source
 voxel data retain a neutral colour.
+
+### Saved map imports
+
+The initial **Set up Atlas** screen offers a checklist of map imports and optional data sections. Mini2 supports 4 m, 2 m and 1 m; Full Mesh also supports 1/2 m, 1/3 m and 1/4 m. Open **Game data → Map imports** to manage them individually. Each row has independent Mesh and Textures import, reimport, and delete actions. The global controls apply to all nine choices; importing all can require substantial time and disk space. Textures require that row's mesh. Deleting a mesh also removes its dependent textures, while deleting textures preserves geometry.
+
+Use the **Map import** dropdown above either map to switch between imported choices and **Existing map**. Atlas remembers the selection. Switching or refreshing an independent map preserves object data, saves, plans, pins, and checklists and does not require restarting the app. Existing core datasets remain the default until a different map is selected.
+
+Sub-metre settings retain finer smoothed surfaces from the source's 1 m voxels; they do not create new source terrain detail. Fine geometry streams in nearby tiles, while height and cave grids are capped at 1 m sampling. Mini2 retains the limitations of the game's scanner mesh. Full Mesh reconstructs the game's terrain and generally takes longer.
+
+For local automation, the importer accepts `--map-profile mini2-1m --profile-part mesh --profile-action import` (also `reimport` and `delete`). Use profile `all` for global actions, part `textures` or `all` for the corresponding datasets, and `--list --output /path/to/data` for JSON status without game extraction tools. Deletes need only `--output`, the selected profile, part, and action. Saved variants live under `data/map-imports/`; these generated game files are excluded from release packages.
+
+To bypass terrain LOD transitions, turn off **Map layer → Options → Distance-based terrain LOD**. Both maps then load every tile at the selected import’s saved detail and render without the coarse overview. Tiles appear progressively; this mode can require substantially more memory. Imports without detail tiles keep their existing mesh.
+
+**Export Map PNG** in the map toolbar exports the whole selected layer, north up, at the finest mesh detail saved in that map import. Terrain textures are always included; Terrain Depth and Biome map follow their current toggles. Markers, labels and overlays are omitted. Choose a destination filename, then Export. Rendering and PNG writing proceed in bounded sections with progress and cancellation; existing destination files are not overwritten. Terrain textures must be imported for the selected map first.
+
+PNG export runs in a separate background renderer. Continue using any tab while its progress bar remains at the bottom; Cancel export stops it and removes unfinished output. Layer, import and colour/depth settings are captured when export starts. Closing Atlas also stops its export.
+
+Imports run in the background through a shared first-in, first-out queue. Press **Back** while importing to return to Atlas, then start another map or data import to queue it. The **Imports** panel shows queued/running/completed jobs, with Details, Cancel and Dismiss controls. Extraction jobs run one at a time to protect shared staging files.
+
+Each map row in initial setup has separate **Mesh** and **Textures** checkboxes. Textures automatically select their required mesh; clearing Mesh also clears Textures. Mesh-only selections skip texture extraction.
+
+Initial setup separates event/radio entries from optional audio and music. Audio starts unchecked and requires the complete installed game, including its native FMOD Studio library. Selecting audio checks this requirement before terrain/model extraction; entries can be imported independently and audio added later from Game data.
+
+In **Game data → Map imports**, enable **Import in background** to queue map imports/reimports immediately using the saved game installation path. If that path is missing or invalid, Atlas opens the import form to correct it. Tabs remain available during imports, and **Back** is always shown above the form. Game Data file counts/sizes are calculated in the background and cached; **Refresh sizes** rescans external file changes.
+
+Map import management is under **Game data → Map → Map imports**. Background jobs use a single-line status bar; Details opens job selection and logs. **Only display objects in current layer** defaults on and applies to both maps. Crafting offers **Show icons**. The 3D camera uses game-coordinate handedness so top view agrees with 2D north/east. Fixed-resolution terrain loading validates the selected source/detail and prefetches bounded chunks in a background queue; its status names that import rather than calling it Full detail.
+
+With distance-based LOD disabled, loading prioritises visible chunks and the camera centre, and updates those priorities as the camera moves. Offscreen chunks are omitted from rendering; visible chunks draw front-to-back while sharing terrain textures. LOD transitions preserve overview coverage where detail is absent and keep buried terrain behind the ground above it. These renderer changes do not require reimporting data.
+
+### Custom PNG exports and job estimates
+
+**Export Map PNG** opens a configuration window. Choose an imported Mini2 or Full Mesh detail, independently of the current map import. Toggle 100 m gridlines, 20 m sub-gridlines, biome colours, yellow biome borders, terrain textures, depth shading, and a translucent Aurora fill (before or after explosion, without an outline). The currently selected map layer/cave is exported. Resolutions not yet imported are shown as unavailable. Terrain textures are required only when their export option is enabled.
+
+The export window shows pixel dimensions, metres per pixel, and broad PNG-size/time estimates. Background exports show an approximate remaining time from observed rendering progress. Import setup and map-import management also show estimated stored size/time; running import details and the status bar show remaining time from importer progress. These are planning estimates, not guarantees: compression, hardware, cached work, tool downloads and changes between extraction phases affect them. A new import phase resets its progress-rate estimate.
+
+The **Export Map PNG** button sits at the right end of the stats row below the map. Exports use a session queue: configure another PNG while one is running to add it to the waiting list. Each request retains its own map import, layer and appearance options. One renderer runs at a time. The export status bar shows the number waiting and **View Queue**, which provides cancellation/removal and recent results. Cancelling one job allows the next to proceed; closing Atlas cancels the active renderer and discards waiting exports. Duplicate queued output paths are rejected, and existing PNGs are never overwritten. Import and export status bars use the same single-line layout with progress, details and remaining time on the left and action buttons on the right.
+
+### Aurora display
+
+The **Aurora** overlay uses a translucent gold fill with no outline on the 2D/3D maps and in PNG exports. **Aurora model textures** switches it to the authored ship appearance, with separate **Before explosion** and **After explosion** states. Import **Game data → Map → Aurora models and textures** first; it can be imported, replaced or deleted independently of terrain and other overlays.
+
+The optional import resolves scene transforms, high-detail ship meshes, per-submesh UV/material bindings, and base-colour textures from the selected game installation. The 3D map draws the model in world coordinates with terrain depth occlusion. The 2D map and PNG exports use a north-up projection of the highest visible textured triangles at 0.5 m/pixel (scaled to the selected output resolution). These are static material previews: game lighting, normal maps, emissive/animated shaders, fire and particles are not simulated. Assets remain in the selected private data folder; none are bundled with Atlas.
+
+### Alien and Degasi bases
+
+Import **Game data → Map → Alien and Degasi base models**, then enable **Alien bases** or **Degasi bases** under **Map layer → Object Renders**. Each offers a translucent fill or **model textures**. The controls apply to 2D and 3D and follow the current layer; PNG export offers the same choices. Imports are independent of terrain and can be replaced/deleted separately. Static game geometry and source materials are used, with no bundled game assets. See [model rendering and other supported candidates](docs/MODEL_RENDERING.md) for extraction details, limitations and the assessment of future model types.
+
+Wrecks, lifepods and static props are also available under **Object Renders**. Import **Game data → Map → Wreck, lifepod and static prop models** to enable their geometry and textures. These options work in 2D, 3D and PNG export and start disabled. Only fixed, authored placements are rendered; possible random spawn slots remain markers.
+
+After upgrading from an older base-model import, replace **Alien and Degasi base models** once to regenerate material opacity metadata and 2D projections. Opaque texture alpha is preserved as surface data, while cutouts and transparent/additive materials use their authored render settings.
+
+PNG exports use larger rendering blocks, a per-export material index, and a bounded prepared-mesh cache. **Fast PNG compression** trades larger files for faster lossless encoding; disable it in the export dialog for smaller files. Existing terrain imports do not need replacing for these improvements.
+
+Alien base model format 3 removes depth/shadow masks and fake light volumes, respects authored renderer activation, retains the best available exterior LOD, and includes the containment aquarium architecture. Replace **Game data → Map → Alien and Degasi base models** after upgrading to regenerate geometry and cached 2D projections; other game-data imports can be retained.
+
+Enable experimental **Object Renders** and **Alien Arches** independently in **Settings → Unfinished** (both default off). This reveals **Map layer → Object Renders** and the **Alien arches and links** control under **Map layer → Overlays**, respectively. Disabling a feature hides its controls and stops its active renders. The filled Aurora overlay remains under Overlays. Object lists always use categories. **Settings → Object information** independently controls TechType names, numeric IDs, prefab metadata and source paths. These preferences are shared between map views and saved between launches. Encyclopedia and Events use the same native collapsible category headers as the other screens.
+
+## Automated GitHub releases
+
+Pushing a `v<version>` tag builds native packages on macOS ARM64, macOS Intel, Linux x64 and Windows x64. The tag must match the version in `Cargo.toml`. GitHub publishes the release only after all four builds and package audits succeed, with ZIP downloads, SHA-256 checksums, source code and per-platform audit reports. Failed runs can be rerun from Actions; the Release Atlas workflow also accepts an existing version tag manually.
+
+CI builds SchemaProbe from source using the checksum-pinned upstream AssetStudio archive. TerrainProbe needs the selected game's managed assemblies at compile time, so its architecture-independent authored helper is supplied through a separate `atlas-build-tools-v1` prerelease. Only `TerrainProbe.dll`, its dependencies manifest and runtime configuration are included, with no game DLLs. `distribution/build-tools.json` pins the helper archive checksum and source hashes; CI refuses stale helpers. After changing TerrainProbe, rebuild locally with the game references, audit the three-file helper archive, publish a new tools prerelease, and update that manifest before tagging another application release. Do not upload the game's Managed folder to GitHub.
+
+Only macOS Apple Silicon has been exercised locally. Native CI packaging does not validate game import or interactive graphics/audio on other platforms.

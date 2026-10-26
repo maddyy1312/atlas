@@ -68,3 +68,10 @@ Thumbs.db
 
 # Optional locally extracted terrain materials and textures
 /terrain-colours/
+
+# Independent locally imported map variants
+/map-imports/
+/map-import-work/
+
+# Ephemeral CI extraction tools
+/.release-tools/

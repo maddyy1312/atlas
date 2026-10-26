@@ -1,6 +1,7 @@
 // Authored offline adapter: the selected game's managed mesher supplies terrain geometry.
 // Game assemblies are resolved from the selected installation and are never redistributed.
 using System.Reflection;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
@@ -261,7 +262,23 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
     static readonly Vector3[] MaterialAxes = { new(1,0,0), new(-1,0,0), new(0,1,0), new(0,-1,0), new(0,0,1), new(0,0,-1) };
     int SampleMaterials(string output, string mesh)
     {
-        using var reader = new BinaryReader(new FileStream(mesh, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024));
+        Directory.CreateDirectory(output);
+        using var source = new FileStream(mesh, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024);
+        using var decoded = new MemoryStream();
+        if (mesh.EndsWith(".z", StringComparison.OrdinalIgnoreCase))
+        {
+            using var inflater = new ZLibStream(source, CompressionMode.Decompress, leaveOpen: true);
+            byte[] block = new byte[1024 * 1024]; int count;
+            // ATLAS3D1's per-tile native budget is 10M vertices + 36M indices.
+            const long maximumBytes = 40L + 10000000L * 24 + 36000000L * 4;
+            while ((count = inflater.Read(block, 0, block.Length)) > 0)
+            {
+                if (decoded.Length + count > maximumBytes) throw new InvalidDataException("Terrain tile exceeds bounded decoding budget.");
+                decoded.Write(block, 0, count);
+            }
+            decoded.Position = 0;
+        }
+        using var reader = new BinaryReader(mesh.EndsWith(".z", StringComparison.OrdinalIgnoreCase) ? decoded : source);
         if (reader.BaseStream.Length < 40 || Encoding.ASCII.GetString(reader.ReadBytes(8)) != "ATLAS3D1")
             throw new InvalidDataException("Invalid ATLAS3D1 terrain mesh header.");
         uint vertices = reader.ReadUInt32(), indices = reader.ReadUInt32();
@@ -320,6 +337,28 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
     public static int Run(string[] args)
     {
         var terrain = new Terrain(args[0], args[2]); Directory.CreateDirectory(args[1]);
+        if (args.Length >= 4 && args[3] == "--materials-folder")
+        {
+            if (args.Length != 5) throw new ArgumentException("--materials-folder requires one mesh3d directory.");
+            string folder = Path.GetFullPath(args[4]);
+            terrain.SampleMaterials(args[1], Path.Combine(folder, "terrain.bin"));
+            using var index = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "index.json")));
+            var tiles = new List<object>();
+            if (index.RootElement.TryGetProperty("tiles", out var entries)) foreach (var entry in entries.EnumerateArray())
+            {
+                string key = entry.GetProperty("key").GetString() ?? throw new InvalidDataException("Missing tile key.");
+                if (key != Path.GetFileName(key) || key == "." || key == "..") throw new InvalidDataException("Invalid tile key.");
+                string relative = entry.GetProperty("file").GetString() ?? throw new InvalidDataException("Missing tile path.");
+                string mesh = Path.GetFullPath(Path.Combine(folder, relative));
+                if (!mesh.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new InvalidDataException("Tile escapes mesh directory.");
+                string output = Path.Combine(args[1], "tiles", key);
+                terrain.SampleMaterials(output, mesh);
+                using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "material-sampling.json")));
+                tiles.Add(new { key, file = "tiles/" + key + "/vertex-types.bin", report = report.RootElement.Clone() });
+            }
+            File.WriteAllText(Path.Combine(args[1], "material-sampling-index.json"), JsonSerializer.Serialize(new { version = 1, overview = "material-sampling.json", tiles }, new JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
         if (args.Length >= 4 && args[3] == "--materials")
         {
             if (args.Length != 5) throw new ArgumentException("--materials requires exactly one existing ATLAS3D1 mesh path.");

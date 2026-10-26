@@ -62,6 +62,7 @@ pub struct Encyclopedia {
     data_dir: PathBuf,
     pub save: Option<std::sync::Arc<serde_json::Value>>,
     pub models_enabled: bool,
+    pub display: crate::identifiers::DisplayOptions,
     entries: Vec<Entry>,
     tree: Vec<Node>,
     open: HashSet<usize>,
@@ -85,6 +86,7 @@ impl Encyclopedia {
             data_dir,
             save: None,
             models_enabled: false,
+            display: Default::default(),
             entries: vec![],
             tree: vec![],
             open: HashSet::new(),
@@ -396,9 +398,9 @@ impl Encyclopedia {
                     }
                     ui.add_space(12.0);
                     ui.push_id(&entry.id, |ui| {
-                        acquisition_ui(ui, &entry.details.acquisition);
-                        sections_ui(ui, &entry.details.sections);
-                        if !entry.details.techtypes.is_empty() {
+                        acquisition_ui(ui, &entry.details.acquisition, self.display.file_paths);
+                        sections_ui(ui, &entry.details.sections, self.display);
+                        if self.display.tech_name && !entry.details.techtypes.is_empty() {
                             egui::CollapsingHeader::new("Technical identifiers").show(ui, |ui| {
                                 ui.label(entry.details.techtypes.join(", "));
                             });
@@ -513,7 +515,7 @@ fn source_label(ui: &mut egui::Ui, source: Option<&str>) {
         ui.small("Source").on_hover_text(source);
     }
 }
-fn acquisition_ui(ui: &mut egui::Ui, items: &[Acquisition]) {
+fn acquisition_ui(ui: &mut egui::Ui, items: &[Acquisition], paths: bool) {
     if items.is_empty() {
         return;
     }
@@ -524,7 +526,9 @@ fn acquisition_ui(ui: &mut egui::Ui, items: &[Acquisition]) {
             for item in items {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(&item.method);
-                    source_label(ui, item.source.as_deref());
+                    if paths {
+                        source_label(ui, item.source.as_deref());
+                    }
                 });
                 if !item.description.is_empty() {
                     ui.label(&item.description);
@@ -533,7 +537,11 @@ fn acquisition_ui(ui: &mut egui::Ui, items: &[Acquisition]) {
             }
         });
 }
-fn sections_ui(ui: &mut egui::Ui, sections: &[DetailSection]) {
+fn sections_ui(
+    ui: &mut egui::Ui,
+    sections: &[DetailSection],
+    display: crate::identifiers::DisplayOptions,
+) {
     for (index, section) in sections.iter().enumerate() {
         egui::CollapsingHeader::new(&section.title)
             .id_salt(("entry_details", index))
@@ -546,12 +554,17 @@ fn sections_ui(ui: &mut egui::Ui, sections: &[DetailSection]) {
                     .spacing([24.0, 7.0])
                     .show(ui, |ui| {
                         for row in &section.rows {
+                            if !display.allows_field(&row.label, &row.value) {
+                                continue;
+                            }
                             let response = ui.label(RichText::new(&row.label).weak());
-                            if let Some(source) = &row.source {
+                            if let Some(source) = row.source.as_ref().filter(|_| display.file_paths)
+                            {
                                 response.on_hover_text(source);
                             }
                             let response = ui.label(&row.value);
-                            if let Some(source) = &row.source {
+                            if let Some(source) = row.source.as_ref().filter(|_| display.file_paths)
+                            {
                                 response.on_hover_text(source);
                             }
                             ui.end_row();
@@ -560,11 +573,13 @@ fn sections_ui(ui: &mut egui::Ui, sections: &[DetailSection]) {
                 for note in &section.notes {
                     ui.add_space(5.0);
                     let response = ui.label(&note.text);
-                    if let Some(source) = &note.source {
+                    if let Some(source) = note.source.as_ref().filter(|_| display.file_paths) {
                         response.on_hover_text(source);
                     }
                 }
-                source_label(ui, section.source.as_deref());
+                if display.file_paths {
+                    source_label(ui, section.source.as_deref());
+                }
             });
         ui.add_space(8.0);
     }
@@ -818,21 +833,18 @@ fn tree_ui(
                 children,
             } => {
                 let expanded = open.contains(key);
-                let response = ui.add(
-                    egui::Button::new(format!("{}  {name}", if expanded { "v" } else { ">" }))
-                        .frame(false),
-                );
-                if response.clicked() {
+                let response = egui::CollapsingHeader::new(name)
+                    .id_salt(("encyclopedia_category", key))
+                    .open(Some(expanded))
+                    .show(ui, |ui| {
+                        tree_ui(ui, children, entries, matches, open, selected, save)
+                    });
+                if response.header_response.clicked() {
                     if expanded {
                         open.remove(key);
                     } else {
                         open.insert(*key);
                     }
-                }
-                if expanded {
-                    ui.indent(("encyclopedia_category", key), |ui| {
-                        tree_ui(ui, children, entries, matches, open, selected, save)
-                    });
                 }
             }
         }
@@ -999,12 +1011,12 @@ mod tests {
         click_label(&mut app, &ctx, "Expand all");
         let out = render(&mut app, &ctx, vec![]);
         let text = labels(&out);
-        assert!(text.iter().any(|(s, _)| s == "v Life" || s == "v  Life"));
+        assert!(text.iter().any(|(s, _)| s == "Life"));
         assert!(text.iter().any(|(s, _)| s == "tech:Knife"), "{text:?}");
-        click_label(&mut app, &ctx, "v  Life");
+        click_label(&mut app, &ctx, "Life");
         let out = render(&mut app, &ctx, vec![]);
         let text = labels(&out);
-        assert!(text.iter().any(|(s, _)| s == ">  Life"));
+        assert!(text.iter().any(|(s, _)| s == "Life"));
         assert!(!text.iter().any(|(s, _)| s == "Fish"));
         assert!(text.iter().any(|(s, _)| s == "tech:Knife"), "{text:?}");
         click_label(&mut app, &ctx, "Collapse all");

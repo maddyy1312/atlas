@@ -1,0 +1,105 @@
+name: Release Atlas
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build (for example v1.0.0)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            platform: osx-arm64
+          - runner: macos-15-intel
+            platform: osx-x64
+          - runner: ubuntu-22.04
+            platform: linux-x64
+          - runner: windows-2022
+            platform: win-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Enable Windows C++ tools
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev pkg-config
+      - name: Prepare audited import helpers
+        run: python distribution/prepare_release_ci.py
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: python distribution/package_release.py --platform '${{ matrix.platform }}' --schema-probe-dir .release-tools/schema-probe --terrain-probe-dir .release-tools/terrain-probe --output outputs
+      - name: Sign macOS application and preserve executable permissions
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --deep --sign - outputs/Atlas.app
+          ditto -c -k --keepParent outputs/Atlas.app outputs/Atlas-${{ matrix.platform }}.zip
+      - name: Record checksums and audit
+        run: |
+          python -c "import hashlib,pathlib; p=pathlib.Path('outputs/Atlas-${{ matrix.platform }}.zip'); p.with_suffix('.zip.sha256').write_text(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n')"
+          cp outputs/release-audit.json outputs/audit-${{ matrix.platform }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Atlas-${{ matrix.platform }}
+          path: |
+            outputs/Atlas-${{ matrix.platform }}.zip
+            outputs/Atlas-${{ matrix.platform }}.zip.sha256
+            outputs/audit-${{ matrix.platform }}.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'linux-x64'
+        with:
+          name: Atlas-source
+          path: outputs/Atlas-source.zip
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Publish completed release
+        shell: bash
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Atlas $RELEASE_TAG" --notes "Downloads: macOS Apple Silicon (osx-arm64), macOS Intel (osx-x64), Linux x64, and Windows x64. Extract the complete ZIP before running Atlas. No game assets are included; select your installed Subnautica folder on first launch. Builds are unsigned (macOS uses an ad-hoc signature). Linux requires desktop OpenGL, ALSA, and X11 or Wayland libraries. These packages are built on their native operating systems; game import and interactive UI workflows have not been verified on Windows or Linux."
+          fi
+          gh release upload "$RELEASE_TAG" downloads/* --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest

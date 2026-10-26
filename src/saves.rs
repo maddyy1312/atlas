@@ -39,7 +39,7 @@ impl Saves {
                     "--save",
                     &folder,
                     "--data",
-                    &crate::setup::app_dir().join("data").to_string_lossy(),
+                    &crate::storage::data_dir().to_string_lossy(),
                 ])
                 .output()
                 .map_err(|e| format!("Cannot start the save reader: {e}"))

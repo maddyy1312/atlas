@@ -37,6 +37,7 @@ pub const REQUIRED_FILES: &[&str] = &[
 ];
 #[cfg(test)]
 const PIXELS: usize = 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_CACHE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 struct Store {
@@ -148,26 +149,38 @@ fn read_directory(directory: &Path) -> Result<Store, String> {
     }
     let manifest = directory.join("manifest.json");
     if manifest.exists() {
-        if std::fs::metadata(&manifest)
-            .map_err(|e| format!("Cannot inspect import manifest: {e}"))?
-            .len()
-            > 1024 * 1024
-        {
-            return Err("Import manifest exceeds the supported size".into());
-        }
-        let data =
-            std::fs::read(&manifest).map_err(|e| format!("Cannot read import manifest: {e}"))?;
-        let value: Value =
-            serde_json::from_slice(&data).map_err(|e| format!("Invalid import manifest: {e}"))?;
-        if value["schema_version"].as_u64() != Some(1) {
-            return Err("Unsupported import manifest schema; import the game again".into());
-        }
+        validate_manifest(&manifest)?;
     }
     validate_files(&files)?;
     Ok(Store {
         root: directory.to_path_buf(),
         files,
     })
+}
+/// Only the schema is needed here. Ignore file hashes while streaming rather than
+/// allocating tens of thousands of JSON values for large texture/tile imports.
+fn validate_manifest(path: &Path) -> Result<(), String> {
+    use std::io::{BufReader, Read};
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("Cannot read import manifest: {e}"))?;
+    if file
+        .metadata()
+        .map_err(|e| format!("Cannot inspect import manifest: {e}"))?
+        .len()
+        > MAX_MANIFEST_BYTES
+    {
+        return Err("Import manifest exceeds the supported size".into());
+    }
+    #[derive(Deserialize)]
+    struct Header {
+        schema_version: Option<u64>,
+    }
+    let header: Header = serde_json::from_reader(BufReader::new(file.take(MAX_MANIFEST_BYTES + 1)))
+        .map_err(|e| format!("Invalid import manifest: {e}"))?;
+    if header.schema_version != Some(1) {
+        return Err("Unsupported import manifest schema; import the game again".into());
+    }
+    Ok(())
 }
 fn fail(condition: bool, message: impl Into<String>) -> Result<(), String> {
     if condition {
@@ -569,6 +582,12 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_local_manifest_is_read_without_loading_or_mutating_cache() {
+        if let Some(path) = std::env::var_os("ATLAS_TEST_MANIFEST") {
+            validate_manifest(Path::new(&path)).unwrap();
+        }
+    }
     fn fixture() -> BTreeMap<String, Box<[u8]>> {
         let mut files = BTreeMap::new();
         let mut put = |name: &str, value: Value| {
@@ -798,6 +817,21 @@ mod tests {
             std::fs::write(root.join(name), data).unwrap();
         }
         assert!(validate_directory(&root).is_ok());
+        // Large valid indexes from terrain/material imports must remain readable.
+        let large = serde_json::json!({"schema_version":1,"files":{"unused":{"sha256":"x".repeat(2*1024*1024)}}});
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::to_vec(&large).unwrap(),
+        )
+        .unwrap();
+        assert!(validate_directory(&root).is_ok());
+        let file = std::fs::File::create(root.join("manifest.json")).unwrap();
+        file.set_len(MAX_MANIFEST_BYTES + 1).unwrap();
+        assert!(
+            validate_directory(&root)
+                .unwrap_err()
+                .contains("manifest exceeds")
+        );
         std::fs::write(root.join("manifest.json"), br#"{"schema_version":999}"#).unwrap();
         assert!(
             validate_directory(&root)

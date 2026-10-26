@@ -72,3 +72,63 @@ entire-world timing. A complete new Mini2 terrain import, including export,
 processing, cave grouping, validation and activation, took 32.40 seconds; its next
 validated cached import took 3.68 seconds. The individual processor timings above
 are sequential measurements; the actual import runs those processors together.
+
+## Cave floors and roof clipping
+
+Raw major-cave rasters are upper-surface candidates within coarse game biome
+batches. An upward-facing roof top can therefore appear in those rasters. At
+load time, `maps::load` resolves each candidate against the actual enclosed
+floor/ceiling intervals and biome membership. It selects the lower boundary of
+the matching chamber with the greatest open clearance beneath that candidate,
+rather than a thin crack above the roof. Small-cave views use the same clearance
+preference within their authored cave group. Open cave floors remain supported.
+
+The 2D terrain-texture renderer uploads a nearest-sampled float cut field for
+the selected floor. Its cut lies inside that floor's enclosed air space, so both
+the ceiling underside and the rock surface above it are rejected per fragment.
+The 2D floor remains visible even when it lies below a height slice's marker-height range. A coarse vertex prefilter only removes distant geometry; the fragment cut closes
+the previous leaks at triangle edges and in caves narrower than eight metres.
+Free-camera 3D views retain the matching chamber's floor, walls and ceiling for
+the existing cave-opening controls. This correction uses existing imported
+intervals and does not require a mesh or texture reimport.
+
+Regression tests include stacked chambers and roof cracks. The opt-in macOS GPU
+check renders the major caves, named small caves and a height slice, then checks
+rendered depth against the selected cut field (allowing only adjacent texels at
+floating-point grid boundaries). Set `ATLAS_TEST_DATA`, `ATLAS_TERRAIN_GPU_DATA`
+and `ATLAS_TERRAIN_GPU_OUTPUT`, and run the ignored
+`local_terrain_gpu_renders_full_map` test with `game-data-tests`.
+
+Fixed-resolution loading uses a bounded prefetch queue that is reprioritized from the latest camera snapshot: frustum-visible chunks first, then distance to the view centre. Chunk draws are frustum-culled and ordered front-to-back. Ground textures remain shared across chunks. Distance-based LOD replacement uses a depth-tested stencil coverage pass rather than world-space bounding-box removal; the overview fills uncovered pixels, while a depth-only 16 m transition tolerance accommodates the 8 m overview without exposing deeply buried surfaces. The displayed mesh, picking depth and PNG export are unbiased.
+
+### Shared mesh boundaries
+
+The viewer and PNG exporter weld matching clustering cells from neighbouring
+imported sections when loading detailed meshes. Independently simplified sections
+can assign different centroids to the same cell, causing cracks even with
+distance-based LOD disabled. Positions and normals use a deterministic average
+from the original neighbour data. A bounded boundary-only cache avoids keeping
+neighbour meshes resident. Imported files, vertex ordering, and material bindings
+are preserved; existing imports do not need rebuilding for this correction.
+
+
+## PNG export throughput
+
+The isolated PNG worker parses the profile's detail-material manifest once into a keyed snapshot. Every loaded tile still validates geometry counts/signatures and safe binding paths; texture-free exports skip material lookup entirely. No process-global manifest survives replacement of an import.
+
+Exports use blocks up to 4096 × 1024 pixels, bounded by the OpenGL texture/renderbuffer limits, and stream rows without allocating a full-resolution output image. A 16384-wide export uses a 64 MiB RGBA strip. Prepared, layer-filtered mesh buffers and their material batches are reused in a 256 MiB GPU LRU. Source textures remain shared; seam welding is retained. Tiles entirely behind the output scanline are destroyed instead of evicting useful boundary tiles. The cache is released on completion, error, cancellation and renderer shutdown. The active mesh, framebuffer, CPU decoding and initial palette are additional memory allocations.
+
+The background worker advances multiple mesh steps in a 40 ms work budget, requesting immediate updates while rendering. Individual mesh work can exceed that budget. Status-file writes are throttled to 200 ms. Object projection compositing clips loops to conservative pixel bounds and retains the original half-open world-space coverage tests. Larger blocks also reduce biome-border traversal and synchronous GPU readbacks.
+
+**Fast PNG compression** is enabled by default in the export dialog. It is lossless and usually creates larger files; disable it for the previous balanced compression. Resolution, highest-detail tile selection, depth/biome shading and overlay choices are retained. GPU block-size changes can alter raster edge rounding slightly.
+
+A local before/after check using 128 real Mini2 tiles, terrain textures, grid/borders, Aurora and object projections completed in 8.66 s versus 4.86 s including process/context startup. Fewer than 0.02% of pixels differed; most changed channels differed by at most four levels, with ten larger differences at rendered edges. This is a sample comparison, not a promised speedup for every full map or hardware configuration. Full-detail raster caching and cross-export persistent workers remain possible future optimizations.
+
+
+### Overlapping terrain and crater edges
+
+Terrain material contributions accumulate into a full-precision RGBA floating-point target: RGB contains the weighted colour sum and alpha contains its material-weight sum. A fullscreen resolve normalizes colour before ordinary objects/markers are drawn. Equal-depth overlapping faces therefore cannot clip additive material sums to white. The PNG worker performs the same resolve once after all source meshes for an output block, preserving streaming and mesh reuse. The resolve reasserts its output viewport because the hidden window may have rendered UI between mesh steps. Depth is shared with the resolved colour target, retaining object occlusion and picking.
+
+Type 0 is explicitly **Unavailable source terrain**. It contributes no pale placeholder to texture blending; partially known triangles normalize their valid materials, while entirely unknown fragments remain background. Surface terrain retains authored geometry descending into the Void instead of cutting triangles according to biome labels at the crater rim. Cave-floor/ceiling clipping remains separate.
+
+The two colour targets use approximately 80 MiB at 4096 × 1024 (64 MiB accumulation plus 16 MiB resolved output), plus depth/stencil and mesh/texture resources. They resize with the output block and are released with the renderer. Native graphics regression checks duplicate every material pass to catch over-bright accumulation and render all-unknown triangles to catch pale placeholder leaks. Existing imported data needs no replacement.

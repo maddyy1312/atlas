@@ -1,0 +1,83 @@
+[
+  {
+    "id": "mini2-4m",
+    "source": "mini2",
+    "label": "Mini2 \u00b7 4 m",
+    "detail_numerator": 4,
+    "detail_denominator": 1,
+    "cell_metres": 4.0,
+    "raster_resolution": 1024
+  },
+  {
+    "id": "mini2-2m",
+    "source": "mini2",
+    "label": "Mini2 \u00b7 2 m",
+    "detail_numerator": 2,
+    "detail_denominator": 1,
+    "cell_metres": 2.0,
+    "raster_resolution": 2048
+  },
+  {
+    "id": "mini2-1m",
+    "source": "mini2",
+    "label": "Mini2 \u00b7 1 m",
+    "detail_numerator": 1,
+    "detail_denominator": 1,
+    "cell_metres": 1.0,
+    "raster_resolution": 4096
+  },
+  {
+    "id": "full-4m",
+    "source": "full",
+    "label": "Full Mesh \u00b7 4 m",
+    "detail_numerator": 4,
+    "detail_denominator": 1,
+    "cell_metres": 4.0,
+    "raster_resolution": 1024
+  },
+  {
+    "id": "full-2m",
+    "source": "full",
+    "label": "Full Mesh \u00b7 2 m",
+    "detail_numerator": 2,
+    "detail_denominator": 1,
+    "cell_metres": 2.0,
+    "raster_resolution": 2048
+  },
+  {
+    "id": "full-1m",
+    "source": "full",
+    "label": "Full Mesh \u00b7 1 m",
+    "detail_numerator": 1,
+    "detail_denominator": 1,
+    "cell_metres": 1.0,
+    "raster_resolution": 4096
+  },
+  {
+    "id": "full-half",
+    "source": "full",
+    "label": "Full Mesh \u00b7 1/2 m",
+    "detail_numerator": 1,
+    "detail_denominator": 2,
+    "cell_metres": 0.5,
+    "raster_resolution": 4096
+  },
+  {
+    "id": "full-third",
+    "source": "full",
+    "label": "Full Mesh \u00b7 1/3 m",
+    "detail_numerator": 1,
+    "detail_denominator": 3,
+    "cell_metres": 0.3333333333333333,
+    "raster_resolution": 4096
+  },
+  {
+    "id": "full-quarter",
+    "source": "full",
+    "label": "Full Mesh \u00b7 1/4 m",
+    "detail_numerator": 1,
+    "detail_denominator": 4,
+    "cell_metres": 0.25,
+    "raster_resolution": 4096
+  }
+]

@@ -51,7 +51,7 @@
   {
     "key": "terrain-colours",
     "group": "Map",
-    "label": "Terrain colours and textures",
+    "label": "Terrain Textures",
     "files": [
       "terrain-colours"
     ],
@@ -110,6 +110,40 @@
       "aurora-hazards.json"
     ],
     "requires": []
+  },
+  {
+    "key": "aurora-models",
+    "group": "Map",
+    "label": "Aurora models and textures",
+    "files": [
+      "aurora-models"
+    ],
+    "requires": []
+  },
+  {
+    "key": "base-models",
+    "group": "Map",
+    "label": "Alien and Degasi base models",
+    "files": [
+      "base-models"
+    ],
+    "requires": [
+      "metadata.json",
+      "objects.bin"
+    ]
+  },
+  {
+    "key": "object-models",
+    "group": "Map",
+    "label": "Wreck, lifepod and static prop models",
+    "files": [
+      "object-models"
+    ],
+    "requires": [
+      "metadata.json",
+      "objects.bin",
+      "catalog.json"
+    ]
   },
   {
     "key": "sea-treader",

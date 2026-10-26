@@ -151,12 +151,23 @@ def matrix(position,rotation,scale):
 def multiply(a,b):return [[sum(a[r][k]*b[k][c] for k in range(4)) for c in range(4)] for r in range(4)]
 def cross(a,b):return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
 
-def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None):
+def lod_identity(tid,transforms,names,parents,root):
+    """Group equivalent renderer paths and choose the best *available* LOD."""
+    chain=[];levels=[]
+    while tid and tid!=root:
+        name=names.get(int(transforms[tid]['m_GameObject']['m_PathID']),'')
+        match=re.search(r'(?:^|[_\s])lod[_\s]?(\d+)(?:$|[_\s])',name,re.I)
+        if match:levels.append(int(match[1]));name=name[:match.start()]+name[match.end():]
+        if name:chain.append(name.lower())
+        tid=parents.get(tid,0)
+    return tuple(reversed(chain)),max(levels,default=0)
+
+def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,root_override=None):
     """Resolve renderer -> mesh and transform links; reject ambiguous serialized identities."""
     assets=index(folder);byid={};components=[];root=None;source=None
     for ident,name,kind,src,path in assets:byid.setdefault(ident,[]).append((name,kind,src,path))
     primary=(folder/'primary-source').read_text() if (folder/'primary-source').is_file() else None
-    root,source=prefab_root([r for r in assets if r[3]==primary] if primary else assets,tech,numeric)
+    root,source=root_override or prefab_root([r for r in assets if r[3]==primary] if primary else assets,tech,numeric)
     if root is None:return None
     transforms={};go_transform={};names={};parents={};renderers={}
     for ident,name,kind,src,path in assets:
@@ -172,8 +183,10 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None):
             components.append(d)
     root_transform=go_transform.get(root)
     if root_transform is None:return None
+    state_path=folder/'render-state.json'
+    state=json.loads(state_path.read_text()).get(source,{}) if state_path.is_file() else {}
     root_data=transforms[root_transform]
-    world={root_transform:matrix({},root_data['m_LocalRotation'],root_data['m_LocalScale'])}
+    world={root_transform:matrix({}, {'W':1}, {'X':1,'Y':1,'Z':1}) if root_override else matrix({},root_data['m_LocalRotation'],root_data['m_LocalScale'])}
     def resolve(tid,seen=None):
         if tid in world:return world[tid]
         seen=set() if seen is None else seen
@@ -181,18 +194,39 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None):
         seen.add(tid);parent=resolve(parents[tid],seen)
         if parent is None:return None
         t=transforms[tid];world[tid]=multiply(parent,matrix(t['m_LocalPosition'],t['m_LocalRotation'],t['m_LocalScale']));return world[tid]
+    material_visibility={}
+    def surface_visible(pointer):
+        from model_materials import technical_surface
+        if not pointer or not pointer.get('m_PathID'):return False
+        key=(pointer.get('m_FileID',0),pointer['m_PathID'])
+        if key not in material_visibility:
+            target=source if not key[0] else (links or {}).get((source,key[0]))
+            docs=[a for a in byid.get(key[1],[]) if a[1]=='Material' and a[2]==target and a[3]]
+            doc=json.loads(docs[0][3].read_text()) if len(docs)==1 else {}
+            material_visibility[key]=not technical_surface(doc.get('m_Name',pointer.get('Name','')),doc.get('m_Shader',{}).get('Name',''))
+        return material_visibility[key]
+    def renderer_active(component):
+        go=int(component['m_GameObject']['m_PathID']);renderer=renderers.get(go,{})
+        if state.get(str(renderer.get('m_PathID')),{}).get('enabled') is False:return False
+        tid=go_transform.get(go)
+        while tid and tid!=root_transform:
+            if state.get(str(transforms[tid]['m_GameObject']['m_PathID']),{}).get('active') is False:return False
+            tid=parents.get(tid,0)
+        return True
+    best_lod={}
+    for component in components:
+        tid=go_transform.get(int(component['m_GameObject']['m_PathID']))
+        if tid is not None and resolve(tid) is not None and renderer_active(component):
+            key,level=lod_identity(tid,transforms,names,parents,root_transform)
+            best_lod[key]=min(best_lod.get(key,level),level)
     mesh_index=json.loads((folder/'mesh-index.json').read_text()) if (folder/'mesh-index.json').is_file() else None
     vertices=[];faces=[];surface=[]
     for d in components:
         go=int(d['m_GameObject']['m_PathID']);tid=go_transform.get(go);transform=resolve(tid)
         if transform is None:continue
-        # Higher LOD copies overlap LOD0. Their hierarchy names are authored in the prefab.
-        chain=tid;skip=False
-        while chain and chain!=root_transform:
-            name=names.get(int(transforms[chain]['m_GameObject']['m_PathID']),'')
-            if re.search(r'(?:^|[_\s])lod[_\s]?[1-9](?:$|[_\s])',name,re.I):skip=True;break
-            chain=parents.get(chain,0)
-        if skip:continue
+        if not renderer_active(d):continue
+        key,level=lod_identity(tid,transforms,names,parents,root_transform)
+        if level!=best_lod[key]:continue
         fileid=d['m_Mesh'].get('m_FileID',0);mesh_source=source if fileid==0 else (links or {}).get((source,fileid))
         meshid=int(d['m_Mesh']['m_PathID']);choices=[a for a in byid.get(meshid,[]) if a[1]=='Mesh' and a[2]==mesh_source]
         if len(choices)!=1:continue
@@ -201,6 +235,7 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None):
         points=[];uvs=[];base=len(vertices);submesh=0;groups=[]
         renderer=renderers.get(go,{})
         materials=renderer.get('m_Materials',[])
+        if root_override and (not renderer or not materials):continue
         material=None
         for line in source_mesh.read_text().splitlines():
             if line.startswith('v '):
@@ -210,12 +245,16 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None):
                 points.append(p)
             elif line.startswith('vt '):uvs.append([float(x) for x in line.split()[1:3]])
             elif line.startswith('g '):
-                groups.append(line);submesh=len(groups)-1
+                groups.append(line)
+                if root_override:
+                    suffix=re.search(r'_(\d+)$',line.split(maxsplit=1)[1]);submesh=int(suffix[1]) if suffix else 0
+                else:submesh=len(groups)-1
             elif line.startswith('f '):
                 tokens=[t.split('/') for t in line.split()[1:]]
                 ids=[int(t[0])-1 for t in tokens]
                 uv_ids=[int(t[1])-1 if len(t)>1 and t[1] else -1 for t in tokens]
                 material=materials[min(submesh,len(materials)-1)] if materials else None
+                if root_override and not surface_visible(material):continue
                 for j in range(1,len(ids)-1):
                     face=[ids[0],ids[j+1],ids[j]] # Restore winding after reversing X.
                     if any(i<0 or i>=len(points) for i in face):raise ValueError('Invalid model face')
@@ -225,6 +264,22 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None):
                         surface.append({'uv':[uvs[uv_ids[k]] if 0<=uv_ids[k]<len(uvs) else [0.,0.] for k in corners], 'material':material,'source':source})
         vertices.extend(points)
     if not faces:return None
+    if root_override:
+        # Large placed facilities reuse vertices across submeshes. Compact unused
+        # OBJ vertices and accumulate normals in native arrays rather than Python loops.
+        import numpy as np
+        points=np.asarray(vertices,dtype=np.float32);triangles=np.asarray(faces,dtype=np.uint32)
+        used,inverse=np.unique(triangles,return_inverse=True);points=points[used];triangles=inverse.reshape((-1,3)).astype(np.uint32)
+        if len(points)>4000000 or len(triangles)>2000000:raise ValueError('Static facility exceeds viewing budget')
+        normals=np.zeros_like(points);t=points[triangles];n=np.cross(t[:,1]-t[:,0],t[:,2]-t[:,0])
+        for corner in range(3):np.add.at(normals,triangles[:,corner],n)
+        normals/=np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1e-10)
+        bounds=[*points.min(axis=0).tolist(),*points.max(axis=0).tolist()];output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_bytes(b'ATLAS3D1'+struct.pack('<II6f',len(points),triangles.size,*bounds)+np.concatenate([points,normals],axis=1).astype('<f4').tobytes()+triangles.astype('<u4').tobytes())
+        if appearance is not None:
+            from extract_model_textures import material_bindings
+            appearance.update(material_bindings(assets,links or {},surface,output))
+        return {'vertices':len(points),'triangles':len(triangles),'source':'Static prefab geometry; root transform replaced by authored world-instance TRS.'}
     if len(vertices)>1000000 or len(faces)>2000000:raise ValueError('Preview model exceeds viewing budget')
     normals=[[0.,0.,0.] for _ in vertices]
     for face in faces:

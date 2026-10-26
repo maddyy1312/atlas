@@ -1,0 +1,10 @@
+{
+  "repository": "maddyy1312/atlas",
+  "tag": "atlas-build-tools-v1",
+  "asset": "Atlas-TerrainProbe.zip",
+  "sha256": "73740a31bda8965f837103e8ced36f66210305812baa7575d5cac43807886be3",
+  "source_sha256": {
+    "importer/TerrainProbe/Program.cs": "b08a3367d4578e3db7e117d36da057137ae7e5036e2b0adfbd3845fee687833b",
+    "importer/TerrainProbe/TerrainProbe.csproj": "6203bed07a7180587f4f3240a5ca0c308ec76f537f593506bee4dbb1ee2b4d25"
+  }
+}

@@ -5,7 +5,11 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -86,7 +90,9 @@ pub fn normalize_game(input: &Path) -> Result<PathBuf, String> {
     candidates.into_iter().find(|p| p.join("Managed/Assembly-CSharp.dll").is_file() && p.join("StreamingAssets/SNUnmanagedData/prefabs.db").is_file()).ok_or_else(|| "This folder does not contain the supported Subnautica game files. Select the game installation, Subnautica_Data, or the Subnautica app. The import currently needs the original game's managed Unity build.".into())
 }
 enum Message {
+    Started,
     Log(String),
+    Progress(f32),
     Folder(Option<String>),
     Finished(Result<(), String>),
 }
@@ -98,10 +104,12 @@ enum ImportMode {
     Crafting,
     Events,
     Section(String),
+    Profile(crate::map_imports::Request),
 }
 impl ImportMode {
     fn title(&self) -> &'static str {
         match self {
+            Self::Profile(_) => "Map Imports",
             Self::Section(_) => "Import game data",
             Self::Full => "Set up Atlas",
             Self::Encyclopedia => "Import encyclopedia",
@@ -111,6 +119,9 @@ impl ImportMode {
     }
     fn description(&self) -> &'static str {
         match self {
+            Self::Profile(_) => {
+                "Import or remove one independently saved map. Other saved maps and core data are preserved."
+            }
             Self::Section(_) => {
                 "Select your installed Subnautica game. Only the selected dataset is replaced."
             }
@@ -130,6 +141,7 @@ impl ImportMode {
     }
     fn argument(&self) -> Option<&'static str> {
         match self {
+            Self::Profile(_) => None,
             Self::Section(_) => Some("--section"),
             Self::Full => None,
             Self::Encyclopedia => Some("--encyclopedia-only"),
@@ -145,10 +157,42 @@ struct ImportOptions {
     dotnet: String,
     terrain_resolution: u32,
     terrain_full: bool,
+    setup_maps: std::collections::BTreeSet<String>,
+    setup_textures: std::collections::BTreeSet<String>,
+    setup_sections: std::collections::BTreeSet<String>,
     download: bool,
     root: PathBuf,
     home: PathBuf,
+    data: PathBuf,
     mode: ImportMode,
+    cancel_file: PathBuf,
+}
+struct QueuedImport {
+    options: ImportOptions,
+    sender: mpsc::Sender<Message>,
+    context: egui::Context,
+    cancelled: Arc<AtomicBool>,
+}
+// Every extraction writes shared staging/cache files: run one job at a time.
+fn import_queue() -> &'static mpsc::Sender<QueuedImport> {
+    static QUEUE: OnceLock<mpsc::Sender<QueuedImport>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<QueuedImport>();
+        thread::spawn(move || {
+            while let Ok(job) = receiver.recv() {
+                let result = if job.cancelled.load(Ordering::Acquire) {
+                    Err("Queued import cancelled.".into())
+                } else {
+                    let _ = job.sender.send(Message::Started);
+                    job.context.request_repaint();
+                    run_import(job.options, &job.sender)
+                };
+                let _ = job.sender.send(Message::Finished(result));
+                job.context.request_repaint();
+            }
+        });
+        sender
+    })
 }
 pub struct Setup {
     game: String,
@@ -158,8 +202,14 @@ pub struct Setup {
     dotnet: String,
     terrain_resolution: u32,
     terrain_full: bool,
+    setup_maps: std::collections::BTreeSet<String>,
+    setup_textures: std::collections::BTreeSet<String>,
+    setup_sections: std::collections::BTreeSet<String>,
     download: bool,
     running: bool,
+    queued: bool,
+    cancelled: Arc<AtomicBool>,
+    cancel_file: PathBuf,
     cancelling: bool,
     picking: bool,
     logs: VecDeque<String>,
@@ -167,19 +217,27 @@ pub struct Setup {
     receiver: mpsc::Receiver<Message>,
     sender: mpsc::Sender<Message>,
     pub ready: bool,
+    pub back_requested: bool,
+    started: Option<std::time::Instant>,
+    progress: f32,
 }
 impl Setup {
     pub fn new(error: Option<String>) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
-            game: std::fs::read(app_dir().join("data/manifest.json"))
+            game: std::fs::read(app_dir().join("import-path.json"))
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|value| {
-                    value
-                        .get("source_game")
-                        .and_then(|p| p.as_str())
-                        .map(str::to_owned)
+                .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
+                .or_else(|| {
+                    std::fs::read(crate::storage::data_dir().join("manifest.json"))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                        .and_then(|value| {
+                            value
+                                .get("source_game")
+                                .and_then(|p| p.as_str())
+                                .map(str::to_owned)
+                        })
                 })
                 .unwrap_or_default(),
             mode: ImportMode::Full,
@@ -188,8 +246,20 @@ impl Setup {
             dotnet: String::new(),
             terrain_resolution: 2048,
             terrain_full: false,
+            setup_maps: ["mini2-2m".into()].into_iter().collect(),
+            setup_textures: ["mini2-2m".into()].into_iter().collect(),
+            setup_sections: [
+                "encyclopedia".into(),
+                "crafting".into(),
+                "event-entries".into(),
+            ]
+            .into_iter()
+            .collect(),
             download: true,
             running: false,
+            queued: false,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_file: PathBuf::new(),
             cancelling: false,
             picking: false,
             logs: VecDeque::new(),
@@ -197,6 +267,9 @@ impl Setup {
             receiver,
             sender,
             ready: false,
+            back_requested: false,
+            started: None,
+            progress: 0.,
         }
     }
     pub fn encyclopedia_import() -> Self {
@@ -221,6 +294,88 @@ impl Setup {
         }
         setup
     }
+    pub fn profile_import(request: crate::map_imports::Request) -> Self {
+        let mut setup = Self::new(None);
+        setup.mode = ImportMode::Profile(request);
+        setup
+    }
+    pub fn changed_profile(&self) -> Option<String> {
+        if let ImportMode::Profile(request) = &self.mode {
+            Some(request.id.clone())
+        } else {
+            None
+        }
+    }
+    pub fn start_saved(&mut self, ctx: &egui::Context) -> bool {
+        self.start(ctx);
+        self.running
+    }
+    fn start(&mut self, ctx: &egui::Context) {
+        if matches!(self.mode, ImportMode::Full) && self.setup_maps.is_empty() {
+            self.error = Some("Select at least one map import.".into());
+            return;
+        }
+        let deletion =
+            matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete");
+        let game = if deletion {
+            Ok(PathBuf::new())
+        } else {
+            normalize_game(Path::new(&self.game))
+        };
+        match game {
+            Err(error) => self.error = Some(error),
+            Ok(game) => {
+                if !deletion {
+                    let _ = std::fs::create_dir_all(app_dir());
+                    if let Ok(bytes) = serde_json::to_vec(&self.game) {
+                        let _ = std::fs::write(app_dir().join("import-path.json"), bytes);
+                    }
+                }
+                self.running = true;
+                self.queued = true;
+                self.cancelled = Arc::new(AtomicBool::new(false));
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                self.cancel_file = app_dir().join(format!(
+                    "import-{}-{}.cancel",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                self.error = None;
+                self.logs.clear();
+                self.cancelling = false;
+                let options = ImportOptions {
+                    game,
+                    terrain_resolution: self.terrain_resolution,
+                    terrain_full: self.terrain_full,
+                    setup_maps: self.setup_maps.clone(),
+                    setup_textures: self.setup_textures.clone(),
+                    setup_sections: self.setup_sections.clone(),
+                    python: self.python.clone(),
+                    assetstudio: self.assetstudio.clone(),
+                    dotnet: self.dotnet.clone(),
+                    download: self.download,
+                    root: resources(),
+                    home: app_dir(),
+                    data: crate::storage::data_dir(),
+                    mode: self.mode.clone(),
+                    cancel_file: self.cancel_file.clone(),
+                };
+                if import_queue()
+                    .send(QueuedImport {
+                        options,
+                        sender: self.sender.clone(),
+                        context: ctx.clone(),
+                        cancelled: self.cancelled.clone(),
+                    })
+                    .is_err()
+                {
+                    self.running = false;
+                    self.queued = false;
+                    self.error = Some("Import queue is unavailable.".into());
+                }
+            }
+        }
+    }
     pub fn changes_map(&self) -> bool {
         match &self.mode {
             ImportMode::Full => true,
@@ -233,7 +388,9 @@ impl Setup {
     }
     pub fn cancel(&self) {
         if self.running {
-            let _ = std::fs::write(app_dir().join("import.cancel"), b"cancel");
+            self.cancelled.store(true, Ordering::Release);
+            let _ = std::fs::create_dir_all(app_dir());
+            let _ = std::fs::write(&self.cancel_file, b"cancel");
         }
     }
     fn push(&mut self, line: String) {
@@ -242,9 +399,22 @@ impl Setup {
         }
         self.logs.push_back(line);
     }
-    pub fn ui(&mut self, ctx: &egui::Context) {
+    pub fn poll(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
+                Message::Started => {
+                    self.queued = false;
+                    self.started = Some(std::time::Instant::now());
+                    self.progress = 0.;
+                }
+                Message::Progress(value) => {
+                    // Sub-imports can restart their own progress counter. Re-estimate
+                    // the current phase instead of carrying a stale rate across phases.
+                    if value + 0.01 < self.progress {
+                        self.started = Some(std::time::Instant::now());
+                    }
+                    self.progress = value.clamp(0., 1.);
+                }
                 Message::Log(line) => self.push(line),
                 Message::Folder(path) => {
                     self.picking = false;
@@ -254,6 +424,8 @@ impl Setup {
                 }
                 Message::Finished(result) => {
                     self.running = false;
+                    self.queued = false;
+                    let _ = std::fs::remove_file(&self.cancel_file);
                     self.cancelling = false;
                     match result {
                         Ok(()) => self.ready = true,
@@ -262,7 +434,150 @@ impl Setup {
                 }
             }
         }
+    }
+    fn estimate(&self) -> (f64, f64) {
+        let options = crate::map_imports::options();
+        let mut result = (0., 0.);
+        let mut add = |estimate: (f64, f64)| {
+            result.0 += estimate.0;
+            result.1 += estimate.1;
+        };
+        match &self.mode {
+            ImportMode::Profile(request) => {
+                if request.action == "delete" {
+                    return (0., 1.);
+                }
+                for o in &options {
+                    if request.id == "all" || request.id == o.id {
+                        let (bytes, time) = crate::estimates::map(
+                            o.cell_metres,
+                            o.source == "full",
+                            request.part != "mesh",
+                        );
+                        add(if request.part == "textures" {
+                            (bytes * 0.45, time * 0.6)
+                        } else {
+                            (bytes, time)
+                        });
+                    }
+                }
+            }
+            ImportMode::Full => {
+                add((160. * 1_048_576., 120.));
+                for o in &options {
+                    if self.setup_maps.contains(&o.id) {
+                        add(crate::estimates::map(
+                            o.cell_metres,
+                            o.source == "full",
+                            self.setup_textures.contains(&o.id),
+                        ));
+                    }
+                }
+                for key in &self.setup_sections {
+                    add(section_estimate(key));
+                }
+            }
+            ImportMode::Section(key) => add(section_estimate(key)),
+            ImportMode::Encyclopedia => add(section_estimate("encyclopedia")),
+            ImportMode::Crafting => add(section_estimate("crafting")),
+            ImportMode::Events => add(section_estimate("event-entries")),
+        }
+        result
+    }
+    pub fn has_activity(&self) -> bool {
+        self.running || !self.logs.is_empty() || self.error.is_some() || self.ready
+    }
+    pub fn label(&self) -> String {
+        let title = match &self.mode {
+            ImportMode::Profile(request) => {
+                let name = crate::map_imports::options()
+                    .into_iter()
+                    .find(|o| o.id == request.id)
+                    .map(|o| o.label)
+                    .unwrap_or_else(|| "All map imports".into());
+                format!("{name} · {} · {}", request.part, request.action)
+            }
+            ImportMode::Section(key) => crate::data_manager::parts()
+                .into_iter()
+                .find(|p| p.key == *key)
+                .map(|p| p.label)
+                .unwrap_or_else(|| key.clone()),
+            _ => self.mode.title().into(),
+        };
+        let status = if self.running {
+            if self.cancelled.load(Ordering::Acquire) {
+                "Cancelling"
+            } else if self.queued {
+                "Queued"
+            } else {
+                "Importing"
+            }
+        } else if self.error.is_some() {
+            "Stopped"
+        } else {
+            "Complete"
+        };
+        let eta = if self.running && !self.queued {
+            self.started
+                .map(|t| format!(" · {}", crate::estimates::remaining(t, self.progress)))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        format!("{status} · {title}{eta}")
+    }
+    pub fn footer(&self) -> (String, f32, String, String) {
+        let label = self.label();
+        let (status, info) = label.split_once(" · ").unwrap_or((&label, ""));
+        let info = info
+            .split(" · ~")
+            .next()
+            .unwrap_or(info)
+            .split(" · Estimating")
+            .next()
+            .unwrap_or(info)
+            .to_owned();
+        let info = if self.running {
+            self.logs
+                .back()
+                .map(|message| format!("{info} · {message}"))
+                .unwrap_or(info)
+        } else {
+            info
+        };
+        let remaining = if self.running && !self.queued {
+            self.started
+                .map(|t| crate::estimates::remaining(t, self.progress))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        (
+            status.into(),
+            if self.running {
+                self.progress
+            } else if self.error.is_some() {
+                0.
+            } else {
+                1.
+            },
+            info,
+            remaining,
+        )
+    }
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        self.poll();
+        if !self.running
+            && !self.ready
+            && self.error.is_none()
+            && self.logs.is_empty()
+            && matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete")
+        {
+            self.start(ctx);
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
+            if ui.button("Back").clicked() { self.back_requested = true; }
+            ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(self.mode.title());
                 ui.label(self.mode.description());
@@ -277,7 +592,39 @@ impl Setup {
                             thread::spawn(move || {let _=tx.send(Message::Folder(pick_folder()));ctx.request_repaint();});
                         }
                     });
-                    if matches!(self.mode, ImportMode::Full) || matches!(&self.mode, ImportMode::Section(key) if ["terrain", "mesh3d", "map", "all"].contains(&key.as_str())) {
+                    if matches!(self.mode, ImportMode::Full) {
+                        ui.separator(); ui.strong("Maps");
+                        ui.weak("Select one or more meshes. Textures are optional and require the matching mesh.");
+                        for (source, heading) in [("mini2", "Mini2"), ("full", "Full Mesh")] {
+                            ui.label(heading);
+                            for option in crate::map_imports::options().into_iter().filter(|o| o.source == source) {
+                                ui.horizontal(|ui| {
+                                    ui.add_sized([180., 22.], egui::Label::new(&option.label));
+                                    let mut mesh = self.setup_maps.contains(&option.id);
+                                    if ui.checkbox(&mut mesh, "Mesh").changed() {
+                                        if mesh { self.setup_maps.insert(option.id.clone()); }
+                                        else { self.setup_maps.remove(&option.id); self.setup_textures.remove(&option.id); }
+                                    }
+                                    let mut textures = self.setup_textures.contains(&option.id);
+                                    if ui.checkbox(&mut textures, "Textures").changed() {
+                                        if textures { self.setup_textures.insert(option.id.clone()); self.setup_maps.insert(option.id.clone()); }
+                                        else { self.setup_textures.remove(&option.id); }
+                                    }
+                                });
+                                let (bytes, time) = crate::estimates::map(option.cell_metres, option.source == "full", self.setup_textures.contains(&option.id));
+                                ui.weak(crate::estimates::range(bytes, time));
+                            }
+                        }
+                        ui.separator(); ui.strong("Other data");
+                        for (key, label) in [("encyclopedia", "Encyclopedia entries, images, models and textures"),
+                            ("crafting", "Crafting recipes and icons"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music (requires the complete installed game)")] {
+                            let mut selected = self.setup_sections.contains(key);
+                            if ui.checkbox(&mut selected, label).changed() {
+                                if selected { self.setup_sections.insert(key.into()); if key == "audio" { self.setup_sections.insert("event-entries".into()); } } else { self.setup_sections.remove(key); if key == "event-entries" { self.setup_sections.remove("audio"); } }
+                            }
+                        }
+                        ui.separator();
+                    } else if matches!(&self.mode, ImportMode::Section(key) if ["terrain", "mesh3d", "map", "all"].contains(&key.as_str())) {
                         egui::ComboBox::from_label("Terrain source")
                             .selected_text(if self.terrain_full { "Full-resolution terrain" } else { "Scanner mesh (Mini2)" })
                             .show_ui(ui, |ui| {
@@ -307,29 +654,33 @@ impl Setup {
                         });
                         ui.label(egui::RichText::new("ILSpy's desktop app and MCP server are not required. The importer uses an assembly-reading helper locally.").small().weak());
                     });
-                    if ui.button("Import game data").clicked() {
-                        match normalize_game(Path::new(&self.game)) {
-                            Err(error)=>self.error=Some(error),
-                            Ok(game)=>{
-                                self.running=true;self.error=None;self.logs.clear();self.cancelling=false;
-                                let options=ImportOptions {game,terrain_resolution:self.terrain_resolution,terrain_full:self.terrain_full,python:self.python.clone(),assetstudio:self.assetstudio.clone(),dotnet:self.dotnet.clone(),download:self.download,root:resources(),home:app_dir(),mode:self.mode.clone()};
-                                let tx=self.sender.clone();let ctx=ctx.clone();
-                                thread::spawn(move || {let result=run_import(options,&tx);let _=tx.send(Message::Finished(result));ctx.request_repaint();});
-                            }
-                        }
+                    let action = match &self.mode {
+                        ImportMode::Profile(request) if request.action == "delete" => "Delete selected map data",
+                        ImportMode::Profile(_) => "Start selected map import",
+                        _ => "Import game data",
+                    };
+                    if let ImportMode::Profile(request) = &self.mode {
+                        let label = crate::map_imports::options().into_iter().find(|o| o.id == request.id).map(|o| o.label).unwrap_or_else(|| "All map imports".into());
+                        ui.label(format!("{} · {} · {}", label, request.part, request.action));
                     }
+                    let (bytes, seconds) = self.estimate();
+                    ui.weak(crate::estimates::range(bytes, seconds));
+                    ui.weak("Rough estimates; first-time tool downloads and disk speed can increase time.");
+                    if ui.button(action).clicked() { self.start(ctx); }
+
                 });
                 if self.running {
+                    if let Some(started) = self.started { ui.label(crate::estimates::remaining(started, self.progress)); ui.add(egui::ProgressBar::new(self.progress).show_percentage()); }
                     if let Some(message) = self.logs.back() { ui.label(message); }
-                    ui.horizontal(|ui| {ui.spinner();ui.label(if self.cancelling {"Cancelling after the current tool step…"} else {"Preparing local data. First import can take several minutes."});});
+                    ui.horizontal(|ui| {ui.spinner();ui.label(if self.cancelling {"Cancelling after the current tool step…"} else if self.queued {"Queued — waiting for the current import."} else {"Preparing local data. First import can take several minutes."});});
                     if ui.add_enabled(!self.cancelling,egui::Button::new("Cancel import")).clicked() {
-                        match std::fs::write(app_dir().join("import.cancel"),b"cancel") {Ok(())=>self.cancelling=true,Err(e)=>self.error=Some(format!("Could not request cancellation: {e}"))}
+                        self.cancel(); self.cancelling=true;
                     }
                     ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 }
                 if let Some(error)=&self.error { ui.colored_label(egui::Color32::LIGHT_RED,error); }
                 ui.separator();
-                ui.label(egui::RichText::new(format!("Private data folder: {}",app_dir().display())).small().weak());
+                ui.label(egui::RichText::new(format!("Imported data folder: {}",crate::storage::data_dir().display())).small().weak());
                 ui.label(egui::RichText::new("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.").small().weak());
                 ui.collapsing("Import log", |ui| {egui::ScrollArea::vertical().max_height(300.0).stick_to_bottom(true).show(ui,|ui| {for line in &self.logs {ui.monospace(line);}});});
             });
@@ -364,6 +715,13 @@ fn run_command(
                 .and_then(|v| v.as_str())
                 .unwrap_or(&line);
             let _ = tx.send(Message::Log(message.into()));
+            if let Some(progress) = event
+                .get("progress")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+            {
+                let _ = tx.send(Message::Progress(progress as f32));
+            }
             events.push(event);
         } else {
             let _ = tx.send(Message::Log(line));
@@ -387,14 +745,27 @@ fn run_command(
 }
 fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), String> {
     std::fs::create_dir_all(&options.home).map_err(|e| e.to_string())?;
-    let cancel = options.home.join("import.cancel");
+    let cancel = options.cancel_file.clone();
     if cancel.exists() {
-        std::fs::remove_file(&cancel).map_err(|e| e.to_string())?;
+        return Err("Import cancelled.".into());
     }
     let bootstrap = options.root.join("distribution/bootstrap_tools.py");
     let importer = options.root.join("importer/import_game.py");
     if !bootstrap.is_file() || !importer.is_file() {
         return Err("Atlas's importer resources are missing. Use the complete application package, not the executable by itself.".into());
+    }
+    if let ImportMode::Profile(request) = &options.mode
+        && request.action == "delete"
+    {
+        let mut command = Command::new(&options.python);
+        command
+            .arg("-u")
+            .arg(&importer)
+            .arg("--output")
+            .arg(options.data.clone());
+        profile_arguments(&mut command, request);
+        run_command(&mut command, tx)?;
+        return Ok(());
     }
     let mut command = Command::new(&options.python);
     command
@@ -452,35 +823,78 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
         .arg("--game")
         .arg(options.game)
         .arg("--output")
-        .arg(options.home.join("data"))
+        .arg(options.data.clone())
         .arg("--tool-config")
         .arg(config)
         .arg("--cancel-file")
         .arg(&cancel);
+    if matches!(options.mode, ImportMode::Full) {
+        command.arg("--setup-maps").arg(
+            options
+                .setup_maps
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        command.arg("--setup-textures").arg(
+            options
+                .setup_textures
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        command.arg("--setup-sections").arg(
+            options
+                .setup_sections
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
     if let Some(argument) = options.mode.argument() {
         command.arg(argument);
         if let ImportMode::Section(key) = &options.mode {
             command.arg(key);
         }
     }
+    if let ImportMode::Profile(request) = &options.mode {
+        profile_arguments(&mut command, request);
+    }
     run_command(&mut command, tx)?;
-    if !options.home.join("data/manifest.json").is_file() {
+    if !options.data.join("manifest.json").is_file() {
         return Err("The importer finished without publishing a complete data manifest.".into());
     }
     Ok(())
 }
+fn profile_arguments(command: &mut Command, request: &crate::map_imports::Request) {
+    command
+        .arg("--map-profile")
+        .arg(&request.id)
+        .arg("--profile-part")
+        .arg(&request.part)
+        .arg("--profile-action")
+        .arg(&request.action);
+}
 fn pick_folder() -> Option<String> {
-    pick_directory(false)
+    pick_directory(0)
 }
 pub fn pick_save_folder() -> Option<String> {
-    pick_directory(true)
+    pick_directory(1)
 }
-fn pick_directory(save: bool) -> Option<String> {
+pub fn pick_data_folder() -> Option<String> {
+    pick_directory(2)
+}
+fn pick_directory(purpose: u8) -> Option<String> {
     #[cfg(target_os = "macos")]
     let result = Command::new("osascript")
         .args([
             "-e",
-            if save {
+            if purpose == 2 {
+                "POSIX path of (choose folder with prompt \"Select Atlas game data storage folder\")"
+            } else if purpose == 1 {
                 "POSIX path of (choose folder with prompt \"Select a Subnautica save slot folder\")"
             } else {
                 "POSIX path of (choose folder with prompt \"Select your Subnautica installation\")"
@@ -488,13 +902,15 @@ fn pick_directory(save: bool) -> Option<String> {
         ])
         .output();
     #[cfg(target_os="windows")]
-    let result=Command::new("powershell.exe").args(["-NoProfile","-STA","-Command", if save { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
+    let result=Command::new("powershell.exe").args(["-NoProfile","-STA","-Command", if purpose == 2 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select Atlas game data storage folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else if purpose == 1 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let result = Command::new("zenity")
         .args([
             "--file-selection",
             "--directory",
-            if save {
+            if purpose == 2 {
+                "--title=Select Atlas game data storage folder"
+            } else if purpose == 1 {
                 "--title=Select a Subnautica save slot folder"
             } else {
                 "--title=Select your Subnautica installation"
@@ -520,10 +936,20 @@ mod tests {
     #[test]
     fn terrain_detail_is_available_for_full_and_terrain_imports_only() {
         for (mode, visible, source_visible) in [
-            (ImportMode::Full, true, true),
+            (ImportMode::Full, false, false),
             (ImportMode::Section("terrain".into()), true, true),
             (ImportMode::Section("mesh3d".into()), false, true),
             (ImportMode::Crafting, false, false),
+            (
+                ImportMode::Profile(crate::map_imports::Request {
+                    background: false,
+                    id: "mini2-1m".into(),
+                    part: "mesh".into(),
+                    action: "import".into(),
+                }),
+                false,
+                false,
+            ),
         ] {
             let mut setup = Setup::new(None);
             setup.mode = mode;
@@ -545,6 +971,113 @@ mod tests {
             assert!(!setup.terrain_full);
             assert_eq!(setup.terrain_resolution, 2048);
         }
+    }
+    #[test]
+    fn initial_checklist_mesh_texture_dependency_is_interactive() {
+        let mut setup = Setup::new(None);
+        let ctx = egui::Context::default();
+        let render = |setup: &mut Setup, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500., 2400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            )
+        };
+        render(&mut setup, vec![]);
+        let output = render(&mut setup, vec![]);
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!labels.iter().any(|(s, _)| s == "Terrain source"
+            || s == "Terrain import detail"
+            || s == "Show Map Imports"));
+        assert_eq!(labels.iter().filter(|(s, _)| s == "Mesh").count(), 9);
+        assert_eq!(labels.iter().filter(|(s, _)| s == "Textures").count(), 9);
+        let click = |setup: &mut Setup, label: &str| {
+            let output = render(setup, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            render(
+                setup,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            render(
+                setup,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        };
+        assert!(!setup.setup_maps.contains("mini2-4m"));
+        click(&mut setup, "Textures");
+        assert!(setup.setup_maps.contains("mini2-4m"));
+        assert!(setup.setup_textures.contains("mini2-4m"));
+        click(&mut setup, "Mesh");
+        assert!(!setup.setup_maps.contains("mini2-4m"));
+        assert!(!setup.setup_textures.contains("mini2-4m"));
+        assert!(setup.setup_maps.contains("mini2-2m"));
+        assert!(setup.setup_textures.contains("mini2-2m"));
+    }
+    #[test]
+    fn profile_requests_have_exact_cli_and_preserve_core_reload_boundary() {
+        let request = crate::map_imports::Request {
+            background: false,
+            id: "full-quarter".into(),
+            part: "textures".into(),
+            action: "reimport".into(),
+        };
+        let setup = Setup::profile_import(request.clone());
+        assert!(!setup.changes_map());
+        assert_eq!(setup.changed_profile().as_deref(), Some("full-quarter"));
+        let mut command = Command::new("python");
+        profile_arguments(&mut command, &request);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--map-profile",
+                "full-quarter",
+                "--profile-part",
+                "textures",
+                "--profile-action",
+                "reimport"
+            ]
+        );
     }
     #[test]
     fn setup_receives_progress_and_errors_without_loading_a_map() {
@@ -598,4 +1131,23 @@ mod tests {
 
 pub fn local_python() -> String {
     python_default(&resources())
+}
+
+/// Conservative planning baselines for optional import families (not measured sizes).
+fn section_estimate(key: &str) -> (f64, f64) {
+    let (mb, seconds) = match key {
+        "audio" | "event-audio" => (500., 600.),
+        "encyclopedia" => (1500., 900.),
+        "aurora-models" => (90., 180.),
+        "base-models" => (1900., 900.),
+        "object-models" => (2500., 1200.),
+        key if key.contains("model") => (900., 600.),
+        key if key.contains("texture") => (600., 480.),
+        key if key.contains("icon") || key.contains("image") => (100., 120.),
+        "crafting" => (40., 90.),
+        "event-entries" | "events" => (5., 60.),
+        "terrain" | "mesh3d" | "map" | "all" => (500., 600.),
+        _ => (25., 60.),
+    };
+    (mb * 1_048_576., seconds)
 }

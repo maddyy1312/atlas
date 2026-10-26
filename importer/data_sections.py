@@ -59,6 +59,9 @@ def staged_hashes(ready,source,previous):
  import hashlib
  result={}
  for path in sorted(ready.rglob('*')):
+  # Saved maps own profile.json and their own mesh/material indexes. Do not
+  # duplicate those entries in every unrelated core-data update.
+  if path.relative_to(ready).parts[0]=='map-imports':continue
   if not path.is_file() or path.name=='manifest.json':continue
   name=path.relative_to(ready).as_posix();old=source/name;stat=path.stat();entry=previous.get(name)
   same=old.is_file() and old.stat().st_ino==stat.st_ino and old.stat().st_dev==stat.st_dev
@@ -70,7 +73,7 @@ def cleanup_import_work(scratch,build):
  """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
  import shutil
  work=build/'work';data=build/'data'
- reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures','terrain-cache'))
+ reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models'))
  if not reusable:
   shutil.rmtree(scratch);return
  def prune(folder,keep):
@@ -81,7 +84,7 @@ def cleanup_import_work(scratch,build):
    else:path.unlink()
  prune(scratch,{'build','source-fingerprint.json','import.log'})
  prune(build,{'work','data'})
- prune(work,{'encyclopedia-prefabs','encyclopedia-textures','terrain-cache'})
+ prune(work,{'encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models'})
  prune(work/'encyclopedia-prefabs',{'bundle-cache','parsed-prefabs','parsed-models'})
  prune(work/'encyclopedia-textures',{'texture-batches','bindings'})
  # Cached parsed records point at these immutable geometry outputs on reimport.

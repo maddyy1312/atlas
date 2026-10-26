@@ -28,10 +28,12 @@ class TerrainCache:
         metadata = json.loads((self.output/'metadata.json').read_text())
         inputs = dict(version=VERSION, source=kind, mesh_only=mesh_only,
                       resolution=None if mesh_only else width,
+                      mesh_detail=getattr(importer.args,'mesh_detail',8),tiled_mesh=getattr(importer.args,'tiled_mesh',False),
                       origin=metadata['origin'], world_size=metadata['world_size'])
         tools = importer.build/'tools'
         names = ['build_view_mesh.cpp', 'terrain_mesh_io.h','extract_full_terrain.py']
         inputs['driver']=digest(Path(__file__).with_name('import_game.py'))
+        if getattr(importer.args,'tiled_mesh',False):inputs['profile_driver']=digest(Path(__file__).with_name('map_profiles.py'))
         if not mesh_only:
             names += ['raster_mesh_depth.cpp', 'raster_cave_intervals.cpp',
                       'build_small_caves.cpp', 'build_small_caves.py']
@@ -98,7 +100,7 @@ class TerrainCache:
         temporary.mkdir()
         try:
             files = {}
-            for name in self.required+[n for n in self.extras if (self.output/n).is_file()]:
+            for name in list(dict.fromkeys(self.required+[n for n in self.extras if (self.output/n).is_file()]+[p.relative_to(self.output).as_posix() for p in (self.output/'mesh3d').rglob('*') if p.is_file()])):
                 source = self.output/name;target = temporary/name
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(source,target)
@@ -108,6 +110,6 @@ class TerrainCache:
             temporary.replace(self.entry)
             # Bound disk use when trying different sources and qualities.
             entries = sorted((p for p in self.root.iterdir() if p.is_dir() and (p/'cache.json').is_file()),key=lambda p:p.stat().st_mtime,reverse=True)
-            for old in entries[2:]:shutil.rmtree(old)
+            for old in entries[12:]:shutil.rmtree(old)
         finally:
             if temporary.exists():shutil.rmtree(temporary)

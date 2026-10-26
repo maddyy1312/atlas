@@ -3,9 +3,10 @@
 use eframe::egui;
 use serde::Deserialize;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
     thread,
 };
 #[derive(Clone, Deserialize)]
@@ -17,22 +18,30 @@ pub struct Part {
     #[serde(default)]
     pub requires: Vec<String>,
 }
+fn catalog() -> &'static [Part] {
+    static CATALOG: OnceLock<Vec<Part>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("../distribution/data-sections.json"))
+            .expect("Authored dataset catalog")
+    })
+}
 pub fn parts() -> Vec<Part> {
-    serde_json::from_str(include_str!("../distribution/data-sections.json"))
-        .expect("Authored dataset catalog")
+    catalog().to_vec()
 }
 // Map datasets are loaded together; replacing one invalidates the current in-memory map.
 pub fn affects_map(key: &str) -> bool {
     key == "all"
         || key == "map"
-        || !matches!(key, "mesh3d" | "terrain-colours")
-            && parts().iter().any(|p| p.key == key && p.group == "Map")
+        || !matches!(
+            key,
+            "mesh3d" | "terrain-colours" | "aurora-models" | "base-models" | "object-models"
+        ) && catalog().iter().any(|p| p.key == key && p.group == "Map")
 }
 fn owned(key: &str) -> Vec<String> {
-    parts()
-        .into_iter()
+    catalog()
+        .iter()
         .filter(|p| key == "all" || p.key == key || p.group.to_lowercase() == key)
-        .flat_map(|p| p.files)
+        .flat_map(|p| p.files.clone())
         .collect()
 }
 fn size(path: &Path) -> (u64, u64) {
@@ -52,11 +61,81 @@ fn size(path: &Path) -> (u64, u64) {
         .map(|e| size(&e.path()))
         .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
 }
-fn status(root: &Path, key: &str) -> (u64, u64) {
-    owned(key)
-        .iter()
-        .map(|p| size(&root.join(p)))
-        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+/// One immutable filesystem summary. Shared directories are counted once, then
+/// reused for section totals and every subsequent UI frame.
+struct Snapshot {
+    root: PathBuf,
+    sizes: BTreeMap<String, (u64, u64)>,
+    present: BTreeSet<String>,
+    terrain: Option<String>,
+}
+impl Snapshot {
+    fn read(root: &Path) -> Self {
+        let catalog = parts();
+        let paths: BTreeSet<_> = catalog
+            .iter()
+            .flat_map(|p| p.files.iter().chain(&p.requires))
+            .cloned()
+            .collect();
+        let present = paths
+            .iter()
+            .filter(|p| root.join(p).exists())
+            .cloned()
+            .collect();
+        let sizes = catalog
+            .iter()
+            .flat_map(|p| &p.files)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|p| {
+                let value = size(&root.join(&p));
+                (p, value)
+            })
+            .collect();
+        #[derive(Deserialize)]
+        struct Manifest {
+            terrain: Option<Terrain>,
+        }
+        #[derive(Deserialize)]
+        struct Terrain {
+            source: Option<String>,
+            pixel_metres: Option<f64>,
+        }
+        // Ignore the potentially large hash index rather than building a JSON tree.
+        let terrain = std::fs::File::open(root.join("manifest.json"))
+            .ok()
+            .and_then(|file| {
+                use std::io::Read;
+                serde_json::from_reader::<_, Manifest>(std::io::BufReader::new(
+                    file.take(64 * 1024 * 1024),
+                ))
+                .ok()
+            })
+            .and_then(|manifest| manifest.terrain)
+            .and_then(|terrain| {
+                let source = match terrain.source.as_deref() {
+                    Some("CompiledOctreesCache/LOD0") => "Full-resolution terrain",
+                    Some("WorldMeshes/Mini2") => "Scanner mesh (Mini2)",
+                    _ => "Terrain",
+                };
+                terrain
+                    .pixel_metres
+                    .map(|metres| format!("{source} · {metres} m grid"))
+            });
+        Self {
+            root: root.to_path_buf(),
+            sizes,
+            present,
+            terrain,
+        }
+    }
+    fn status(&self, key: &str) -> (u64, u64) {
+        owned(key)
+            .iter()
+            .filter_map(|p| self.sizes.get(p))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
 }
 fn amount(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -69,20 +148,63 @@ pub enum Action {
     Restart,
     Import(String),
     Delete(String),
+    Profile(crate::map_imports::Request),
 }
 #[derive(Default)]
 pub struct Manager {
     confirm: Option<(String, String)>,
+    snapshot: Option<Snapshot>,
+    status_receiver: Option<mpsc::Receiver<Snapshot>>,
+    status_dirty: bool,
     worker: Option<mpsc::Receiver<(String, Result<(), String>)>>,
     pub message: Option<String>,
+    pub imports_busy: bool,
 }
 impl Manager {
+    pub fn invalidate(&mut self) {
+        self.status_dirty = true;
+    }
+    fn refresh_status(&mut self, ctx: &egui::Context, root: &Path) {
+        if let Some(snapshot) = self
+            .status_receiver
+            .as_ref()
+            .and_then(|r| r.try_recv().ok())
+        {
+            self.status_receiver = None;
+            if snapshot.root == root {
+                self.snapshot = Some(snapshot);
+            }
+        }
+        let needs_read = self.status_dirty || self.snapshot.as_ref().is_none_or(|s| s.root != root);
+        if needs_read && self.status_receiver.is_none() {
+            self.status_dirty = false;
+            let (tx, rx) = mpsc::channel();
+            self.status_receiver = Some(rx);
+            let root = root.to_path_buf();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Snapshot::read(&root));
+                ctx.request_repaint();
+            });
+        }
+        if self.status_receiver.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+    fn cached_status(&self, root: &Path, key: &str) -> (u64, u64) {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.root == root)
+            .map(|s| s.status(key))
+            .unwrap_or_default()
+    }
     pub fn is_busy(&self) -> bool {
         self.worker.is_some()
     }
     pub fn poll(&mut self) -> Option<(String, Result<(), String>)> {
         let result = self.worker.as_ref()?.try_recv().ok()?;
         self.worker = None;
+        self.invalidate();
         self.message = Some(match &result.1 {
             Ok(()) => {
                 "Imported data deleted. Your saved plans, pins and checklists were kept.".into()
@@ -122,18 +244,21 @@ impl Manager {
         label: &str,
         requires: &[String],
     ) -> Option<Action> {
-        let (count, bytes) = status(root, key);
+        let snapshot = self.snapshot.as_ref().filter(|s| s.root == root);
+        let (count, bytes) = self.cached_status(root, key);
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(label);
-            ui.weak(if count == 0 {
+            ui.weak(if snapshot.is_none() {
+                "Calculating…".into()
+            } else if count == 0 {
                 "Not imported".into()
             } else {
                 format!(
                     "{}{count} files · {}",
                     if owned(key).iter().any(|n| !n.ends_with("icons.json")
                         && !n.ends_with("event-audio.json")
-                        && !root.join(n).exists())
+                        && snapshot.is_some_and(|s| !s.present.contains(n)))
                     {
                         "Partial · "
                     } else {
@@ -142,9 +267,12 @@ impl Manager {
                     amount(bytes)
                 )
             });
-            let missing: Vec<_> = requires.iter().filter(|n| !root.join(n).exists()).collect();
+            let missing: Vec<_> = requires
+                .iter()
+                .filter(|n| snapshot.is_none_or(|s| !s.present.contains(*n)))
+                .collect();
             let button = ui.add_enabled(
-                self.worker.is_none() && missing.is_empty(),
+                self.worker.is_none() && snapshot.is_some() && missing.is_empty(),
                 egui::Button::new(if count == 0 {
                     "Import…"
                 } else {
@@ -159,7 +287,7 @@ impl Manager {
             }
             if ui
                 .add_enabled(
-                    self.worker.is_none() && count > 0,
+                    self.worker.is_none() && !self.imports_busy && count > 0,
                     egui::Button::new("Delete…"),
                 )
                 .clicked()
@@ -169,35 +297,43 @@ impl Manager {
         });
         if key == "terrain" && count > 0 {
             // Show what is actually cached; grid resolution and source geometry are independent.
-            if let Some(terrain) = std::fs::read(root.join("manifest.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|value| value.get("terrain").cloned())
-            {
-                let source = match terrain["source"].as_str() {
-                    Some("CompiledOctreesCache/LOD0") => "Full-resolution terrain",
-                    Some("WorldMeshes/Mini2") => "Scanner mesh (Mini2)",
-                    _ => "Terrain",
-                };
-                if let Some(metres) = terrain["pixel_metres"].as_f64() {
-                    ui.weak(format!("{source} · {metres} m grid"));
-                }
+            if let Some(terrain) = snapshot.and_then(|s| s.terrain.as_ref()) {
+                ui.weak(terrain);
             }
         }
         action
     }
     pub fn ui(&mut self, ctx: &egui::Context, root: &Path, restart: bool) -> Option<Action> {
+        self.refresh_status(ctx, root);
         let mut action = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Game data");
-            ui.weak(root.display().to_string());
+            ui.horizontal(|ui| {
+                ui.weak(root.display().to_string());
+                if ui
+                    .add_enabled(
+                        self.status_receiver.is_none(),
+                        egui::Button::new("Refresh sizes"),
+                    )
+                    .clicked()
+                {
+                    self.invalidate();
+                    ctx.request_repaint();
+                }
+                if self.status_receiver.is_some() {
+                    ui.spinner();
+                }
+            });
             if let Some(message) = &self.message {
                 ui.label(message);
             }
             if restart {
                 ui.label("Restart Atlas to load changed map data.");
                 if ui
-                    .add_enabled(!self.is_busy(), egui::Button::new("Restart Atlas"))
+                    .add_enabled(
+                        !self.is_busy() && !self.imports_busy,
+                        egui::Button::new("Restart Atlas"),
+                    )
                     .clicked()
                 {
                     action = Some(Action::Restart);
@@ -212,6 +348,12 @@ impl Manager {
                     egui::CollapsingHeader::new(group)
                         .default_open(true)
                         .show(ui, |ui| {
+                            if group == "Map"
+                                && let Some(request) =
+                                    crate::map_imports::panel(ui, root, self.is_busy())
+                            {
+                                action = Some(Action::Profile(request));
+                            }
                             let key = group.to_lowercase();
                             if let Some(a) = self.row(ui, root, &key, "Entire section", &[]) {
                                 action = Some(a)
@@ -229,10 +371,10 @@ impl Manager {
         });
         if let Some((key, label)) = self.confirm.clone() {
             egui::Window::new("Delete imported data?").collapsible(false).resizable(false).show(ctx,|ui|{
-   ui.label(format!("Delete {label} ({})?",amount(status(root,&key).1)));ui.label("Saved plans, pins and checklists are kept.");
+   ui.label(format!("Delete {label} ({})?",amount(self.cached_status(root,&key).1)));ui.label("Saved plans, pins and checklists are kept.");
    if affects_map(&key){ui.label("The map will be unavailable until its missing datasets are imported again.");}
    ui.horizontal(|ui|{if ui.button("Cancel").clicked(){self.confirm=None;}
-if ui.button("Delete data").clicked(){self.confirm=None;action=Some(Action::Delete(key));}});
+if ui.add_enabled(!self.imports_busy, egui::Button::new("Delete data")).clicked(){self.confirm=None;action=Some(Action::Delete(key));}});
   });
         }
         if self.worker.is_some() {
@@ -245,6 +387,77 @@ if ui.button("Delete data").clicked(){self.confirm=None;action=Some(Action::Dele
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_cache_is_reused_until_invalidated_then_refreshes_in_background() {
+        let root = std::env::temp_dir().join(format!("atlas-manager-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("recipes.json"), b"[]").unwrap();
+        let ctx = egui::Context::default();
+        let mut manager = Manager {
+            snapshot: Some(Snapshot::read(&root)),
+            ..Default::default()
+        };
+        assert_eq!(manager.cached_status(&root, "recipes"), (1, 2));
+        std::fs::remove_file(root.join("recipes.json")).unwrap();
+        for _ in 0..5 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                manager.ui(ctx, &root, false);
+            });
+        }
+        assert_eq!(manager.cached_status(&root, "recipes"), (1, 2));
+        assert!(
+            manager.status_receiver.is_none(),
+            "Redraw must not rescan files"
+        );
+        manager.invalidate();
+        manager.refresh_status(&ctx, &root);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while manager.status_receiver.is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            manager.refresh_status(&ctx, &root);
+        }
+        assert!(manager.status_receiver.is_none());
+        assert_eq!(manager.cached_status(&root, "recipes"), (0, 0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[ignore = "requires an explicitly selected local data folder for timing"]
+    fn local_game_data_redraw_timing() {
+        let root =
+            PathBuf::from(std::env::var_os("ATLAS_MANAGER_DATA").expect("Set ATLAS_MANAGER_DATA"));
+        let start = std::time::Instant::now();
+        let snapshot = Snapshot::read(&root);
+        eprintln!("One-time background inventory: {:?}", start.elapsed());
+        let mut manager = Manager {
+            snapshot: Some(snapshot),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let render = |manager: &mut Manager| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1450., 930.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    manager.ui(ctx, &root, false);
+                },
+            )
+        };
+        render(&mut manager);
+        let start = std::time::Instant::now();
+        for _ in 0..60 {
+            render(&mut manager);
+        }
+        eprintln!(
+            "Cached Game data redraw: {:?} average",
+            start.elapsed() / 60
+        );
+        assert!(manager.status_receiver.is_none());
+    }
     #[test]
     fn manager_is_available_without_map_and_shows_delete_confirmation() {
         let root = std::env::temp_dir().join(format!("atlas-manager-ui-{}", std::process::id()));

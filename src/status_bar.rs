@@ -1,0 +1,108 @@
+//! Shared single-line job layout: left-hand progress and right-hand actions.
+use eframe::egui;
+pub fn row(
+    ui: &mut egui::Ui,
+    running: bool,
+    status: &str,
+    progress: f32,
+    info: &str,
+    remaining: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+) {
+    let height = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            // Actions reserve their natural width before the information takes the remainder.
+            actions(ui);
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width().max(0.), height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if running {
+                        ui.spinner();
+                    } else {
+                        ui.label("•");
+                    }
+                    ui.label(status);
+                    ui.add(
+                        egui::ProgressBar::new(progress.clamp(0., 1.))
+                            .desired_width(110.)
+                            .show_percentage(),
+                    );
+                    let eta_width = if remaining.is_empty() { 0. } else { 180. };
+                    ui.add_sized(
+                        [(ui.available_width() - eta_width).max(0.), height],
+                        egui::Label::new(info).truncate(),
+                    );
+                    if !remaining.is_empty() {
+                        ui.add_sized(
+                            [ui.available_width().max(0.), height],
+                            egui::Label::new(remaining).truncate(),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn job_status_and_actions_fit_one_line_in_order() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 120.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    row(
+                        ui,
+                        true,
+                        "Exporting PNG",
+                        0.5,
+                        "Map detail information",
+                        "~10s remaining",
+                        |ui| {
+                            ui.button("Cancel").clicked();
+                            ui.button("View Queue").clicked();
+                        },
+                    );
+                });
+            },
+        );
+        let find = |name: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == name => Some(text.pos),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing status text {name}"))
+        };
+        let status = find("Exporting PNG");
+        let progress = find("50%");
+        let info = find("Map detail information");
+        let eta = find("~10s remaining");
+        let view = find("View Queue");
+        let cancel = find("Cancel");
+        assert!(
+            status.x < progress.x
+                && progress.x < info.x
+                && info.x < eta.x
+                && eta.x < view.x
+                && view.x < cancel.x
+        );
+        assert!(cancel.x > 1150.);
+        assert!((status.y - cancel.y).abs() < 5.);
+    }
+}

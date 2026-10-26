@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
 
 
 def line_reader(process, messages):
@@ -60,7 +61,10 @@ def extract(args):
         consumers = [start([binary, '-', args.tags, args.output, args.resolution])
                      for binary in (args.depth_rasterizer, args.cave_rasterizer) if binary]
         if getattr(args, 'view_builder', None):
-            consumers.append(start([args.view_builder, '-', args.output/'mesh3d', '8']))
+            command = [args.view_builder, '-', args.output/'mesh3d', '8']
+            if getattr(args, 'mesh_detail', None) is not None:
+                command += ['--tiles', args.output/'mesh3d'/'tiles', '--detail', args.mesh_detail]
+            consumers.append(start(command))
         workers = min(getattr(args, 'workers', 1), len(args.batch.split(';'))) if args.batch else getattr(args, 'workers', 1)
         generators = []
         for worker in range(workers):
@@ -92,6 +96,18 @@ def extract(args):
                     reply = receive(consumer, replies)
                     if reply != {'consumed': str(mesh)}:
                         raise RuntimeError('Terrain rasterizer did not acknowledge the current batch.')
+                if getattr(args, 'mesh_detail', None) is not None:
+                    # Compress before releasing the batch: disk use is bounded by one
+                    # uncompressed detail tile plus the retained source worker batches.
+                    tile = args.output/'mesh3d'/'tiles'/(mesh.stem+'.bin')
+                    if tile.exists():
+                        target = tile.with_suffix('.bin.z')
+                        compressor = zlib.compressobj(1)
+                        with tile.open('rb') as source, target.open('wb') as compressed:
+                            for block in iter(lambda: source.read(1024*1024), b''):
+                                compressed.write(compressor.compress(block))
+                            compressed.write(compressor.flush())
+                        tile.unlink()
                 mesh.unlink()
                 count += 1
                 triangles += record['triangles'] - g['triangles']
@@ -110,6 +126,13 @@ def extract(args):
                 raise RuntimeError('Unexpected terrain rasterizer completion output.')
         if count == 0:
             raise RuntimeError('No full-resolution terrain batches were extracted.')
+        if getattr(args, 'mesh_detail', None) is not None:
+            index_path = args.output/'mesh3d'/'index.json'
+            index = json.loads(index_path.read_text())
+            for tile in index.get('tiles', []):
+                tile['file'] += '.z'
+                tile['compression'] = 'zlib'
+            index_path.write_text(json.dumps(index, separators=(',', ':'))+'\n')
         report = dict(source='CompiledOctreesCache', mesher='selected-game VoxelandChunk.BuildMesh',
                       lod=0, voxel_metres=1, batches=count, triangles=triangles,
                       resolution=args.resolution, temporary_batches_retained=0,workers=workers,
@@ -136,6 +159,8 @@ def parser():
     for name in ('game', 'helper', 'metadata', 'tags', 'output', 'work', 'depth-rasterizer', 'cave-rasterizer'):
         result.add_argument('--' + name, type=Path, required=name not in ('depth-rasterizer','cave-rasterizer'))
     result.add_argument('--view-builder', type=Path)
+    result.add_argument('--mesh-detail', type=float, choices=(4,2,1,.5,1/3,.25),
+                        help='Retain bounded source tiles at this clustering interval, alongside the 8m overview')
     result.add_argument('--dotnet', required=True)
     result.add_argument('--resolution', type=int, choices=(1024, 2048, 4096), default=2048)
     result.add_argument('--workers',type=int,choices=range(1,9),default=min(4,max(1,(os.cpu_count() or 2)//2)),

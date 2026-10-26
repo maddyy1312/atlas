@@ -32,7 +32,7 @@ def rows(folder):
 class BundleCache:
     def __init__(self,root,bundles,assetstudio,dotnet,managed,schema_probe):
         self.root=root;self.bundles=bundles;self.assetstudio=assetstudio;self.dotnet=dotnet;self.managed=managed;self.schema_probe=schema_probe
-        self.entries={};self.groups=[]
+        self.entries={};self.groups=[];self.render_states={}
     def run(self,source,destination,options,log):
         from extract_encyclopedia_prefabs import stage_bundle
         stage=destination.parent/'bundles';stage.mkdir(parents=True,exist_ok=True)
@@ -55,6 +55,10 @@ class BundleCache:
                 stage=folder/'bundles';mapping=folder/'sources.json'
                 with log.open('a') as stream:subprocess.run([str(self.dotnet),str(self.schema_probe),'--asset-references',str(self.assetstudio.parent/'AssetStudio.dll'),str(mapping),str(stage)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=stream,stderr=stream,check=True)
                 marker.write_text(json.dumps({'bundles':[p.name for p in group]})+'\n')
+            state_file=folder/'render-state-v1.json'
+            if self.schema_probe and not state_file.is_file():
+                with (folder/'export.log').open('a') as stream:
+                    subprocess.run([str(self.dotnet),str(self.schema_probe),'--model-render-state',str(self.assetstudio.parent/'AssetStudio.dll'),str(state_file),str(folder/'bundles')],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=stream,stderr=stream,check=True)
             items=rows(folder/'info');dump=folder/'dump';assets=[];meshes={}
             dumps={(p.parent.name,p.stem):p for p in dump.rglob('*.txt')}
             geometry={(p.parent.name,p.stem):p for p in (folder/'meshes').rglob('*.obj')}
@@ -67,6 +71,7 @@ class BundleCache:
             return group,folder,assets,meshes,containers,json.loads((folder/'sources.json').read_text())
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             for n,(group,folder,assets,meshes,containers,links) in enumerate(pool.map(export,groups),1):
+                if (folder/'render-state-v1.json').is_file():self.render_states.update(json.loads((folder/'render-state-v1.json').read_text()))
                 data=(assets,meshes,links,containers)
                 for path in group:self.entries[path.name]=data
                 self.groups.append(folder)
@@ -84,6 +89,7 @@ class BundleCache:
         folder.mkdir(parents=True,exist_ok=True)
         primary=next((src for path,src in containers.items() if prefab and path.endswith('/'+prefab.lower())),None)
         if primary:(folder/'primary-source').write_text(primary)
+        (folder/'render-state.json').write_text(json.dumps({primary:self.render_states.get(primary,{})}))
         ordered=sorted(assets.values(),key=lambda row:row[3]!=primary)
         (folder/'asset-index.json').write_text(json.dumps(ordered))
         (folder/'mesh-index.json').write_text(json.dumps(meshes))

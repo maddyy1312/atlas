@@ -72,7 +72,6 @@ pub struct Data {
     pub materials: Vec<Material>,
     pub images: Vec<(String, image::RgbaImage)>,
 }
-#[cfg(test)]
 pub fn signature(data: &[u8]) -> String {
     let mut h = 0xcbf29ce484222325u64;
     for b in data {
@@ -218,7 +217,108 @@ pub fn load(root: &Path, nv: usize, ni: usize) -> Result<Data, String> {
         images,
     })
 }
+/// Immutable, per-export manifest. Keep geometry validation per tile while parsing
+/// the multi-megabyte catalogue only once. No global cache can outlive an import.
+#[derive(Deserialize)]
+struct TileReport {
+    vertex_count: usize,
+    index_count: usize,
+    geometry_signature: String,
+}
+#[derive(Deserialize)]
+struct TileBinding {
+    key: String,
+    file: String,
+    report: TileReport,
+}
+pub struct TileMaterials {
+    directory: std::path::PathBuf,
+    entries: std::collections::HashMap<String, TileBinding>,
+}
+impl TileMaterials {
+    pub fn open(root: &Path) -> Result<Option<Self>, String> {
+        let dir = root.join("terrain-colours");
+        let path = dir.join("material-sampling-index.json");
+        if !path.is_file() {
+            return if dir.join("index.json").is_file() {
+                Err("Fine terrain texture bindings are missing; import this profile's textures again".into())
+            } else {
+                Ok(None)
+            };
+        }
+        if path.metadata().map_err(|e| e.to_string())?.len() > 16 * 1024 * 1024 {
+            return Err("Detail material index exceeds its size budget".into());
+        }
+        #[derive(Deserialize)]
+        struct Index {
+            version: u32,
+            tiles: Vec<TileBinding>,
+        }
+        let data: Index = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        if data.version != 1 {
+            return Err("Unsupported detail material index".into());
+        }
+        let mut entries = std::collections::HashMap::with_capacity(data.tiles.len());
+        for tile in data.tiles {
+            if entries.insert(tile.key.clone(), tile).is_some() {
+                return Err("Duplicate tile material key".into());
+            }
+        }
+        Ok(Some(Self {
+            directory: dir.canonicalize().map_err(|e| e.to_string())?,
+            entries,
+        }))
+    }
+    pub fn types(
+        &self,
+        key: &str,
+        nv: usize,
+        ni: usize,
+        signature: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let entry = self
+            .entries
+            .get(key)
+            .ok_or("Fine terrain texture binding is missing for this tile")?;
+        let report = &entry.report;
+        if report.vertex_count != nv
+            || report.index_count != ni
+            || report.geometry_signature != signature
+        {
+            return Err("Detail material geometry signature or counts do not match".into());
+        }
+        let name = &entry.file;
+        if Path::new(name)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("Invalid detail material path".into());
+        }
+        let dir = &self.directory;
+        let path = dir.join(name).canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(dir)
+            || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() != nv as u64
+        {
+            return Err("Invalid detail material type size or path".into());
+        }
+        Ok(Some(std::fs::read(path).map_err(|e| e.to_string())?))
+    }
+}
+pub fn load_tile_types(
+    root: &Path,
+    key: &str,
+    nv: usize,
+    ni: usize,
+    signature: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    match TileMaterials::open(root)? {
+        Some(index) => index.types(key, nv, ni, signature),
+        None => Ok(None),
+    }
+}
 pub struct Gpu {
+    shared_textures: bool,
     pub elements: glow::Buffer,
     type_buffer: glow::Buffer,
     white_texture: glow::Texture,
@@ -291,6 +391,7 @@ impl Gpu {
                 textures.push((name, t));
             }
             Ok(Self {
+                shared_textures: false,
                 elements,
                 type_buffer,
                 white_texture,
@@ -301,6 +402,20 @@ impl Gpu {
             })
         }
     }
+    /// Tile instances own geometry attributes only; all texture handles belong to the overview.
+    pub fn shared(gl: &glow::Context, palette: &Self, types: Vec<u8>) -> Result<Self, String> {
+        let mut gpu = Self::new(
+            gl,
+            Data {
+                types,
+                materials: palette.materials.clone(),
+                images: Vec::new(),
+            },
+        )?;
+        gpu.textures = palette.textures.clone();
+        gpu.shared_textures = true;
+        Ok(gpu)
+    }
     pub fn update(&mut self, gl: &glow::Context, faces: impl Iterator<Item = [u32; 3]>) {
         let mut lookup = [0usize; 256];
         for (i, m) in self.materials.iter().enumerate() {
@@ -310,7 +425,10 @@ impl Gpu {
         for f in faces {
             let kinds = f.map(|v| self.types[v as usize]);
             for j in 0..3 {
-                if kinds[..j].contains(&kinds[j]) {
+                // Type zero explicitly means unavailable source terrain. Its
+                // pale placeholder must not leak into crater walls or exports.
+                // The resolve pass renormalizes the remaining valid weights.
+                if kinds[j] == 0 || kinds[..j].contains(&kinds[j]) {
                     continue;
                 }
                 for v in f {
@@ -428,8 +546,10 @@ impl Gpu {
             gl.delete_buffer(self.elements);
             gl.delete_buffer(self.type_buffer);
             gl.delete_texture(self.white_texture);
-            for (_, t) in self.textures {
-                gl.delete_texture(t);
+            if !self.shared_textures {
+                for (_, t) in self.textures {
+                    gl.delete_texture(t);
+                }
             }
         }
     }
@@ -437,6 +557,34 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tile_manifest_snapshot_keeps_validation_without_reparsing() {
+        let root = std::env::temp_dir().join(format!("atlas-tile-manifest-{}", std::process::id()));
+        let dir = root.join("terrain-colours");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("types.bin"), [1, 2, 3]).unwrap();
+        let entry = serde_json::json!({"key":"a","file":"types.bin","report":{"vertex_count":3,"index_count":3,"geometry_signature":"abc"}});
+        let path = dir.join("material-sampling-index.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({"version":1,"tiles":[entry.clone()]}).to_string(),
+        )
+        .unwrap();
+        let index = TileMaterials::open(&root).unwrap().unwrap();
+        // The already-loaded snapshot must not touch the multi-MB manifest again.
+        std::fs::write(&path, "not JSON").unwrap();
+        assert_eq!(index.types("a", 3, 3, "abc").unwrap(), Some(vec![1, 2, 3]));
+        assert!(index.types("a", 3, 3, "changed").is_err());
+        assert!(index.types("a", 2, 3, "abc").is_err());
+        assert!(index.types("missing", 3, 3, "abc").is_err());
+        std::fs::write(
+            &path,
+            serde_json::json!({"version":1,"tiles":[entry.clone(),entry]}).to_string(),
+        )
+        .unwrap();
+        assert!(TileMaterials::open(&root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn fingerprint_is_standard_fnv1a() {
         assert_eq!(signature(b"hello"), "a430d84680aabd0b");

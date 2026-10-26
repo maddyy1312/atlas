@@ -51,3 +51,9 @@ colour index contains 234 records. All 191 material values used by a 1,771,319
 vertex terrain sample were covered, including ID 252. ID 0 accounted for 880,183
 vertices whose sampler could not assign an actual source material. These figures
 are verification results for that installation, not hard-coded importer limits.
+
+Cave ground selection is resolved from enclosed floor/ceiling intervals before
+building the depth map. Texture views clip against a per-pixel cut within the
+selected air space, rather than keeping all triangles within a fixed eight-metre
+height allowance. This separates low ceilings from floors without changing the
+imported geometry or its material bindings.

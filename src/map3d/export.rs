@@ -1,0 +1,1585 @@
+//! Bounded, progressive orthographic export. Render one source mesh at a time,
+//! preserve depth between meshes, and stream north-up strips into a PNG.
+use super::*;
+use crate::maps;
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+};
+
+/// Frozen independently of the visible map so navigation cannot alter an export.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Options {
+    profile: String,
+    grid: bool,
+    subgrid: bool,
+    biome: bool,
+    borders: bool,
+    texture: bool,
+    aurora: bool,
+    model: bool,
+    alien: bool,
+    degasi: bool,
+    wrecks: bool,
+    lifepods: bool,
+    props: bool,
+    object_textures: bool,
+    alien_texture: bool,
+    degasi_texture: bool,
+    only_current_layer: bool,
+    floating_island: bool,
+    depth: bool,
+    exploded: bool,
+    fast_png: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            profile: String::new(),
+            grid: false,
+            subgrid: false,
+            biome: true,
+            borders: false,
+            texture: true,
+            aurora: false,
+            model: false,
+            alien: false,
+            degasi: false,
+            wrecks: false,
+            lifepods: false,
+            props: false,
+            object_textures: false,
+            alien_texture: false,
+            degasi_texture: false,
+            only_current_layer: true,
+            floating_island: true,
+            depth: true,
+            exploded: true,
+            fast_png: true,
+        }
+    }
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Configuration {
+    core: PathBuf,
+    root: PathBuf,
+    destination: PathBuf,
+    layer: usize,
+    cave: usize,
+    height: f32,
+    biome: bool,
+    depth: bool,
+    #[serde(default)]
+    options: Options,
+}
+
+/// A child process owns all export decoding, PNG compression and OpenGL work.
+/// It never reads UI preferences or writes user markers/save selections.
+pub(super) struct Background {
+    child: std::process::Child,
+    directory: PathBuf,
+    destination: PathBuf,
+    progress: f32,
+    message: String,
+    started: std::time::Instant,
+}
+impl Background {
+    fn spawn(config: Configuration) -> Result<Self, String> {
+        Self::spawn_at(config, &std::env::current_exe().map_err(|e| e.to_string())?)
+    }
+    fn spawn_at(config: Configuration, executable: &Path) -> Result<Self, String> {
+        let destination = config.destination.clone();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("atlas-png-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
+        let spawn = (|| {
+            let path = directory.join("request.json");
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&config).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let log = File::create(directory.join("worker.log")).map_err(|e| e.to_string())?;
+            let mut command = std::process::Command::new(executable);
+            command
+                .arg("--atlas-export-worker")
+                .arg(path)
+                .stdin(std::process::Stdio::null())
+                .stdout(log.try_clone().map_err(|e| e.to_string())?)
+                .stderr(log);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000); // Suppress a console window.
+            }
+            command.spawn().map_err(|e| e.to_string())
+        })();
+        match spawn {
+            Ok(child) => Ok(Self {
+                child,
+                directory,
+                destination,
+                progress: 0.,
+                message: "Preparing terrain…".into(),
+                started: std::time::Instant::now(),
+            }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(directory);
+                Err(e)
+            }
+        }
+    }
+    fn poll(&mut self) -> Result<Option<String>, String> {
+        let status = std::fs::read(self.directory.join("status.json"))
+            .ok()
+            .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok());
+        if let Some(status) = &status {
+            self.progress = status["progress"].as_f64().unwrap_or(0.) as f32;
+            self.message = status["message"].as_str().unwrap_or("Exporting…").into();
+        }
+        if let Some(exit) = self.child.try_wait().map_err(|e| e.to_string())? {
+            // Re-read after exit so a final status written between the earlier read
+            // and process termination cannot be mistaken for an export failure.
+            let status = std::fs::read(self.directory.join("status.json"))
+                .ok()
+                .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok());
+            if let Some(message) = status.as_ref().and_then(|v| v["message"].as_str()) {
+                self.message = message.into();
+            }
+            return if status.as_ref().is_some_and(|v| v["success"] == true) && exit.success() {
+                Ok(Some(self.message.clone()))
+            } else {
+                let log =
+                    std::fs::read_to_string(self.directory.join("worker.log")).unwrap_or_default();
+                let detail = log
+                    .lines()
+                    .rev()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Err(format!(
+                    "PNG export stopped: {}{}",
+                    self.message,
+                    if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{detail}")
+                    }
+                ))
+            };
+        }
+        Ok(None)
+    }
+}
+impl Drop for Background {
+    fn drop(&mut self) {
+        // Cancelling or quitting Atlas must not leave a hidden renderer behind.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(
+            self.destination
+                .with_extension(format!("png.{}.part", self.child.id())),
+        );
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+struct Worker {
+    viewer: Viewer,
+    atlas: Atlas,
+    status: PathBuf,
+    stopped: bool,
+    status_updated: std::time::Instant,
+}
+impl eframe::App for Worker {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.stopped {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.viewer.export_ui(ctx, frame, &mut self.atlas);
+        let (progress, message, finished, success) = match &self.viewer.export {
+            Some(ExportState::Rendering(job)) => (
+                job.progress(),
+                format!("{} × {} pixels", job.size, job.size),
+                false,
+                false,
+            ),
+            Some(ExportState::Message(message)) => {
+                (1., message.clone(), true, message.starts_with("Saved "))
+            }
+            _ => (0., "Preparing terrain textures…".into(), false, false),
+        };
+        // The parent tolerates an incomplete read; replace a small status file per update.
+        if finished || self.status_updated.elapsed() >= std::time::Duration::from_millis(200) {
+            let _ = std::fs::write(
+                &self.status,
+                serde_json::json!({"progress":progress,"message":message,"success":success})
+                    .to_string(),
+            );
+            self.status_updated = std::time::Instant::now();
+        }
+        if finished {
+            self.stopped = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+    fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        if let Some(gl) = gl {
+            self.viewer.destroy(gl);
+        }
+    }
+}
+
+/// Internal executable mode: a hidden window provides an independent cross-platform
+/// graphics context. Normal Atlas navigation and its GPU are never borrowed.
+pub fn run_export_worker(path: Option<PathBuf>) -> eframe::Result {
+    let load = || -> Result<(PathBuf, Configuration), std::io::Error> {
+        let path = path.ok_or_else(|| std::io::Error::other("Missing PNG export request"))?;
+        let config =
+            serde_json::from_slice(&std::fs::read(&path)?).map_err(std::io::Error::other)?;
+        Ok((path, config))
+    };
+    let (path, config) = load().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
+    let status = path.with_file_name("status.json");
+    eframe::run_native(
+        "Atlas PNG renderer",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_visible(false)
+                .with_active(false)
+                .with_taskbar(false)
+                .with_decorations(false)
+                .with_position([-32000., -32000.])
+                .with_inner_size([64., 64.]),
+            run_and_return: true,
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            assets::load_directory(&config.core).map_err(std::io::Error::other)?;
+            let mut atlas = Atlas::from_context(&cc.egui_ctx);
+            if config.root != config.core {
+                atlas
+                    .select_map_profile(&cc.egui_ctx, &config.root)
+                    .map_err(std::io::Error::other)?;
+            }
+            atlas.layer = config.layer;
+            atlas.cave_step = config.cave;
+            atlas.cave_height = config.height;
+            atlas.biome_map = config.biome;
+            atlas.depth_view = config.depth;
+            atlas.terrain_colours = config.options.texture;
+            atlas.biome_borders = config.options.borders;
+            atlas.grid = config.options.grid;
+            atlas.aurora_visible = config.options.aurora;
+            atlas.aurora_texture = config.options.model;
+            atlas.render_wrecks = config.options.wrecks;
+            atlas.render_lifepods = config.options.lifepods;
+            atlas.render_props = config.options.props;
+            atlas.object_textures = config.options.object_textures;
+            atlas.alien_bases = config.options.alien;
+            atlas.degasi_bases = config.options.degasi;
+            atlas.alien_base_textures = config.options.alien_texture;
+            atlas.degasi_base_textures = config.options.degasi_texture;
+            atlas.only_current_layer = config.options.only_current_layer;
+            atlas.render_floating_island = config.options.floating_island;
+            atlas.update_floating_island_bounds();
+            atlas.update_floating_island_depth(&cc.egui_ctx);
+            atlas.aurora_exploded = config.options.exploded;
+            if atlas.layer == 6 {
+                atlas.maps[6] = atlas.cave_intervals.view(
+                    &cc.egui_ctx,
+                    &atlas.meta,
+                    &atlas.batches,
+                    atlas.cave_height,
+                );
+            } else if atlas.layer == 7 {
+                atlas.maps.push(atlas.cave_intervals.small_view(
+                    &cc.egui_ctx,
+                    &atlas.meta,
+                    &atlas.batches,
+                    atlas.cave_step,
+                ));
+            }
+            let mut viewer = Viewer::new(config.root);
+            viewer.export_worker = true;
+            viewer.export_options = config.options;
+            viewer.export = Some(ExportState::Loading(config.destination));
+            Ok(Box::new(Worker {
+                viewer,
+                atlas,
+                status,
+                stopped: false,
+                status_updated: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            }))
+        }),
+    )
+}
+
+/// Keep frozen requests separate from the open dialog. A single child runs at a
+/// time, limiting GPU/RAM contention while the user prepares additional exports.
+#[derive(Default)]
+pub(super) struct Queue {
+    active: Option<Background>,
+    pending: std::collections::VecDeque<Configuration>,
+    history: std::collections::VecDeque<String>,
+    open: bool,
+}
+impl Queue {
+    fn contains(&self, path: &Path) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|job| job.destination == path)
+            || self.pending.iter().any(|job| job.destination == path)
+    }
+    fn record(&mut self, message: String) {
+        self.history.push_front(message);
+        self.history.truncate(20);
+    }
+    fn poll(&mut self) {
+        self.poll_with(Background::spawn);
+    }
+    fn poll_with(&mut self, spawn: impl FnOnce(Configuration) -> Result<Background, String>) {
+        if let Some(job) = &mut self.active {
+            let finished = match job.poll() {
+                Ok(Some(message)) => Some(message),
+                Err(error) => Some(error),
+                Ok(None) => None,
+            };
+            if let Some(message) = finished {
+                self.active = None;
+                self.record(message);
+            }
+        }
+        if self.active.is_none() {
+            if let Some(config) = self.pending.pop_front() {
+                match spawn(config) {
+                    Ok(job) => self.active = Some(job),
+                    Err(error) => self.record(error),
+                }
+            }
+        }
+    }
+    fn ui(&mut self, ctx: &egui::Context) {
+        self.poll();
+        let mut cancel = false;
+        let mut dismiss = false;
+        if let Some(job) = &self.active {
+            egui::TopBottomPanel::bottom("png_export_progress").show(ctx, |ui| {
+                let info = format!(
+                    "{} · {}",
+                    job.destination
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    job.message
+                );
+                crate::status_bar::row(
+                    ui,
+                    true,
+                    "Exporting PNG",
+                    job.progress,
+                    &info,
+                    &crate::estimates::remaining(job.started, job.progress),
+                    |ui| {
+                        cancel = ui.button("Cancel").clicked();
+                        if ui.button("View Queue").clicked() {
+                            self.open = true;
+                        }
+                        ui.label(format!("{} in queue", self.pending.len()));
+                    },
+                );
+            });
+        } else if !self.history.is_empty() {
+            egui::TopBottomPanel::bottom("png_export_progress").show(ctx, |ui| {
+                crate::status_bar::row(ui, false, "PNG exports", 1., &self.history[0], "", |ui| {
+                    dismiss = ui.button("Dismiss").clicked();
+                    if ui.button("View Queue").clicked() {
+                        self.open = true;
+                    }
+                    ui.label(format!("{} in queue", self.pending.len()));
+                });
+            });
+        }
+        if cancel {
+            if let Some(job) = self.active.take() {
+                self.record(format!("Cancelled {}", job.destination.display()));
+            }
+        }
+        if dismiss {
+            self.history.clear();
+        }
+        if self.open {
+            let mut open = true;
+            let mut remove = None;
+            let mut cancel_active = false;
+            egui::Window::new("PNG export queue")
+                .open(&mut open)
+                .default_width(620.)
+                .show(ctx, |ui| {
+                    if let Some(job) = &self.active {
+                        ui.strong("Exporting");
+                        ui.horizontal(|ui| {
+                            ui.label(job.destination.display().to_string());
+                            cancel_active = ui.button("Cancel").clicked();
+                        });
+                        ui.add(egui::ProgressBar::new(job.progress).show_percentage());
+                        ui.weak(crate::estimates::remaining(job.started, job.progress));
+                    }
+                    ui.separator();
+                    ui.strong(format!("{} in queue", self.pending.len()));
+                    egui::ScrollArea::vertical()
+                        .max_height(260.)
+                        .show(ui, |ui| {
+                            for (index, job) in self.pending.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!(
+                                        "{}. {}",
+                                        index + 1,
+                                        job.destination.display()
+                                    ));
+                                    if ui.button("Remove").clicked() {
+                                        remove = Some(index);
+                                    }
+                                });
+                                let detail = crate::map_imports::options()
+                                    .into_iter()
+                                    .find(|o| o.id == job.options.profile)
+                                    .map(|o| o.label)
+                                    .unwrap_or_else(|| "Current map".into());
+                                let layer = if job.layer < LAYER_NAMES.len() {
+                                    LAYER_NAMES[job.layer]
+                                } else {
+                                    "Small cave"
+                                };
+                                ui.weak(format!("{detail} · {layer}"));
+                            }
+                        });
+                    if !self.pending.is_empty() && ui.button("Clear waiting exports").clicked() {
+                        self.pending.clear();
+                    }
+                    if !self.history.is_empty() {
+                        ui.separator();
+                        ui.strong("Recent results");
+                        for message in &self.history {
+                            ui.label(message);
+                        }
+                    }
+                });
+            self.open = open;
+            if let Some(index) = remove {
+                self.pending.remove(index);
+            }
+            if cancel_active {
+                if let Some(job) = self.active.take() {
+                    self.record(format!("Cancelled {}", job.destination.display()));
+                }
+            }
+        }
+        if self.active.is_some() || !self.pending.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+    }
+}
+
+pub(super) enum ExportState {
+    Destination(String),
+    Loading(PathBuf),
+    Rendering(Box<Job>),
+    Message(String),
+}
+
+pub(super) struct Job {
+    destination: PathBuf,
+    temporary: PathBuf,
+    writer: Option<png::StreamWriter<'static, BufWriter<File>>>,
+    index: Vec<TileEntry>,
+    materials: Option<terrain_colours::TileMaterials>,
+    block: [usize; 2],
+    candidates: Vec<TileEntry>,
+    next: usize,
+    size: usize,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    started: bool,
+    strip: Vec<u8>,
+    matrix: [f32; 16],
+    options: Options,
+    projection: Option<crate::aurora::Projection>,
+    bases: Vec<(crate::structures::Record, Option<crate::aurora::Projection>)>,
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        // Close the encoder before removing unfinished output (also on Windows).
+        self.writer.take();
+        let _ = std::fs::remove_file(&self.temporary);
+    }
+}
+
+impl Viewer {
+    /// Poll on every screen, independently of the export configuration window.
+    pub fn exports_busy(&self) -> bool {
+        self.export_queue.active.is_some() || !self.export_queue.pending.is_empty()
+    }
+    pub fn background_export_ui(&mut self, ctx: &egui::Context) -> bool {
+        self.export_queue.ui(ctx);
+        false
+    }
+    pub fn request_export(&mut self, atlas: &Atlas) {
+        if self.export.is_some() {
+            return;
+        }
+        self.export_options = Options {
+            biome: atlas.biome_map,
+            depth: atlas.depth_view,
+            borders: atlas.biome_borders,
+            exploded: atlas.aurora_exploded,
+            fast_png: true,
+            aurora: atlas.aurora_visible,
+            model: atlas.aurora_texture,
+            wrecks: atlas.render_wrecks,
+            lifepods: atlas.render_lifepods,
+            props: atlas.render_props,
+            object_textures: atlas.object_textures,
+            alien: atlas.alien_bases,
+            degasi: atlas.degasi_bases,
+            alien_texture: atlas.alien_base_textures,
+            degasi_texture: atlas.degasi_base_textures,
+            only_current_layer: atlas.only_current_layer,
+            floating_island: atlas.render_floating_island,
+            texture: atlas.terrain_colours,
+            ..Default::default()
+        };
+        let core = assets::loaded_directory().unwrap_or(&self.root);
+        self.export_options.profile = crate::map_imports::available(core)
+            .into_iter()
+            .find(|s| crate::map_imports::root_for(core, &s.id) == self.root)
+            .map(|s| s.id)
+            .unwrap_or_else(|| "legacy".into());
+        let layer = if atlas.layer == 7 {
+            maps::small_cave_names()
+                .get(atlas.cave_step)
+                .copied()
+                .unwrap_or("Cave")
+        } else if atlas.layer == 6 {
+            "Height Slice"
+        } else {
+            LAYER_NAMES[atlas.layer]
+        };
+        let name = format!("Atlas-{}.png", layer.replace(['/', '\\', ' '], "-"));
+        let directory = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .map(|p| p.join("Desktop"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(crate::setup::app_dir);
+        let mut path = directory.join(&name);
+        let mut suffix = 2;
+        while path.exists() || self.export_queue.contains(&path) {
+            path = directory.join(format!("{}-{suffix}.png", name.trim_end_matches(".png")));
+            suffix += 1;
+        }
+        self.export = Some(ExportState::Destination(path.to_string_lossy().into()));
+    }
+
+    /// The visible app monitors an isolated renderer. Its frozen configuration and
+    /// OpenGL context let map navigation and settings change independently.
+    pub fn export_ui(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        atlas: &mut Atlas,
+    ) -> bool {
+        let Some(mut state) = self.export.take() else {
+            return false;
+        };
+        let mut close = false;
+        let mut start = None;
+        let render_ui = |ui: &mut egui::Ui| {
+            ui.heading("Export Map PNG");
+            match &mut state {
+                ExportState::Destination(path) => {
+                    ui.label("Save PNG to");
+                    ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
+                    let core = assets::loaded_directory().unwrap_or(&self.root);
+                    let statuses = crate::map_imports::statuses(core);
+                    let selected = statuses
+                        .iter()
+                        .find(|s| s.id == self.export_options.profile);
+                    egui::ComboBox::from_label("Resolution")
+                        .selected_text(selected.map(|s| s.label.as_str()).unwrap_or("Selected map"))
+                        .show_ui(ui, |ui| {
+                            for status in &statuses {
+                                if status.id == "legacy" && !status.mesh_ready {
+                                    continue;
+                                }
+                                ui.add_enabled_ui(status.mesh_ready, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.export_options.profile,
+                                        status.id.clone(),
+                                        format!(
+                                            "{}{}",
+                                            status.label,
+                                            if status.mesh_ready {
+                                                ""
+                                            } else {
+                                                " (not imported)"
+                                            }
+                                        ),
+                                    );
+                                });
+                            }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.export_options.grid, "Gridlines (100 m)");
+                        ui.checkbox(&mut self.export_options.subgrid, "Sub-gridlines (20 m)");
+                        ui.checkbox(&mut self.export_options.biome, "Biome colour");
+                        ui.checkbox(&mut self.export_options.borders, "Biome borders");
+                        ui.checkbox(&mut self.export_options.texture, "Terrain Textures");
+                        ui.checkbox(&mut self.export_options.depth, "Terrain depth");
+                        ui.checkbox(&mut self.export_options.floating_island, "Render floating island");
+                        ui.checkbox(&mut self.export_options.fast_png, "Fast PNG compression").on_hover_text("Faster lossless encoding, with larger files. Disable for smaller PNG files.");
+                        ui.checkbox(&mut self.export_options.aurora, "Aurora");
+                    });
+                    if atlas.object_renders_enabled {
+                        ui.collapsing("Object Renders", |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut self.export_options.wrecks, "Wrecks");
+                                ui.checkbox(&mut self.export_options.lifepods, "Lifepods");
+                                ui.checkbox(&mut self.export_options.props, "Static props");
+                                ui.checkbox(
+                                    &mut self.export_options.object_textures,
+                                    "Object model textures",
+                                );
+                                ui.checkbox(&mut self.export_options.alien, "Alien bases");
+                                if self.export_options.alien {
+                                    ui.checkbox(
+                                        &mut self.export_options.alien_texture,
+                                        "Alien model textures",
+                                    );
+                                }
+                                ui.checkbox(&mut self.export_options.degasi, "Degasi bases");
+                                if self.export_options.degasi {
+                                    ui.checkbox(
+                                        &mut self.export_options.degasi_texture,
+                                        "Degasi model textures",
+                                    );
+                                }
+                            });
+                            if (self.export_options.alien || self.export_options.degasi)
+                                && !core.join("base-models/index.json").is_file()
+                            {
+                                ui.weak("Import Alien and Degasi base models in Game data first.");
+                            }
+                            ui.checkbox(
+                                &mut self.export_options.model,
+                                "Aurora model textures (otherwise translucent fill)",
+                            );
+                            if self.export_options.model
+                                && !core.join("aurora-models/index.json").is_file()
+                            {
+                                ui.weak("Import Aurora models and textures in Game data first.");
+                            }
+                        });
+                    }
+                    if !atlas.object_renders_enabled {
+                        self.export_options.alien = false;
+                        self.export_options.degasi = false;
+                        self.export_options.wrecks = false;
+                        self.export_options.lifepods = false;
+                        self.export_options.props = false;
+                        self.export_options.model = false;
+                    }
+                    if self.export_options.aurora {
+                        ui.horizontal(|ui| {
+                            ui.label("Aurora:");
+                            ui.selectable_value(
+                                &mut self.export_options.exploded,
+                                false,
+                                "Before explosion",
+                            );
+                            ui.selectable_value(
+                                &mut self.export_options.exploded,
+                                true,
+                                "After explosion",
+                            );
+                        });
+                    }
+                    let option = crate::map_imports::options()
+                        .into_iter()
+                        .find(|o| o.id == self.export_options.profile);
+                    let detail = option
+                        .as_ref()
+                        .map(|o| o.cell_metres)
+                        .unwrap_or(atlas.meta.world_size as f64 / atlas.meta.width as f64);
+                    let side = (atlas.meta.world_size as f64 / detail).ceil();
+                    ui.label(format!(
+                        "{} × {} pixels · {:.3} m/pixel",
+                        side as u64, side as u64, detail
+                    ));
+                    let saved = statuses
+                        .iter()
+                        .find(|s| s.id == self.export_options.profile)
+                        .map(|s| s.mesh_bytes)
+                        .unwrap_or(0);
+                    let seconds = 20. + side * side / 180_000. + saved as f64 / 15_000_000.;
+                    ui.weak(crate::estimates::range(side * side * 2., seconds));
+                    ui.weak("Estimates vary with terrain detail, PNG compression and hardware.");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(
+                                if self.export_queue.active.is_some()
+                                    || !self.export_queue.pending.is_empty()
+                                {
+                                    "Add to queue"
+                                } else {
+                                    "Export"
+                                },
+                            )
+                            .clicked()
+                        {
+                            start = Some(PathBuf::from(path.as_str()));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                ExportState::Loading(_) => {
+                    ui.spinner();
+                    ui.label("Preparing terrain textures…");
+                    close = ui.button("Cancel").clicked();
+                }
+                ExportState::Rendering(job) => {
+                    let progress = job.progress();
+                    ui.label(format!("{} × {} pixels", job.size, job.size));
+                    ui.add(egui::ProgressBar::new(progress).show_percentage());
+                    ui.weak(format!(
+                        "Rendering section · mesh {} / {}",
+                        job.next,
+                        job.candidates.len()
+                    ));
+                    close = ui.button("Cancel").clicked();
+                }
+                ExportState::Message(message) => {
+                    ui.label(message.as_str());
+                    close = ui.button("Close").clicked();
+                }
+            }
+        };
+        if self.export_worker {
+            egui::CentralPanel::default().show(ctx, render_ui);
+        } else {
+            egui::Window::new("Map PNG export")
+                .resizable(true)
+                .default_width(620.)
+                .show(ctx, render_ui);
+        }
+        if close {
+            if self.export_worker {
+                self.finish_export(frame);
+            }
+            return false;
+        }
+        if let Some(mut path) = start {
+            let core = assets::loaded_directory().unwrap_or(&self.root);
+            let export_root = crate::map_imports::root_for(core, &self.export_options.profile);
+            if path
+                .extension()
+                .is_none_or(|v| !v.eq_ignore_ascii_case("png"))
+            {
+                path.set_extension("png");
+            }
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                if let Ok(parent) = parent.canonicalize() {
+                    path = parent.join(name);
+                }
+            }
+            state = if path.exists() {
+                ExportState::Message(
+                    "That file already exists. Choose a different filename.".into(),
+                )
+            } else if !export_root.join("mesh3d/terrain.bin").is_file() {
+                ExportState::Message("Import the selected map mesh before exporting.".into())
+            } else if self.export_options.texture
+                && !export_root.join("terrain-colours/index.json").is_file()
+            {
+                ExportState::Message(
+                    "Import Terrain colours and textures for the selected map before exporting."
+                        .into(),
+                )
+            } else if self.export_queue.contains(&path) {
+                ExportState::Message(
+                    "That destination is already in the export queue. Choose a different filename."
+                        .into(),
+                )
+            } else if self.export_worker {
+                ExportState::Loading(path)
+            } else {
+                self.export_queue.pending.push_back(Configuration {
+                    core: core.to_path_buf(),
+                    root: export_root,
+                    destination: path,
+                    layer: atlas.layer,
+                    cave: atlas.cave_step,
+                    height: atlas.cave_height,
+                    biome: self.export_options.biome,
+                    depth: self.export_options.depth,
+                    options: self.export_options.clone(),
+                });
+                ctx.request_repaint();
+                return false;
+            };
+        }
+        match &mut state {
+            ExportState::Loading(path) => {
+                let requested = atlas.terrain_colours;
+                atlas.terrain_colours = self.export_options.texture;
+                self.ensure_loaded(ctx, frame, Some(atlas));
+                atlas.terrain_colours = requested;
+                if self.terrain_colours_ready()
+                    || (!self.export_options.texture && self.gpu.is_some())
+                {
+                    match Job::new(path.clone(), &self.root, atlas, self.export_options.clone()) {
+                        Ok(job) => {
+                            if let (Some(gpu), Some(gl)) = (&self.gpu, frame.gl()) {
+                                let mut g = gpu.lock().unwrap();
+                                for tile in g.tiles.drain(..) {
+                                    tile.destroy(gl);
+                                }
+                                g.top_down = true;
+                                g.view_key = None;
+                                g.set_view(gl, atlas);
+                                g.full_detail = !job.index.is_empty();
+                                g.export_pass = true;
+                            }
+                            state = ExportState::Rendering(Box::new(job));
+                        }
+                        Err(e) => state = ExportState::Message(e),
+                    }
+                } else if self.receiver.is_none()
+                    && self.terrain_receiver.is_none()
+                    && let Some(error) = &self.status
+                {
+                    state = ExportState::Message(error.clone());
+                }
+            }
+            ExportState::Rendering(job) => {
+                let result = if let (Some(gpu), Some(gl)) = (&self.gpu, frame.gl()) {
+                    let mut gpu = gpu.lock().unwrap();
+                    let started = std::time::Instant::now();
+                    loop {
+                        match job.tick(gl, &mut gpu, &self.root, atlas) {
+                            Ok(false)
+                                if started.elapsed() < std::time::Duration::from_millis(40) =>
+                            {
+                                continue;
+                            }
+                            result => break result,
+                        }
+                    }
+                } else {
+                    Err("OpenGL renderer is unavailable.".into())
+                };
+                match result {
+                    Ok(true) => {
+                        let message = format!(
+                            "Saved {} × {} PNG to {}",
+                            job.size,
+                            job.size,
+                            job.destination.display()
+                        );
+                        self.finish_export(frame);
+                        state = ExportState::Message(message);
+                    }
+                    Err(e) => {
+                        self.finish_export(frame);
+                        state = ExportState::Message(e);
+                    }
+                    Ok(false) => {}
+                }
+            }
+            _ => {}
+        }
+        self.export = Some(state);
+        if self.export_worker && matches!(self.export, Some(ExportState::Rendering(_))) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        self.export_worker
+    }
+    fn finish_export(&mut self, frame: &eframe::Frame) {
+        if let (Some(gpu), Some(gl)) = (&self.gpu, frame.gl()) {
+            let mut g = gpu.lock().unwrap();
+            for tile in g.tiles.drain(..) {
+                tile.destroy(gl);
+            }
+            for tile in g.export_tiles.drain(..) {
+                tile.destroy(gl);
+            }
+            g.export_pass = false;
+            g.export_clear = true;
+            g.full_detail = false;
+            g.top_down = false;
+            g.view_key = None;
+        }
+        self.tile_view_key = None;
+    }
+}
+
+impl Job {
+    fn progress(&self) -> f32 {
+        let completed = self.y * self.size + self.x * self.height;
+        let fraction = if self.started {
+            self.next as f64 / (self.candidates.len() + 1) as f64
+        } else {
+            0.
+        };
+        ((completed as f64 + self.width as f64 * self.height as f64 * fraction)
+            / (self.size * self.size) as f64)
+            .clamp(0., 1.) as f32
+    }
+    fn new(
+        destination: PathBuf,
+        root: &Path,
+        atlas: &Atlas,
+        options: Options,
+    ) -> Result<Self, String> {
+        let index: TileIndex = serde_json::from_slice(
+            &std::fs::read(root.join("mesh3d/index.json")).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if index.version != 1 {
+            return Err("Unsupported map mesh version.".into());
+        }
+        for t in &index.tiles {
+            if !t.cell_metres.is_finite()
+                || t.cell_metres <= 0.
+                || !t.bounds.iter().all(|v| v.is_finite())
+                || !Path::new(&t.file)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err("Invalid detail tile in the selected import.".into());
+            }
+        }
+        let detail = index
+            .tiles
+            .iter()
+            .map(|t| t.cell_metres)
+            .reduce(f32::min)
+            .unwrap_or(atlas.meta.world_size / atlas.meta.width as f32);
+        let size = (atlas.meta.world_size / detail).ceil() as usize;
+        if size == 0 || size > 65536 {
+            return Err("PNG dimensions exceed the supported export size.".into());
+        }
+        let projection = if options.aurora && options.model && atlas.layer <= 1 {
+            Some(crate::aurora::read_projection(
+                assets::loaded_directory().unwrap_or(root),
+                options.exploded,
+            )?)
+        } else {
+            None
+        };
+        let core = assets::loaded_directory().unwrap_or(root);
+        for (requested, dataset) in [
+            (options.alien || options.degasi, "base-models"),
+            (
+                options.wrecks || options.lifepods || options.props,
+                "object-models",
+            ),
+        ] {
+            if requested && !core.join(dataset).join("index.json").is_file() {
+                return Err(format!(
+                    "Import {dataset} in Game data before exporting these models."
+                ));
+            }
+        }
+        let mut bases = Vec::new();
+        if options.alien || options.degasi || options.wrecks || options.lifepods || options.props {
+            let core = assets::loaded_directory().unwrap_or(root);
+            let mut facilities = std::collections::BTreeSet::new();
+            for record in crate::structures::read_indexes(core)? {
+                if !facilities.insert(record.key().to_owned()) {
+                    continue;
+                }
+                if record.visible(atlas) {
+                    let image = if record.textured(atlas) {
+                        Some(crate::aurora::read_image(
+                            &core.join(&record.dataset),
+                            &record.projection,
+                        )?)
+                    } else {
+                        None
+                    };
+                    bases.push((record, image));
+                }
+            }
+        }
+        let materials = if options.texture && !index.tiles.is_empty() {
+            terrain_colours::TileMaterials::open(root)?
+        } else {
+            None
+        };
+        let temporary = destination.with_extension(format!("png.{}.part", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .map_err(|e| e.to_string())?;
+        let writer = (|| {
+            let mut encoder = png::Encoder::new(BufWriter::new(file), size as u32, size as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            if options.fast_png {
+                encoder.set_compression(png::Compression::Fast);
+            }
+            encoder
+                .write_header()
+                .and_then(|w| w.into_stream_writer())
+                .map_err(|e| e.to_string())
+        })();
+        let writer = match writer {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            destination,
+            temporary,
+            writer: Some(writer),
+            materials,
+            block: [4096, 1024],
+            index: index.tiles,
+            candidates: Vec::new(),
+            next: 0,
+            size,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            started: false,
+            strip: Vec::new(),
+            matrix: [0.; 16],
+            options,
+            projection,
+            bases,
+        })
+    }
+    fn render(&self, gl: &glow::Context, gpu: &mut Gpu, atlas: &Atlas) {
+        let rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(self.width as f32, self.height as f32),
+        );
+        gpu.paint(
+            gl,
+            None,
+            egui::PaintCallbackInfo {
+                viewport: rect,
+                clip_rect: rect,
+                pixels_per_point: 1.,
+                screen_size_px: [self.width as u32, self.height as u32],
+            },
+            self.matrix,
+            10000.,
+            RenderOptions {
+                eye: [0., 10000., 0.],
+                target: [0.; 3],
+                opening: 0.,
+                biome: atlas.biome_map,
+                relief: atlas.depth_view,
+                terrain: true,
+                terrain_colours: self.options.texture,
+                range: [-10000., 10000.],
+                scene: &Scene::default(),
+                pick: None,
+                cursor: None,
+                clicked: false,
+                focus: false,
+            },
+        );
+    }
+    /// Composite in output pixel coordinates, retaining matching line widths across
+    /// streamed blocks. Scanline polygon filling avoids per-pixel polygon tests.
+    fn decorate(&self, pixels: &mut [u8], atlas: &Atlas) {
+        let step = atlas.meta.world_size / self.size as f32;
+        let world = |x: f32, y: f32| {
+            [
+                atlas.meta.origin[0] + x * step,
+                atlas.meta.origin[2] + atlas.meta.world_size - y * step,
+            ]
+        };
+        let clipped = |b: [f32; 4]| -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+            let x0 = ((b[0] - atlas.meta.origin[0]) / step - self.x as f32 - 1.)
+                .floor()
+                .clamp(0., self.width as f32) as usize;
+            let x1 = ((b[2] - atlas.meta.origin[0]) / step - self.x as f32 + 1.)
+                .ceil()
+                .clamp(0., self.width as f32) as usize;
+            let y0 =
+                ((atlas.meta.origin[2] + atlas.meta.world_size - b[3]) / step - self.y as f32 - 1.)
+                    .floor()
+                    .clamp(0., self.height as f32) as usize;
+            let y1 = ((atlas.meta.origin[2] + atlas.meta.world_size - b[1]) / step - self.y as f32
+                + 1.)
+                .ceil()
+                .clamp(0., self.height as f32) as usize;
+            (x0..x1, y0..y1)
+        };
+        let mut blend = |x: usize, top: usize, colour: [u8; 3], alpha: f32| {
+            if x >= self.width || top >= self.height {
+                return;
+            }
+            let i = ((self.height - 1 - top) * self.width + x) * 4;
+            for c in 0..3 {
+                pixels[i + c] =
+                    (pixels[i + c] as f32 * (1. - alpha) + colour[c] as f32 * alpha).round() as u8;
+            }
+        };
+        if let Some(projection) = &self.projection {
+            let b = projection.bounds;
+            let image = &projection.pixels;
+            let (xs, ys) = clipped(b);
+            for top in ys {
+                for x in xs.clone() {
+                    let p = world((self.x + x) as f32 + 0.5, (self.y + top) as f32 + 0.5);
+                    if p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3] {
+                        let u = ((p[0] - b[0]) / (b[2] - b[0]) * image.width() as f32) as u32;
+                        let v = ((b[3] - p[1]) / (b[3] - b[1]) * image.height() as f32) as u32;
+                        let pixel =
+                            image.get_pixel(u.min(image.width() - 1), v.min(image.height() - 1));
+                        blend(
+                            x,
+                            top,
+                            [pixel[0], pixel[1], pixel[2]],
+                            pixel[3] as f32 / 255.,
+                        );
+                    }
+                }
+            }
+        }
+        if self.options.aurora && self.projection.is_none() && atlas.layer <= 1 {
+            let rings = if !atlas.aurora_exploded && !atlas.aurora_shape.intact_polygons.is_empty()
+            {
+                &atlas.aurora_shape.intact_polygons
+            } else {
+                &atlas.aurora_shape.polygons
+            };
+            for top in 0..self.height {
+                let z = world(0., (self.y + top) as f32 + 0.5)[1];
+                for ring in rings {
+                    let mut intersections = Vec::new();
+                    for i in 0..ring.len() {
+                        let a = ring[i];
+                        let b = ring[(i + 1) % ring.len()];
+                        if (a[1] > z) != (b[1] > z) {
+                            intersections.push(a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+                        }
+                    }
+                    intersections.sort_by(f32::total_cmp);
+                    for pair in intersections.chunks_exact(2) {
+                        let left = ((pair[0] - atlas.meta.origin[0]) / step - self.x as f32 - 0.5)
+                            .ceil()
+                            .max(0.) as usize;
+                        let right = ((pair[1] - atlas.meta.origin[0]) / step - self.x as f32 - 0.5)
+                            .ceil()
+                            .max(0.) as usize;
+                        for x in left.min(self.width)..right.min(self.width) {
+                            blend(x, top, [255, 193, 87], 0.30);
+                        }
+                    }
+                }
+            }
+        }
+        for (record, projection) in &self.bases {
+            let (xs, ys) = clipped(record.projection.bounds);
+            if xs.is_empty() || ys.is_empty() {
+                continue;
+            }
+            if let Some(projection) = projection {
+                let b = projection.bounds;
+                let image = &projection.pixels;
+                for top in ys.clone() {
+                    for x in xs.clone() {
+                        let p = world((self.x + x) as f32 + 0.5, (self.y + top) as f32 + 0.5);
+                        if p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3] {
+                            let u = ((p[0] - b[0]) / (b[2] - b[0]) * image.width() as f32) as u32;
+                            let v = ((b[3] - p[1]) / (b[3] - b[1]) * image.height() as f32) as u32;
+                            let c = image
+                                .get_pixel(u.min(image.width() - 1), v.min(image.height() - 1));
+                            blend(x, top, [c[0], c[1], c[2]], c[3] as f32 / 255.);
+                        }
+                    }
+                }
+            } else {
+                let c = record.colour();
+                for top in ys.clone() {
+                    let z = world(0., (self.y + top) as f32 + 0.5)[1];
+                    for ring in &record.polygons {
+                        let mut intersections = Vec::new();
+                        for i in 0..ring.len() {
+                            let a = ring[i];
+                            let b = ring[(i + 1) % ring.len()];
+                            if (a[1] > z) != (b[1] > z) {
+                                intersections
+                                    .push(a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+                            }
+                        }
+                        intersections.sort_by(f32::total_cmp);
+                        for pair in intersections.chunks_exact(2) {
+                            let left =
+                                ((pair[0] - atlas.meta.origin[0]) / step - self.x as f32 - 0.5)
+                                    .ceil()
+                                    .max(0.) as usize;
+                            let right =
+                                ((pair[1] - atlas.meta.origin[0]) / step - self.x as f32 - 0.5)
+                                    .ceil()
+                                    .max(0.) as usize;
+                            for x in left.min(self.width)..right.min(self.width) {
+                                blend(x, top, [c.r(), c.g(), c.b()], 0.30);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.options.grid || self.options.subgrid {
+            for top in 0..self.height {
+                for x in 0..self.width {
+                    let p = world((self.x + x) as f32 + 0.5, (self.y + top) as f32 + 0.5);
+                    let near = |spacing: f32| {
+                        p.iter().any(|v| {
+                            let r = v.rem_euclid(spacing);
+                            r.min(spacing - r) < step * 0.6
+                        })
+                    };
+                    if self.options.grid && near(100.) {
+                        blend(x, top, [235, 242, 246], 0.65);
+                    } else if self.options.subgrid && near(20.) {
+                        blend(x, top, [220, 231, 238], 0.25);
+                    }
+                }
+            }
+        }
+        if self.options.borders {
+            for edge in &atlas.maps[atlas.layer].borders {
+                let p = maps::contour_world(&atlas.meta, edge[0]);
+                let q = maps::contour_world(&atlas.meta, edge[1]);
+                let to_pixel = |p: [f32; 2]| {
+                    [
+                        (p[0] - atlas.meta.origin[0]) / step - self.x as f32,
+                        (atlas.meta.origin[2] + atlas.meta.world_size - p[1]) / step
+                            - self.y as f32,
+                    ]
+                };
+                let a = to_pixel(p);
+                let b = to_pixel(q);
+                if a[0].min(b[0]) > self.width as f32 + 2.
+                    || a[0].max(b[0]) < -2.
+                    || a[1].min(b[1]) > self.height as f32 + 2.
+                    || a[1].max(b[1]) < -2.
+                {
+                    continue;
+                }
+                let n = ((b[0] - a[0]).abs().max((b[1] - a[1]).abs()) * 2.)
+                    .ceil()
+                    .max(1.) as usize;
+                for i in 0..=n {
+                    let t = i as f32 / n as f32;
+                    let x = (a[0] + (b[0] - a[0]) * t).round() as isize;
+                    let y = (a[1] + (b[1] - a[1]) * t).round() as isize;
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            if x + dx >= 0 && y + dy >= 0 {
+                                blend((x + dx) as usize, (y + dy) as usize, [255, 220, 45], 0.85);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// Advance one mesh/block; the worker batches these steps under a time budget.
+    /// A bounded GPU LRU reuses repaired geometry across neighbouring blocks.
+    fn tick(
+        &mut self,
+        gl: &glow::Context,
+        gpu: &mut Gpu,
+        root: &Path,
+        atlas: &Atlas,
+    ) -> Result<bool, String> {
+        if !self.started {
+            let limit = unsafe {
+                gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)
+                    .min(gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE))
+            }
+            .max(1) as usize;
+            self.width = self.block[0].min(limit).min(self.size - self.x);
+            self.height = self.block[1].min(limit).min(self.size - self.y);
+            if self.x == 0 {
+                self.strip = vec![0; self.size * self.height * 4];
+            }
+            let step = atlas.meta.world_size / self.size as f32;
+            let min_x = atlas.meta.origin[0] + self.x as f32 * step;
+            let max_z = atlas.meta.origin[2] + atlas.meta.world_size - self.y as f32 * step;
+            let max_x = min_x + self.width as f32 * step;
+            let min_z = max_z - self.height as f32 * step;
+            let sx = 2. / (max_x - min_x);
+            let sz = 2. / (max_z - min_z);
+            self.matrix = [
+                sx,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                -1. / 10000.,
+                0.,
+                0.,
+                sz,
+                0.,
+                0.,
+                -(min_x + max_x) * 0.5 * sx,
+                -(min_z + max_z) * 0.5 * sz,
+                0.,
+                1.,
+            ];
+            self.candidates = self
+                .index
+                .iter()
+                .filter(|t| {
+                    t.bounds[0] <= max_x
+                        && t.bounds[3] >= min_x
+                        && t.bounds[2] <= max_z
+                        && t.bounds[5] >= min_z
+                })
+                .cloned()
+                .collect();
+            self.next = 0;
+            gpu.export_clear = true;
+            self.render(gl, gpu, atlas);
+            gpu.export_clear = false;
+            self.started = true;
+        }
+        if let Some(entry) = self.candidates.get(self.next) {
+            let tile = if let Some(i) = gpu.export_tiles.iter().position(|t| t.key == entry.key) {
+                gpu.export_tiles.remove(i).unwrap()
+            } else {
+                let (mesh, types) = read_detail_for_export(
+                    root,
+                    entry,
+                    self.materials.as_ref(),
+                    self.options.texture,
+                )?;
+                DetailGeometry::new(
+                    gl,
+                    entry,
+                    mesh,
+                    Some(atlas),
+                    self.options.texture,
+                    types,
+                    gpu.terrain_colours.as_ref(),
+                )?
+            };
+            gpu.tiles.push(tile);
+            self.render(gl, gpu, atlas);
+            let step = atlas.meta.world_size / self.size as f32;
+            let right = atlas.meta.origin[0] + (self.x + self.width) as f32 * step;
+            let bottom =
+                atlas.meta.origin[2] + atlas.meta.world_size - (self.y + self.height) as f32 * step;
+            for tile in gpu.tiles.drain(..) {
+                // A tile wholly behind the scanline will never be needed again.
+                // Do not let completed interior tiles evict useful boundary tiles.
+                if (self.x + self.width < self.size && tile.bounds[3] >= right)
+                    || (self.y + self.height < self.size && tile.bounds[2] <= bottom)
+                {
+                    gpu.export_tiles.push_back(tile);
+                } else {
+                    tile.destroy(gl);
+                }
+            }
+            // Retain prepared, welded meshes/material batches across adjacent blocks.
+            // Texture handles remain shared with the overview, never duplicated.
+            let mut bytes: usize = gpu.export_tiles.iter().map(|t| t.bytes).sum();
+            while bytes > 256 * 1024 * 1024 {
+                if let Some(tile) = gpu.export_tiles.pop_front() {
+                    bytes = bytes.saturating_sub(tile.bytes);
+                    tile.destroy(gl);
+                } else {
+                    break;
+                }
+            }
+            self.next += 1;
+            return Ok(false);
+        }
+        let mut pixels = vec![0; self.width * self.height * 4];
+        // Keep weighted layers unnormalized while streaming source meshes. Resolve
+        // once per output block, after every equal-depth contribution is present.
+        gpu.resolve_terrain(gl);
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(gpu.resolved));
+            gl.read_pixels(
+                0,
+                0,
+                self.width as i32,
+                self.height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+        self.decorate(&mut pixels, atlas);
+        for row in 0..self.height {
+            let dst = (row * self.size + self.x) * 4;
+            let src = (self.height - 1 - row) * self.width * 4;
+            self.strip[dst..dst + self.width * 4]
+                .copy_from_slice(&pixels[src..src + self.width * 4]);
+        }
+        self.x += self.width;
+        self.started = false;
+        if self.x == self.size {
+            self.writer
+                .as_mut()
+                .ok_or("PNG writer closed")?
+                .write_all(&self.strip)
+                .map_err(|e| e.to_string())?;
+            self.x = 0;
+            self.y += self.height;
+        }
+        if self.y == self.size {
+            self.writer
+                .take()
+                .ok_or("PNG writer closed")?
+                .finish()
+                .map_err(|e| e.to_string())?;
+            if self.destination.exists() {
+                return Err("Destination already exists; export was not replaced.".into());
+            }
+            std::fs::rename(&self.temporary, &self.destination).map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn queue_preserves_fifo_and_reserves_destinations() {
+        let config = |name: &str| Configuration {
+            core: PathBuf::from("core"),
+            root: PathBuf::from("map"),
+            destination: PathBuf::from(name),
+            layer: 1,
+            cave: 0,
+            height: -100.,
+            biome: true,
+            depth: true,
+            options: Options::default(),
+        };
+        let mut queue = Queue::default();
+        queue.pending.push_back(config("first.png"));
+        queue.pending.push_back(config("second.png"));
+        assert!(queue.contains(Path::new("first.png")));
+        assert!(queue.contains(Path::new("second.png")));
+        queue.poll_with(|job| {
+            assert_eq!(job.destination, Path::new("first.png"));
+            Err("controlled failure".into())
+        });
+        assert_eq!(queue.pending.len(), 1);
+        assert!(!queue.contains(Path::new("first.png")));
+        queue.poll_with(|job| {
+            assert_eq!(job.destination, Path::new("second.png"));
+            Err("controlled failure 2".into())
+        });
+        assert_eq!(queue.history.len(), 2);
+        assert!(queue.pending.is_empty());
+    }
+    #[test]
+    #[ignore = "requires ATLAS_EXPORT_EXE and ATLAS_EXPORT_DATA with a local graphics session"]
+    fn queued_exports_complete_sequentially() {
+        let exe = PathBuf::from(std::env::var_os("ATLAS_EXPORT_EXE").unwrap());
+        let data = PathBuf::from(std::env::var_os("ATLAS_EXPORT_DATA").unwrap());
+        let output = std::env::temp_dir().join(format!("atlas-queue-proof-{}", std::process::id()));
+        std::fs::create_dir_all(&output).unwrap();
+        let mut queue = Queue::default();
+        for index in 0..2 {
+            queue.pending.push_back(Configuration {
+                core: data.clone(),
+                root: data.clone(),
+                destination: output.join(format!("{index}.png")),
+                layer: 1,
+                cave: 0,
+                height: -100.,
+                biome: false,
+                depth: true,
+                options: Options {
+                    texture: false,
+                    grid: index == 1,
+                    ..Default::default()
+                },
+            });
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        loop {
+            queue.poll_with(|config| Background::spawn_at(config, &exe));
+            if queue.active.is_none() && queue.pending.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "export queue timed out"
+            );
+            if !queue.pending.is_empty() {
+                assert!(!output.join("1.png").exists());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(queue.history.len(), 2, "{:?}", queue.history);
+        assert!(
+            queue.history.iter().all(|s| s.starts_with("Saved ")),
+            "{:?}",
+            queue.history
+        );
+        for index in 0..2 {
+            let bytes = std::fs::read(output.join(format!("{index}.png"))).unwrap();
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        }
+        eprintln!(
+            "Two queued PNGs completed sequentially: {}",
+            output.display()
+        );
+    }
+    #[test]
+    fn export_configuration_preserves_independent_options() {
+        let options: Options = serde_json::from_value(serde_json::json!({
+            "profile":"full-quarter-m", "grid":true, "subgrid":true,
+            "texture":false, "biome":false, "borders":true, "aurora":true,
+            "exploded":false, "depth":false
+        }))
+        .unwrap();
+        let restored: Options =
+            serde_json::from_slice(&serde_json::to_vec(&options).unwrap()).unwrap();
+        assert!(restored.grid && restored.subgrid && restored.borders && restored.aurora);
+        assert!(!restored.texture && !restored.biome && !restored.depth && !restored.exploded);
+        assert_eq!(restored.profile, "full-quarter-m");
+        let defaults: Options = serde_json::from_str("{}").unwrap();
+        assert!(defaults.texture && defaults.depth);
+    }
+}

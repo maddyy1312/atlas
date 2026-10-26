@@ -21,7 +21,8 @@ import zipfile
 from bootstrap_tools import CATALOG, Reporter, download, unpack, rid, SetupError
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = 'Atlas'
-VERSION = '1.0.0'
+import tomllib
+VERSION = tomllib.loads((ROOT/'Cargo.toml').read_text())['package']['version']
 DATA_FILES = {
  'encyclopedia-details.json','encyclopedia-textures.json','encyclopedia-models.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','encyclopedia.json','crafting-icons.json','event-audio.json','metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
  'tech-info.json','overlay-sites.json','aurora-hazards.json','aurora-shape.json',
@@ -31,14 +32,14 @@ DATA_FILES = {
  'small-cave-surface-groups.bin','small-cave-surface-ceilings.bin',
 }
 BINARY_SENTINELS = [b'"slot_biomes": {', b'"candidates": {', b'"original_name": "Rudimentary Tablet"', b'CellsCache/baked-batch-cells-11-13-14.bin']
-EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours'}
+EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models','.release-tools'}
 
 def audit_tree(root, executable=None):
     errors=[]; files=[]
     for p in Path(root).rglob('*'):
         if not p.is_file(): continue
         relative=p.relative_to(root); files.append(str(relative))
-        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','terrain-colours']):errors.append(str(relative))
+        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models']):errors.append(str(relative))
         if any(part.lower()=='fmodstudio.bundle' for part in relative.parts) or p.name.lower() in ['fmodstudio','fmodstudio.dll','fmod.dll','fmodunity.dll','libfmodstudio.so','libfmod.so']:errors.append(str(relative))
         if p.name in {'gameinfo.json','scene-objects.bin','global-objects.bin'} or 'CellsCache' in relative.parts:errors.append(str(relative))
         if p.name in DATA_FILES or p.name.startswith('depth-') and p.suffix=='.bin':errors.append(str(relative))
@@ -167,7 +168,7 @@ def build(args):
             package=temp/APP_NAME;exe=package/(APP_NAME+('.exe' if platform_id.startswith('win-') else ''));resources=package/'resources/atlas-distribution'
         exe.parent.mkdir(parents=True,exist_ok=True);resources.mkdir(parents=True,exist_ok=True);shutil.copy2(binary,exe)
         if platform_id.startswith('osx-'):shutil.copy2(ROOT/'assets/Atlas.icns',package/'Contents/Resources/Atlas.icns')
-        for folder in ['tools','importer','distribution','assets']:copy_sources(ROOT/folder,resources/folder,native=True)
+        for folder in ['tools','importer','distribution','assets','docs']:copy_sources(ROOT/folder,resources/folder,native=True)
         # C# helper is intentionally bundled; game DLLs are never helper inputs here.
         target=resources/'schema-probe';target.mkdir()
         for p in schema.iterdir():
@@ -191,7 +192,7 @@ def build(args):
         source=temp/'atlas-distribution';source.mkdir()
         for name in ['Cargo.toml','Cargo.lock','README.md','build.rs','.gitignore','.gitattributes']:
             shutil.copy2(ROOT/name,source/name)
-        for folder in ['src','tools','importer','distribution','assets']:copy_sources(ROOT/folder,source/folder,native=False)
+        for folder in ['src','tools','importer','distribution','assets','docs','.github']:copy_sources(ROOT/folder,source/folder,native=False)
         audit_tree(source)
         archive(source,output/'Atlas-source.zip')
     print(json.dumps({'event':'packaged','directory':str(final),'audit':str(output/'release-audit.json')}))

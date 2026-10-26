@@ -24,6 +24,8 @@ def material_bindings(assets,links,surface,model):
             doc,source=resolve(face['source'],pointer,'Material');material={'color':[1.,1.,1.,1.]}
             if not doc and pointer and pointer.get('m_PathID'):unresolved=True
             if doc:
+                from model_materials import render_state
+                material.update(render_state(doc));material.update(material_source=source,material_id=str(pointer['m_PathID']))
                 props=doc.get('m_SavedProperties',{})
                 for item in props.get('m_Colors',[]):
                     if item['Key'] in ('_Color','_BaseColor'):

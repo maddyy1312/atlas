@@ -12,7 +12,30 @@ use crate::{Atlas, Pick, color, kind_color, saved_position};
 use subnautica_atlas::*;
 
 use crate::terrain_colours;
+mod export;
+mod seams;
+pub use export::run_export_worker;
 
+/// Keep large GL uploads out of interactive navigation frames. The bounded
+/// decoder can retain its completed result until input is released.
+fn camera_input_active(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.pointer.primary_down()
+            || i.pointer.secondary_down()
+            || i.pointer.middle_down()
+            || i.smooth_scroll_delta != egui::Vec2::ZERO
+            || [
+                egui::Key::W,
+                egui::Key::A,
+                egui::Key::S,
+                egui::Key::D,
+                egui::Key::C,
+                egui::Key::Space,
+            ]
+            .iter()
+            .any(|k| i.key_down(*k))
+    })
+}
 type V3 = [f32; 3];
 fn add(a: V3, b: V3) -> V3 {
     std::array::from_fn(|i| a[i] + b[i])
@@ -97,7 +120,7 @@ impl Default for Camera {
     fn default() -> Self {
         Self {
             target: [0.0, -300.0, 0.0],
-            yaw: 0.45,
+            yaw: std::f32::consts::PI - 0.45,
             pitch: 0.85,
             distance: 6000.0,
             first_person: false,
@@ -124,8 +147,8 @@ impl Camera {
     }
     fn pan(&mut self, delta: egui::Vec2, height: f32) {
         let forward = unit(sub(self.target, self.eye()));
-        let right = unit(cross(forward, [0.0, 1.0, 0.0]));
-        let up = cross(right, forward);
+        let right = unit(cross([0.0, 1.0, 0.0], forward));
+        let up = cross(forward, right);
         let scale = self.distance * 0.85 / height.max(1.0);
         self.target = add(
             self.target,
@@ -134,7 +157,7 @@ impl Camera {
     }
     fn orbit(&mut self, delta: egui::Vec2) {
         let eye = self.eye();
-        self.yaw -= delta.x * 0.006;
+        self.yaw += delta.x * 0.006;
         self.pitch = (self.pitch + delta.y * 0.006).clamp(-1.52, 1.52);
         if self.first_person {
             self.position = eye;
@@ -164,8 +187,11 @@ impl Camera {
     fn matrix(&self, aspect: f32) -> [f32; 16] {
         let eye = self.eye();
         let f = self.forward();
-        let s = unit(cross(f, [0.0, 1.0, 0.0]));
-        let u = cross(s, f);
+        // Unity terrain uses a left-handed world: +X east, +Y up, +Z north.
+        // Reflect the camera basis when projecting into OpenGL so north and east
+        // agree with the 2D map, markers and picking transform.
+        let s = unit(cross([0.0, 1.0, 0.0], f));
+        let u = cross(f, s);
         let view = [
             s[0],
             u[0],
@@ -216,17 +242,41 @@ impl Camera {
 }
 
 struct Mesh {
+    signature: String,
+    original_indices: usize,
     vertices: Vec<u8>,
     indices: Vec<u8>,
     count: i32,
     bounds: [f32; 6],
 }
 fn read_mesh(path: &Path) -> Result<Mesh, String> {
+    read_mesh_data(path, true)
+}
+// Authored material batches index the original face order, including two-sided faces.
+fn read_authored_mesh(path: &Path) -> Result<Mesh, String> {
+    read_mesh_data(path, false)
+}
+fn read_mesh_data(path: &Path, clean_terrain: bool) -> Result<Mesh, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > 400_000_040 {
         return Err("The 3D mesh exceeds the supported viewing budget.".into());
     }
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let data = if path.extension().is_some_and(|e| e == "z") {
+        use std::io::Read;
+        let decoder =
+            flate2::read::ZlibDecoder::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
+        let mut bytes = Vec::new();
+        decoder
+            .take(128 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 128 * 1024 * 1024 {
+            return Err("Detail tile exceeds its decode budget".into());
+        }
+        bytes
+    } else {
+        std::fs::read(path).map_err(|e| e.to_string())?
+    };
     if data.len() < 40 || &data[..8] != b"ATLAS3D1" {
         return Err("Invalid 3D mesh. Import the 3D terrain again.".into());
     }
@@ -270,7 +320,7 @@ fn read_mesh(path: &Path) -> Result<Mesh, String> {
         });
         let mut key = ids;
         key.sort_unstable();
-        if key[0] != key[1] && key[1] != key[2] && seen.insert(key) {
+        if !clean_terrain || key[0] != key[1] && key[1] != key[2] && seen.insert(key) {
             let vertex = |id: u32, offset: usize| {
                 std::array::from_fn(|j| {
                     f32::from_le_bytes(
@@ -285,7 +335,7 @@ fn read_mesh(path: &Path) -> Result<Mesh, String> {
             let normal = ids.iter().fold([0.0; 3], |n, id| add(n, vertex(*id, 12)));
             // Clustering can fold a tiny face and reverse its winding. Orient the final face
             // against its smooth normal so back-face lighting cannot create dark slivers.
-            if dot(cross(sub(b, a), sub(c, a)), normal) < 0.0 {
+            if clean_terrain && dot(cross(sub(b, a), sub(c, a)), normal) < 0.0 {
                 ids.swap(1, 2);
             }
             for id in ids {
@@ -305,6 +355,8 @@ fn read_mesh(path: &Path) -> Result<Mesh, String> {
         }
     }
     Ok(Mesh {
+        signature: terrain_colours::signature(&data),
+        original_indices: ni,
         vertices,
         indices,
         count,
@@ -312,10 +364,309 @@ fn read_mesh(path: &Path) -> Result<Mesh, String> {
     })
 }
 
+// A dropped profile receiver cannot leave another decoder competing for the memory budget.
+static TILE_DECODING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct TileDecodeGuard;
+impl Drop for TileDecodeGuard {
+    fn drop(&mut self) {
+        TILE_DECODING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+#[derive(Clone, serde::Deserialize)]
+struct TileEntry {
+    key: String,
+    file: String,
+    bounds: [f32; 6],
+    vertices: usize,
+    indices: usize,
+    cell_metres: f32,
+}
+#[derive(serde::Deserialize)]
+struct TileIndex {
+    version: u32,
+    #[serde(default)]
+    tiles: Vec<TileEntry>,
+}
+/// LOD budgets apply only to distance-based mode. Full detail must never silently
+/// substitute the overview because a tile is distant or a world exceeds that budget.
+fn wanted_detail_tiles(
+    index: &[TileEntry],
+    full_detail: bool,
+    radius: f32,
+    distance: impl Fn([f32; 6]) -> f32,
+) -> Vec<&TileEntry> {
+    let mut candidates: Vec<_> = index
+        .iter()
+        .filter(|t| full_detail || radius < 1600. && distance(t.bounds) < radius.max(80.))
+        .collect();
+    candidates.sort_by(|a, b| distance(a.bounds).total_cmp(&distance(b.bounds)));
+    let mut budget = 0usize;
+    let mut memory = 0usize;
+    candidates
+        .into_iter()
+        .take(if full_detail { usize::MAX } else { 24 })
+        .take_while(|t| {
+            budget += t.indices;
+            memory += t.vertices * 37 + t.indices * 16;
+            full_detail || budget <= 9_000_000 && memory <= 192 * 1024 * 1024
+        })
+        .collect()
+}
+struct DetailGeometry {
+    colours: Option<terrain_colours::Gpu>,
+    key: String,
+    bounds: [f32; 6],
+    vao: glow::VertexArray,
+    buffers: [glow::Buffer; 3],
+    count: i32,
+    bytes: usize,
+}
+impl DetailGeometry {
+    fn new(
+        gl: &glow::Context,
+        entry: &TileEntry,
+        mut mesh: Mesh,
+        atlas: Option<&Atlas>,
+        top_down: bool,
+        types: Option<Vec<u8>>,
+        palette: Option<&terrain_colours::Gpu>,
+    ) -> Result<Self, String> {
+        if let Some(a) = atlas {
+            let visible: Vec<bool> = mesh
+                .vertices
+                .as_chunks::<24>()
+                .0
+                .iter()
+                .map(|v| {
+                    let p = std::array::from_fn(|i| {
+                        f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
+                    });
+                    terrain_in_view(a, p) && (!top_down || top_down_in_view(a, p))
+                })
+                .collect();
+            mesh.indices = mesh
+                .indices
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .filter(|f| {
+                    f.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|id| visible[u32::from_ne_bytes(**id) as usize])
+                        .count()
+                        >= 2
+                })
+                .flat_map(|f| f.iter().copied())
+                .collect();
+            mesh.count = (mesh.indices.len() / 4) as i32;
+        }
+        unsafe {
+            let vao = gl.create_vertex_array()?;
+            let buffers = [
+                gl.create_buffer()?,
+                gl.create_buffer()?,
+                gl.create_buffer()?,
+            ];
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers[0]));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &mesh.vertices, glow::STATIC_DRAW);
+            for (a, o) in [(0, 0), (1, 12)] {
+                gl.enable_vertex_attrib_array(a);
+                gl.vertex_attrib_pointer_f32(a, 3, glow::FLOAT, false, 24, o);
+            }
+            let mut colors = Vec::with_capacity(mesh.vertices.len() / 2);
+            for v in mesh.vertices.as_chunks::<24>().0 {
+                let p = std::array::from_fn(|i| {
+                    f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
+                });
+                for c in atlas
+                    .map(|a| biome_color(a, p))
+                    .unwrap_or([0.65, 0.79, 0.82])
+                {
+                    colors.extend_from_slice(&c.to_ne_bytes());
+                }
+            }
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers[2]));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &colors, glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(2);
+            gl.vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, 12, 0);
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffers[1]));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &mesh.indices, glow::STATIC_DRAW);
+            let mut colours = if let (Some(types), Some(palette)) = (types, palette) {
+                if types
+                    .iter()
+                    .any(|t| !palette.materials.iter().any(|m| m.kind == *t))
+                {
+                    return Err("Tile references missing material".into());
+                }
+                Some(terrain_colours::Gpu::shared(gl, palette, types)?)
+            } else {
+                None
+            };
+            if let Some(c) = &mut colours {
+                c.update(
+                    gl,
+                    mesh.indices
+                        .as_chunks::<4>()
+                        .0
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|f| std::array::from_fn(|i| u32::from_ne_bytes(f[i]))),
+                );
+            }
+            gl.bind_vertex_array(None);
+            Ok(Self {
+                colours,
+                key: entry.key.clone(),
+                bounds: mesh.bounds,
+                vao,
+                buffers,
+                count: mesh.count,
+                bytes: mesh.vertices.len() + mesh.indices.len() * 4 + colors.len() + entry.vertices,
+            })
+        }
+    }
+    fn destroy(self, gl: &glow::Context) {
+        if let Some(c) = self.colours {
+            c.destroy(gl);
+        }
+        unsafe {
+            gl.delete_vertex_array(self.vao);
+            for b in self.buffers {
+                gl.delete_buffer(b);
+            }
+        }
+    }
+}
+
+/// A continuously updated camera snapshot for the bounded fixed-detail worker.
+#[derive(Clone, Copy, PartialEq)]
+struct LoadPriority {
+    focus: V3,
+    radius: f32,
+    top_down: bool,
+    matrix: Option<[f32; 16]>,
+}
+impl LoadPriority {
+    fn visible(&self, bounds: [f32; 6]) -> bool {
+        if let Some(matrix) = self.matrix {
+            let corners: [[f32; 4]; 8] = std::array::from_fn(|bits| {
+                let p = [
+                    bounds[if bits & 1 == 0 { 0 } else { 3 }],
+                    bounds[if bits & 2 == 0 { 1 } else { 4 }],
+                    bounds[if bits & 4 == 0 { 2 } else { 5 }],
+                    1.,
+                ];
+                std::array::from_fn(|r| (0..4).map(|c| matrix[c * 4 + r] * p[c]).sum())
+            });
+            // Reject only boxes wholly beyond one frustum plane. Intersecting
+            // chunks stay high priority even if their centres are off screen.
+            for axis in 0..3 {
+                for sign in [-1., 1.] {
+                    if corners.iter().all(|p| sign * p[axis] > p[3] * 1.1) {
+                        return false;
+                    }
+                }
+            }
+            true
+        } else {
+            let d = [0, 2]
+                .iter()
+                .map(|&i| (self.focus[i] - self.focus[i].clamp(bounds[i], bounds[i + 3])).powi(2))
+                .sum::<f32>();
+            d <= self.radius * self.radius
+        }
+    }
+    fn rank(&self, bounds: [f32; 6]) -> (u8, u32) {
+        let distance = (0..3)
+            .map(|i| {
+                let delta = self.focus[i] - self.focus[i].clamp(bounds[i], bounds[i + 3]);
+                delta * delta * if self.top_down && i == 1 { 0.25 } else { 1. }
+            })
+            .sum::<f32>();
+        // Positive float bits have numeric ordering, allowing cached sort keys.
+        ((!self.visible(bounds)) as u8, distance.to_bits())
+    }
+}
 type TerrainLoad = Result<terrain_colours::Data, String>;
+type DetailLoad = (TileEntry, Result<(Mesh, Option<Vec<u8>>), String>);
+
+fn read_detail(root: &Path, entry: &TileEntry) -> Result<(Mesh, Option<Vec<u8>>), String> {
+    read_detail_for_export(root, entry, None, true)
+}
+fn read_detail_for_export(
+    root: &Path,
+    entry: &TileEntry,
+    materials: Option<&terrain_colours::TileMaterials>,
+    textured: bool,
+) -> Result<(Mesh, Option<Vec<u8>>), String> {
+    let path = root
+        .join("mesh3d")
+        .join(&entry.file)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let directory = root
+        .join("mesh3d")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !path.starts_with(directory) {
+        return Err("Tile outside profile directory".into());
+    }
+    let mut mesh = read_mesh(&path)?;
+    if mesh.vertices.len() / 24 != entry.vertices
+        || mesh.original_indices != entry.indices
+        || !mesh
+            .bounds
+            .iter()
+            .zip(entry.bounds)
+            .all(|(a, b)| (*a - b).abs() < 0.1)
+    {
+        return Err("Tile does not match the selected map import".into());
+    }
+    let types = if !textured {
+        None
+    } else if let Some(index) = materials {
+        index.types(&entry.key, entry.vertices, entry.indices, &mesh.signature)?
+    } else {
+        terrain_colours::load_tile_types(
+            root,
+            &entry.key,
+            entry.vertices,
+            entry.indices,
+            &mesh.signature,
+        )?
+    };
+    // Validate material bindings against the original bytes before transient welding.
+    seams::weld(root, entry, &mut mesh)?;
+    Ok((mesh, types))
+}
 
 pub struct Viewer {
+    export: Option<export::ExportState>,
+    export_worker: bool,
+    export_options: export::Options,
+    export_queue: export::Queue,
+    aurora_receiver: Option<mpsc::Receiver<(bool, Result<(Mesh, Option<ModelSurface>), String>)>>,
+    aurora_attempted: [bool; 2],
+    base_receiver: Option<mpsc::Receiver<(String, Result<(Mesh, Option<ModelSurface>), String>)>>,
+    base_attempted: std::collections::HashSet<String>,
     root: PathBuf,
+    tile_view_key: Option<(Option<ViewKey>, bool, bool, bool)>,
+    tile_failed: std::collections::HashSet<String>,
+    tile_index: Vec<TileEntry>,
+    tile_index_loaded: bool,
+    tile_receiver: Option<mpsc::Receiver<DetailLoad>>,
+    tile_pending: Option<String>,
+    preserve_camera: bool,
+    detail_status: String,
+    detail_label: String,
+    fixed_receiver: Option<mpsc::Receiver<DetailLoad>>,
+    fixed_started: bool,
+    fixed_cancel: Arc<std::sync::atomic::AtomicBool>,
+    fixed_priority: Arc<Mutex<LoadPriority>>,
+    load_aspect: f32,
     receiver: Option<mpsc::Receiver<Result<Mesh, String>>>,
     terrain_receiver: Option<mpsc::Receiver<TerrainLoad>>,
     terrain_started: bool,
@@ -338,7 +689,34 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            export: None,
+            export_worker: false,
+            export_options: Default::default(),
+            export_queue: Default::default(),
+            aurora_receiver: None,
+            aurora_attempted: [false; 2],
+            base_receiver: None,
+            base_attempted: Default::default(),
             root,
+            tile_failed: Default::default(),
+            tile_view_key: None,
+            tile_index: Vec::new(),
+            tile_index_loaded: false,
+            tile_receiver: None,
+            tile_pending: None,
+            preserve_camera: false,
+            detail_status: String::new(),
+            detail_label: String::new(),
+            load_aspect: 1.,
+            fixed_receiver: None,
+            fixed_started: false,
+            fixed_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fixed_priority: Arc::new(Mutex::new(LoadPriority {
+                focus: [0.; 3],
+                radius: f32::INFINITY,
+                top_down: false,
+                matrix: None,
+            })),
             receiver: None,
             terrain_receiver: None,
             terrain_started: false,
@@ -359,7 +737,322 @@ impl Viewer {
             last_goto: None,
         }
     }
+    pub fn set_root(&mut self, root: PathBuf) {
+        if self.root != root {
+            self.root = root;
+            self.preserve_camera = true;
+            self.reload();
+        }
+    }
+    pub fn detail_status(&self) -> &str {
+        &self.detail_status
+    }
+    fn stream_detail(
+        &mut self,
+        ctx: &egui::Context,
+        gl: &glow::Context,
+        atlas: Option<&Atlas>,
+        focus: V3,
+        radius: f32,
+    ) {
+        if !self.tile_index_loaded {
+            self.tile_index_loaded = true;
+            if let Ok(bytes) = std::fs::read(self.root.join("mesh3d/index.json")) {
+                match serde_json::from_slice::<TileIndex>(&bytes) {
+                    Ok(index) if index.version == 1 => {
+                        self.tile_index = index
+                            .tiles
+                            .into_iter()
+                            .filter(|t| {
+                                t.bounds.iter().all(|v| v.is_finite())
+                                    && (0..3).all(|i| t.bounds[i] <= t.bounds[i + 3])
+                                    && t.cell_metres > 0.
+                                    && t.vertices <= 2_000_000
+                                    && t.indices <= 9_000_000
+                                    && Path::new(&t.file)
+                                        .components()
+                                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                            })
+                            .collect();
+                        let profile = std::fs::read(self.root.join("profile.json"))
+                            .ok()
+                            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                        if let Some(first) = self.tile_index.first() {
+                            let source = profile
+                                .as_ref()
+                                .and_then(|p| p["source"].as_str())
+                                .unwrap_or(if first.key.starts_with("Chunk-") {
+                                    "mini2"
+                                } else {
+                                    "full"
+                                });
+                            let cell = profile
+                                .as_ref()
+                                .and_then(|p| p["cell_metres"].as_f64())
+                                .unwrap_or(first.cell_metres as f64);
+                            if !self.tile_index.iter().all(|t| {
+                                (t.cell_metres as f64 - cell).abs() < 0.00001
+                                    && (source != "mini2" || t.key.starts_with("Chunk-"))
+                                    && (source != "full" || t.key.starts_with("batch-"))
+                            }) {
+                                self.tile_index.clear();
+                                self.detail_status = "Map tiles do not match the selected import. Reimport this map.".into();
+                                return;
+                            }
+                            let resolution = profile
+                                .as_ref()
+                                .and_then(|p| p["label"].as_str())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "{} · {} m",
+                                        if source == "mini2" {
+                                            "Mini2"
+                                        } else {
+                                            "Full Mesh"
+                                        },
+                                        cell
+                                    )
+                                });
+                            self.detail_label = resolution;
+                        }
+                    }
+                    _ => self.detail_status = "Unsupported detail tile index".into(),
+                }
+            }
+        }
+        let Some(gpu) = &self.gpu else { return };
+        let mut g = gpu.lock().unwrap();
+        // Full-detail mode retains every imported tile, independent of camera distance.
+        let full_detail = atlas.is_some_and(|a| !a.terrain_lod) && !self.tile_index.is_empty();
+        g.full_detail = full_detail;
+        let key = (
+            atlas.map(ViewKey::of),
+            g.top_down,
+            g.terrain_colours.is_some(),
+            full_detail,
+        );
+        if self.tile_view_key != Some(key) {
+            for tile in g.tiles.drain(..) {
+                tile.destroy(gl);
+            }
+            self.fixed_cancel
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.fixed_receiver = None;
+            self.fixed_started = false;
+            self.fixed_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.tile_receiver = None;
+            self.tile_pending = None;
+            self.tile_failed.clear();
+            self.tile_view_key = Some(key);
+        }
+        if full_detail {
+            *self.fixed_priority.lock().unwrap() = LoadPriority {
+                focus,
+                radius,
+                top_down: g.top_down,
+                matrix: if g.top_down {
+                    None
+                } else {
+                    Some(self.camera.matrix(self.load_aspect))
+                },
+            };
+            if !self.fixed_started {
+                self.fixed_started = true;
+                let (tx, rx) = mpsc::sync_channel(2);
+                self.fixed_receiver = Some(rx);
+                let mut entries = self.tile_index.clone();
+                let priority = self.fixed_priority.clone();
+                let root = self.root.clone();
+                let cancel = self.fixed_cancel.clone();
+                let repaint = ctx.clone();
+                thread::spawn(move || {
+                    while TILE_DECODING
+                        .compare_exchange(
+                            false,
+                            true,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_err()
+                    {
+                        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                            return;
+                        }
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    let _guard = TileDecodeGuard;
+                    let mut previous = None;
+                    while !entries.is_empty() {
+                        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                            break;
+                        }
+                        let latest = *priority.lock().unwrap();
+                        if previous != Some(latest) {
+                            entries
+                                .sort_by_cached_key(|e| std::cmp::Reverse(latest.rank(e.bounds)));
+                            previous = Some(latest);
+                        }
+                        let entry = entries.pop().unwrap();
+                        let result = read_detail(&root, &entry);
+                        if tx.send((entry, result)).is_err() {
+                            break;
+                        }
+                        repaint.request_repaint();
+                    }
+                });
+            }
+            // Upload several ready chunks per frame without spawning thousands of
+            // threads or decoding files on the UI thread. Prefetch remains bounded.
+            let start = std::time::Instant::now();
+            for _ in 0..8 {
+                let Some((entry, result)) =
+                    self.fixed_receiver.as_ref().and_then(|r| r.try_recv().ok())
+                else {
+                    break;
+                };
+                match result.and_then(|(mesh, types)| {
+                    DetailGeometry::new(
+                        gl,
+                        &entry,
+                        mesh,
+                        atlas,
+                        g.top_down,
+                        types,
+                        g.terrain_colours.as_ref(),
+                    )
+                }) {
+                    Ok(tile) => g.tiles.push(tile),
+                    Err(error) => {
+                        self.tile_failed.insert(entry.key);
+                        self.detail_status = error;
+                    }
+                }
+                if start.elapsed() >= std::time::Duration::from_millis(8) {
+                    break;
+                }
+            }
+            if self.tile_failed.is_empty() {
+                self.detail_status = format!(
+                    "{} · fixed resolution · {} / {} sections · {} triangles",
+                    self.detail_label,
+                    g.tiles.len(),
+                    self.tile_index.len(),
+                    g.tiles.iter().map(|t| t.count as usize / 3).sum::<usize>()
+                );
+            }
+            if g.tiles.len() + self.tile_failed.len() < self.tile_index.len() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            return;
+        }
+        if g.top_down || !camera_input_active(ctx) {
+            if let Some((entry, result)) =
+                self.tile_receiver.as_ref().and_then(|r| r.try_recv().ok())
+            {
+                self.tile_receiver = None;
+                self.tile_pending = None;
+                match result.and_then(|(m, types)| {
+                    DetailGeometry::new(
+                        gl,
+                        &entry,
+                        m,
+                        atlas,
+                        g.top_down,
+                        types,
+                        g.terrain_colours.as_ref(),
+                    )
+                }) {
+                    Ok(tile) => g.tiles.push(tile),
+                    Err(e) => {
+                        self.tile_failed.insert(entry.key);
+                        self.detail_status = e;
+                    }
+                }
+            }
+        }
+        let top_down = g.top_down;
+        let distance = |b: [f32; 6]| {
+            (0..3)
+                .filter(|i| !top_down || *i != 1)
+                .map(|i| (focus[i] - focus[i].clamp(b[i], b[i + 3])).powi(2))
+                .sum::<f32>()
+                .sqrt()
+        };
+        let wanted = wanted_detail_tiles(&self.tile_index, full_detail, radius, distance);
+        g.tiles.sort_by_cached_key(|t| {
+            (
+                !wanted.iter().any(|w| w.key == t.key),
+                distance(t.bounds).to_bits(),
+            )
+        });
+        let mut used = 0usize;
+        let mut keep = Vec::new();
+        for tile in g.tiles.drain(..) {
+            let needed = wanted.iter().any(|e| e.key == tile.key);
+            let nearby = distance(tile.bounds) < radius.max(80.) * 1.6;
+            if (needed || nearby) && (full_detail || used + tile.bytes <= 192 * 1024 * 1024) {
+                used += tile.bytes;
+                keep.push(tile)
+            } else {
+                tile.destroy(gl);
+            }
+        }
+        g.tiles = keep;
+        if self.tile_pending.is_none() {
+            if TILE_DECODING.load(std::sync::atomic::Ordering::Acquire) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            if let Some(entry) = wanted.into_iter().find(|t| {
+                !self.tile_failed.contains(&t.key) && !g.tiles.iter().any(|g| g.key == t.key)
+            }) {
+                let entry = entry.clone();
+                self.tile_pending = Some(entry.key.clone());
+                let root = self.root.clone();
+                let (tx, rx) = mpsc::channel();
+                self.tile_receiver = Some(rx);
+                let ctx = ctx.clone();
+                if TILE_DECODING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    self.tile_receiver = None;
+                    self.tile_pending = None;
+                    return;
+                }
+                thread::spawn(move || {
+                    let _decode_guard = TileDecodeGuard;
+                    let mesh = read_detail(&root, &entry);
+                    let _ = tx.send((entry, mesh));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if !self.tile_index.is_empty() && self.tile_failed.is_empty() {
+            self.detail_status = format!(
+                "{} / {} detail tiles loaded · {} triangles{}",
+                g.tiles.len(),
+                self.tile_index.len(),
+                g.tiles.iter().map(|t| t.count as usize / 3).sum::<usize>(),
+                " · distance-based LOD"
+            );
+        }
+    }
     pub fn reload(&mut self) {
+        self.aurora_receiver = None;
+        self.aurora_attempted = [false; 2];
+        self.base_receiver = None;
+        self.base_attempted.clear();
+        self.fixed_cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.fixed_receiver = None;
+        self.fixed_started = false;
+        self.detail_label.clear();
+        self.detail_status.clear();
+        self.tile_view_key = None;
+        self.tile_failed.clear();
+        self.tile_index.clear();
+        self.tile_index_loaded = false;
+        self.tile_receiver = None;
+        self.tile_pending = None;
         self.receiver = None;
         self.terrain_receiver = None;
         self.terrain_started = false;
@@ -368,6 +1061,9 @@ impl Viewer {
         self.invalidated = true;
     }
     pub fn destroy(&mut self, gl: &glow::Context) {
+        self.fixed_cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.fixed_receiver = None;
         if let Some(gpu) = self.gpu.take() {
             gpu.lock().unwrap().destroy(gl);
         }
@@ -464,7 +1160,10 @@ impl Viewer {
             match result {
                 Ok(mesh) => {
                     self.bounds = mesh.bounds;
-                    self.reset();
+                    if !self.preserve_camera {
+                        self.reset();
+                    }
+                    self.preserve_camera = false;
                     if let Some(gl) = frame.gl() {
                         match Gpu::new(gl, &mesh, atlas) {
                             Ok(gpu) => self.gpu = Some(Arc::new(Mutex::new(gpu))),
@@ -515,6 +1214,170 @@ impl Viewer {
             }
         }
     }
+    fn ensure_aurora(&mut self, ctx: &egui::Context, frame: &eframe::Frame, atlas: &Atlas) {
+        if camera_input_active(ctx) {
+            return;
+        }
+        if let Some((state, result)) = self
+            .aurora_receiver
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.aurora_receiver = None;
+            if let (Some(gpu), Some(gl)) = (&self.gpu, frame.gl()) {
+                match result.and_then(|(mesh, surface)| {
+                    let mut model = Gpu::new(gl, &mesh, None)?;
+                    if let Some(surface) = surface {
+                        if let Err(error) = model.attach_surface(gl, surface) {
+                            model.destroy(gl);
+                            return Err(error);
+                        }
+                    } else {
+                        model.destroy(gl);
+                        return Err("Missing Aurora texture bindings".into());
+                    }
+                    Ok(model)
+                }) {
+                    Ok(model) => {
+                        gpu.lock().unwrap().aurora[usize::from(state)] = Some(Box::new(model))
+                    }
+                    Err(error) => self.status = Some(format!("Aurora: {error}")),
+                }
+            }
+        }
+        let state = atlas.aurora_exploded;
+        if self.gpu.is_some()
+            && atlas.aurora_visible
+            && atlas.aurora_texture
+            && atlas.layer <= 1
+            && !self.aurora_attempted[usize::from(state)]
+            && self.aurora_receiver.is_none()
+        {
+            self.aurora_attempted[usize::from(state)] = true;
+            let root = assets::loaded_directory()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(crate::storage::data_dir);
+            let (tx, rx) = mpsc::channel();
+            self.aurora_receiver = Some(rx);
+            let repaint = ctx.clone();
+            thread::spawn(move || {
+                let folder = root.join("aurora-models");
+                let path = folder.join(if state { "exploded.bin" } else { "intact.bin" });
+                let result = read_authored_mesh(&path).and_then(|mesh| {
+                    model_surface_folder(&path, &folder, &folder.join("textures"), mesh)
+                });
+                let _ = tx.send((state, result));
+                repaint.request_repaint();
+            });
+        }
+    }
+    fn ensure_bases(&mut self, ctx: &egui::Context, frame: &eframe::Frame, atlas: &Atlas) {
+        if !atlas.object_renders_enabled {
+            return;
+        }
+        if camera_input_active(ctx) {
+            return;
+        }
+        if let Some((id, result)) = self
+            .base_receiver
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.base_receiver = None;
+            if let (Some(gl), Some(gpu)) = (frame.gl(), &self.gpu) {
+                let mut owner = gpu.lock().unwrap();
+                match result.and_then(|(mesh, surface)| {
+                    let mut model = Gpu::new(gl, &mesh, None)?;
+                    if let Some(surface) = surface {
+                        if let Err(e) = model.attach_surface_cached(
+                            gl,
+                            surface,
+                            Some(&mut owner.model_textures),
+                        ) {
+                            model.destroy(gl);
+                            return Err(e);
+                        }
+                    } else {
+                        model.destroy(gl);
+                        return Err("Missing base model materials".into());
+                    }
+                    Ok(model)
+                }) {
+                    Ok(model) => {
+                        owner.structures.insert(id, Box::new(model));
+                    }
+                    Err(e) => self.status = Some(format!("Base models: {e}")),
+                }
+            }
+        }
+        if self.gpu.is_some() && self.base_receiver.is_none() {
+            let priority = LoadPriority {
+                focus: self.camera.eye(),
+                radius: f32::INFINITY,
+                top_down: false,
+                matrix: Some(self.camera.matrix(self.load_aspect)),
+            };
+            if let Some(record) = atlas
+                .base_models
+                .records()
+                .iter()
+                .filter(|r| {
+                    r.visible(atlas)
+                        && r.textured(atlas)
+                        && !self.base_attempted.contains(&r.id)
+                        && priority.visible(r.bounds_xyz)
+                })
+                .min_by(|a, b| {
+                    let distance = |r: &crate::structures::Record| {
+                        (0..3)
+                            .map(|i| {
+                                (priority.focus[i]
+                                    - priority.focus[i].clamp(r.bounds_xyz[i], r.bounds_xyz[i + 3]))
+                                .powi(2)
+                            })
+                            .sum::<f32>()
+                    };
+                    distance(a).total_cmp(&distance(b))
+                })
+            {
+                let id = record.id.clone();
+                self.base_attempted.insert(id.clone());
+                let known: std::collections::HashSet<String> = self
+                    .gpu
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .model_textures
+                    .keys()
+                    .cloned()
+                    .collect();
+                let filename = record.mesh.clone();
+                let dataset = record.dataset.clone();
+                let root = assets::loaded_directory()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(crate::storage::data_dir);
+                let (tx, rx) = mpsc::channel();
+                self.base_receiver = Some(rx);
+                let repaint = ctx.clone();
+                thread::spawn(move || {
+                    let folder = root.join(dataset);
+                    let path = folder.join(filename);
+                    let result = read_authored_mesh(&path).and_then(|mesh| {
+                        model_surface_folder_known(
+                            &path,
+                            &folder,
+                            &folder.join("textures"),
+                            mesh,
+                            Some(&known),
+                        )
+                    });
+                    let _ = tx.send((id, result));
+                    repaint.request_repaint();
+                });
+            }
+        }
+    }
     pub fn terrain_colours_status(&self) -> Option<&str> {
         self.status.as_deref()
     }
@@ -538,6 +1401,29 @@ impl Viewer {
         atlas: &Atlas,
     ) -> bool {
         self.ensure_loaded(ctx, frame, Some(atlas));
+        if let Some(gl) = frame.gl() {
+            if let Some(gpu) = &self.gpu {
+                let mut g = gpu.lock().unwrap();
+                if !g.top_down {
+                    g.top_down = true;
+                    g.view_key = None;
+                }
+            }
+            self.stream_detail(
+                ctx,
+                gl,
+                Some(atlas),
+                [
+                    center[0],
+                    map_index(&atlas.meta, center[0], center[1])
+                        .and_then(|i| atlas.maps[atlas.layer].heights.get(i).copied())
+                        .filter(|h| h.is_finite())
+                        .unwrap_or(0.),
+                    center[1],
+                ],
+                rect.width().max(rect.height()) / scale * 0.6,
+            );
+        }
         if !self.terrain_colours_ready() || rect.width() <= 0. || rect.height() <= 0. || scale <= 0.
         {
             return false;
@@ -575,8 +1461,12 @@ impl Viewer {
             0.,
             1.,
         ];
-        let range = [atlas.min_y, atlas.max_y];
+        // The selected air space determines its floor, which may be far below a
+        // height slice's marker range. Match the 2D height map rather than cutting
+        // away that floor using the object/slot vertical filter.
+        let range = [-10000.0, 10000.0];
         let relief = atlas.depth_view;
+        let biome = atlas.biome_map;
         painter.add(egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
@@ -590,7 +1480,7 @@ impl Viewer {
                         eye: [center[0], 10000., center[1]],
                         target: [center[0], 0., center[1]],
                         opening: 0.,
-                        biome: false,
+                        biome,
                         relief,
                         terrain: true,
                         terrain_colours: true,
@@ -647,6 +1537,40 @@ impl Viewer {
             }
         }
         self.ensure_loaded(ctx, frame, atlas.as_deref());
+        if let Some(a) = atlas.as_deref() {
+            self.ensure_aurora(ctx, frame, a);
+            self.ensure_bases(ctx, frame, a);
+        }
+        if let Some(gl) = frame.gl() {
+            if let Some(gpu) = &self.gpu {
+                let mut g = gpu.lock().unwrap();
+                if g.top_down {
+                    g.top_down = false;
+                    g.view_key = None;
+                }
+            }
+            let mut focus = if self.camera.first_person {
+                add(self.camera.eye(), mul(self.camera.forward(), 100.))
+            } else {
+                self.camera.target
+            };
+            if !self.camera.first_person
+                && let Some(a) = atlas.as_deref()
+                && let Some(index) = map_index(&a.meta, focus[0], focus[2])
+            {
+                let floor = a.maps[a.layer].heights[index];
+                if floor.is_finite() {
+                    focus[1] = floor;
+                }
+            }
+            self.stream_detail(
+                ctx,
+                gl,
+                atlas.as_deref(),
+                focus,
+                self.camera.distance * 0.65,
+            );
+        }
         if let (Some(gpu), Some(a), Some(gl)) = (&self.gpu, atlas.as_deref(), frame.gl()) {
             let mut gpu = gpu.lock().unwrap();
             if gpu.top_down {
@@ -667,7 +1591,7 @@ impl Viewer {
                     }
                     if ui.button("Top view").clicked() {
                         self.camera.pitch = 1.5;
-                        self.camera.yaw = 0.0;
+                        self.camera.yaw = std::f32::consts::PI;
                     }
                     let mut fp = self.camera.first_person;
                     ui.selectable_value(&mut fp, false, "Orbit");
@@ -704,14 +1628,16 @@ impl Viewer {
                         "Hold left mouse to look · WASD move · Space up · C down · Shift faster"
                     } else { "Drag to rotate · Right-drag or Shift-drag to pan · Scroll to zoom" }).weak()).wrap());
                 });
+                if !self.detail_status.is_empty(){ui.weak(&self.detail_status);}
                 let (response, painter) = ui.allocate_painter(
                     egui::vec2(
                         panel_rect.width(),
-                        (panel_rect.bottom() - ui.cursor().top()).max(1.0),
+                        (panel_rect.bottom() - ui.cursor().top() - ui.spacing().interact_size.y - ui.spacing().item_spacing.y).max(1.0),
                     ),
                     egui::Sense::click_and_drag(),
                 );
                 let rect = response.rect;
+                self.load_aspect = rect.aspect_ratio();
                 if response.clicked() || response.drag_started() {
                     response.request_focus();
                 }
@@ -740,7 +1666,7 @@ impl Viewer {
                         self.camera.distance * 0.5
                     };
                     let mut movement = [0.0; 3];
-                    let right = [self.camera.yaw.cos(), 0.0, -self.camera.yaw.sin()];
+                    let right = [-self.camera.yaw.cos(), 0.0, self.camera.yaw.sin()];
                     let forward = [-self.camera.yaw.sin(), 0.0, -self.camera.yaw.cos()];
                     for (key, direction) in [
                         (egui::Key::W, forward),
@@ -825,7 +1751,7 @@ impl Viewer {
                         .get(&batch_at(&a.meta, p))
                         .cloned()
                         .or_else(|| {
-                            biome_at(&a.meta, assets::bytes("biomes.bin"), p[0], p[2])
+                            biome_at(&a.meta, &a.map_biomes, p[0], p[2])
                                 .map(|i| a.meta.biomes[i].clone())
                         })
                         .unwrap_or_default();
@@ -893,6 +1819,14 @@ impl Viewer {
                         egui::Color32::LIGHT_GRAY,
                     );
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(a) = atlas.as_deref() {
+                        if ui.button("Export Map PNG").clicked() { self.request_export(a); }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&self.detail_status).small().weak()).truncate());
+                    });
+                });
             } else {
                 ui.heading("3D Map");
                 if self.receiver.is_some() {
@@ -930,7 +1864,7 @@ fn biome_color(a: &Atlas, p: V3) -> V3 {
     } else if let Some(group) = a.cave_intervals.small_group(&a.meta, p, None) {
         color(group + 4)
     } else {
-        color(biome_at(&a.meta, assets::bytes("biomes.bin"), p[0], p[2]).unwrap_or(11))
+        color(biome_at(&a.meta, &a.map_biomes, p[0], p[2]).unwrap_or(11))
     };
     [c.r(), c.g(), c.b()].map(|v| (0.22 + v as f32 / 255.0 * 1.15).min(0.95))
 }
@@ -938,7 +1872,11 @@ fn biome_color(a: &Atlas, p: V3) -> V3 {
 pub(crate) struct Scene {
     points: Vec<f32>,
     lines: Vec<f32>,
+    borders: Vec<f32>,
     picks: Vec<(V3, Pick)>,
+    fills: Vec<f32>,
+    aurora: Option<bool>,
+    structures: Vec<String>,
 }
 impl Scene {
     pub(crate) fn point(&mut self, p: V3, c: egui::Color32, size: f32, pick: Option<Pick>) {
@@ -1102,17 +2040,42 @@ impl Scene {
             h.is_finite().then_some(h + 3.0)
         };
         let terrain_y = |p| terrain_height(p).unwrap_or(0.0);
-        if a.aurora_outline && a.layer <= 1 {
-            let polygons = if !a.aurora_exploded && !a.aurora_shape.intact_polygons.is_empty() {
-                &a.aurora_shape.intact_polygons
+        if a.aurora_visible && a.layer <= 1 {
+            if a.aurora_texture {
+                scene.aurora = Some(a.aurora_exploded);
             } else {
-                &a.aurora_shape.polygons
-            };
-            for ring in polygons {
-                for i in 0..ring.len() {
-                    let p = ring[i];
-                    let q = ring[(i + 1) % ring.len()];
-                    scene.line([p[0], 0.0, p[1]], [q[0], 0.0, q[1]], crate::GOLD);
+                for triangle in a.aurora_shape.triangles(a.aurora_exploded) {
+                    for p in triangle {
+                        scene
+                            .fills
+                            .extend([p[0], 1., p[1], 1., 193. / 255., 87. / 255., 1.]);
+                    }
+                }
+            }
+        }
+        let mut filled_facilities = std::collections::BTreeSet::new();
+        for record in a.base_models.records().iter().filter(|r| r.visible(a)) {
+            if record.textured(a) {
+                scene.structures.push(record.id.clone());
+            } else {
+                if !filled_facilities.insert(record.key()) {
+                    continue;
+                }
+                let c = record.colour();
+                let y = record.positions.iter().map(|p| p[1]).sum::<f32>()
+                    / record.positions.len() as f32;
+                for tri in record.triangles() {
+                    for p in tri {
+                        scene.fills.extend([
+                            p[0],
+                            y,
+                            p[1],
+                            c.r() as f32 / 255.,
+                            c.g() as f32 / 255.,
+                            c.b() as f32 / 255.,
+                            1.,
+                        ]);
+                    }
                 }
             }
         }
@@ -1134,11 +2097,9 @@ impl Scene {
                 if let (Some(py), Some(qy)) = (terrain_height(p), terrain_height(q))
                     && (py - qy).abs() < 64.0
                 {
-                    scene.line(
-                        [p[0], py, p[1]],
-                        [q[0], qy, q[1]],
-                        egui::Color32::LIGHT_GRAY,
-                    );
+                    for point in [[p[0], py, p[1]], [q[0], qy, q[1]]] {
+                        scene.borders.extend(point);
+                    }
                 }
             }
         }
@@ -1270,7 +2231,7 @@ fn marker_program(gl: &glow::Context, header: &str) -> Result<glow::Program, Str
             ),
             (
                 glow::FRAGMENT_SHADER,
-                "in vec3 v_color;in float v_locator;uniform float u_points;out vec4 out_color;void main(){if(u_points>0.0){vec2 p=gl_PointCoord*2.0-1.0;if(v_locator>0.5){bool head=length(p-vec2(0.0,-0.3))<0.65;bool tail=p.y>0.0&&p.y<1.0&&abs(p.x)<(1.0-p.y)*0.55;if(!head&&!tail)discard;}else if(length(p)>1.0)discard;}out_color=vec4(v_color,1.0);}",
+                "in vec3 v_color;in float v_locator;uniform float u_points;uniform float u_alpha;out vec4 out_color;void main(){if(u_points>0.0){vec2 p=gl_PointCoord*2.0-1.0;if(v_locator>0.5){bool head=length(p-vec2(0.0,-0.3))<0.65;bool tail=p.y>0.0&&p.y<1.0&&abs(p.x)<(1.0-p.y)*0.55;if(!head&&!tail)discard;}else if(length(p)>1.0)discard;}out_color=vec4(v_color,u_alpha);}",
             ),
         ] {
             let shader = gl.create_shader(kind)?;
@@ -1303,21 +2264,71 @@ fn marker_program(gl: &glow::Context, header: &str) -> Result<glow::Program, Str
 // UVs are stored per index, preserving seams without rewriting imported geometry.
 #[derive(serde::Deserialize)]
 struct ModelSurface {
+    #[serde(default)]
     uv: Vec<[f32; 2]>,
+    #[serde(default)]
+    uv_file: Option<String>,
+    #[serde(skip)]
+    uv_bytes: Vec<u8>,
     materials: Vec<SurfaceMaterial>,
     batches: Vec<SurfaceBatch>,
+}
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(default)]
+struct MaterialPolicy {
+    alpha_mode: u8,
+    cutoff: f32,
+    blend_src: u32,
+    blend_dst: u32,
+    depth_write: bool,
+    premultiply: bool,
+    hidden: bool,
+}
+impl Default for MaterialPolicy {
+    fn default() -> Self {
+        Self {
+            alpha_mode: 0,
+            cutoff: 0.5,
+            blend_src: 1,
+            blend_dst: 0,
+            depth_write: true,
+            premultiply: false,
+            hidden: false,
+        }
+    }
+}
+fn blend_factor(value: u32) -> u32 {
+    match value {
+        0 => glow::ZERO,
+        1 => glow::ONE,
+        2 => glow::DST_COLOR,
+        3 => glow::SRC_COLOR,
+        4 => glow::ONE_MINUS_DST_COLOR,
+        5 => glow::SRC_ALPHA,
+        6 => glow::ONE_MINUS_SRC_COLOR,
+        7 => glow::DST_ALPHA,
+        8 => glow::ONE_MINUS_DST_ALPHA,
+        9 => glow::SRC_ALPHA_SATURATE,
+        _ => glow::ONE_MINUS_SRC_ALPHA,
+    }
 }
 #[derive(serde::Deserialize)]
 struct SurfaceMaterial {
     #[serde(default)]
     texture: Option<String>,
     color: [f32; 4],
+    #[serde(default)]
+    material_name: String,
+    #[serde(default)]
+    shader_name: String,
     #[serde(default = "unit_uv")]
     scale: [f32; 2],
     #[serde(default)]
     offset: [f32; 2],
     #[serde(skip)]
-    pixels: Option<image::RgbaImage>,
+    pixels: Option<Arc<image::RgbaImage>>,
+    #[serde(flatten)]
+    policy: MaterialPolicy,
 }
 fn unit_uv() -> [f32; 2] {
     [1.0, 1.0]
@@ -1327,18 +2338,39 @@ struct SurfaceBatch {
     start: i32,
     count: i32,
     material: usize,
+    #[serde(skip)]
+    center: V3,
+    #[serde(skip)]
+    bounds: [f32; 6],
 }
 struct GpuSurface {
+    shared_textures: bool,
     buffer: glow::Buffer,
-    materials: Vec<(Option<glow::Texture>, [f32; 4])>,
+    materials: Vec<(Option<glow::Texture>, [f32; 4], MaterialPolicy)>,
     batches: Vec<SurfaceBatch>,
 }
 fn model_surface(
     path: &Path,
     root: &Path,
-    mut mesh: Mesh,
+    mesh: Mesh,
 ) -> Result<(Mesh, Option<ModelSurface>), String> {
-    let folder = root.join("encyclopedia-textures");
+    model_surface_folder(path, root, &root.join("encyclopedia-textures"), mesh)
+}
+fn model_surface_folder(
+    path: &Path,
+    root: &Path,
+    folder: &Path,
+    mesh: Mesh,
+) -> Result<(Mesh, Option<ModelSurface>), String> {
+    model_surface_folder_known(path, root, folder, mesh, None)
+}
+fn model_surface_folder_known(
+    path: &Path,
+    root: &Path,
+    folder: &Path,
+    mut mesh: Mesh,
+    known: Option<&std::collections::HashSet<String>>,
+) -> Result<(Mesh, Option<ModelSurface>), String> {
     let sidecar = folder
         .join(path.file_stem().ok_or("Invalid model name")?)
         .with_extension("json");
@@ -1366,6 +2398,33 @@ fn model_surface(
     let mut surface: ModelSurface =
         serde_json::from_slice(&std::fs::read(&sidecar).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    if let Some(name) = &surface.uv_file {
+        if Path::new(name).components().count() != 1 {
+            return Err("Invalid model UV path".into());
+        }
+        let path = folder.join(name);
+        safe(&path)?;
+        let expected = (mesh.count as usize)
+            .checked_mul(8)
+            .ok_or("UV size overflow")?;
+        if expected > 288_000_000
+            || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() != expected as u64
+        {
+            return Err("Model UV data does not match geometry".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        surface.uv = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|v| {
+                [
+                    f32::from_le_bytes(v[..4].try_into().unwrap()),
+                    f32::from_le_bytes(v[4..].try_into().unwrap()),
+                ]
+            })
+            .collect();
+    }
     if surface.uv.len() != mesh.count as usize
         || surface.uv.iter().flatten().any(|v| !v.is_finite())
     {
@@ -1387,7 +2446,15 @@ fn model_surface(
     if covered != mesh.count {
         return Err("Incomplete material ranges".into());
     }
+    let mut decoded = std::collections::HashMap::<String, Arc<image::RgbaImage>>::new();
     for m in &mut surface.materials {
+        if m.policy.alpha_mode > 2
+            || m.policy.blend_src > 10
+            || m.policy.blend_dst > 10
+            || !m.policy.cutoff.is_finite()
+        {
+            return Err("Invalid material render state".into());
+        }
         if m.color
             .iter()
             .chain(&m.scale)
@@ -1402,13 +2469,22 @@ fn model_surface(
             }
             let p = folder.join(name);
             safe(&p)?;
+            if known.is_some_and(|names| names.contains(name)) {
+                continue;
+            }
+            if let Some(pixels) = decoded.get(name) {
+                m.pixels = Some(pixels.clone());
+                continue;
+            }
             let mut reader = image::ImageReader::open(p).map_err(|e| e.to_string())?;
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(8192);
             limits.max_image_height = Some(8192);
             limits.max_alloc = Some(300_000_000);
             reader.limits(limits);
-            m.pixels = Some(reader.decode().map_err(|e| e.to_string())?.to_rgba8());
+            let pixels = Arc::new(reader.decode().map_err(|e| e.to_string())?.to_rgba8());
+            decoded.insert(name.clone(), pixels.clone());
+            m.pixels = Some(pixels);
         }
     }
     let mut vertices = Vec::with_capacity(mesh.count as usize * 24);
@@ -1418,6 +2494,37 @@ fn model_surface(
     }
     mesh.vertices = vertices;
     mesh.indices = (0..mesh.count as u32).flat_map(u32::to_ne_bytes).collect();
+    for batch in &mut surface.batches {
+        let material = &surface.materials[batch.material];
+        let start = batch.start as usize;
+        let end = start + batch.count as usize;
+        for uv in &mut surface.uv[start..end] {
+            for i in 0..2 {
+                uv[i] = uv[i] * material.scale[i] + material.offset[i];
+            }
+            uv[1] = 1. - uv[1];
+        }
+        let mut center = [0.; 3];
+        let mut bounds = [f32::INFINITY; 6];
+        bounds[3..].fill(f32::NEG_INFINITY);
+        for vertex in mesh.vertices[start * 24..end * 24].as_chunks::<24>().0 {
+            for i in 0..3 {
+                let value = f32::from_ne_bytes(vertex[i * 4..i * 4 + 4].try_into().unwrap());
+                center[i] += value;
+                bounds[i] = bounds[i].min(value);
+                bounds[i + 3] = bounds[i + 3].max(value);
+            }
+        }
+        batch.center = mul(center, 1. / batch.count as f32);
+        batch.bounds = bounds;
+    }
+    surface.uv_bytes = surface
+        .uv
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    surface.uv.clear();
     Ok((mesh, Some(surface)))
 }
 
@@ -1497,7 +2604,7 @@ impl ModelPreview {
             let ctx = ui.ctx().clone();
             let root = self.root.clone();
             thread::spawn(move || {
-                let result = read_mesh(&path)
+                let result = read_authored_mesh(&path)
                     .and_then(|mesh| model_surface(&path, &root, mesh))
                     .and_then(|(mesh, surface)| normalize_model(mesh).map(|m| (m, surface)));
                 let _ = tx.send(result);
@@ -1624,6 +2731,7 @@ fn north_mask_point(meta: &Metadata, side: usize, x: usize, z: usize) -> V3 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ViewKey {
+    floating_island: bool,
     layer: usize,
     cave: usize,
     height: u32,
@@ -1631,6 +2739,7 @@ struct ViewKey {
 impl ViewKey {
     fn of(a: &Atlas) -> Self {
         Self {
+            floating_island: a.render_floating_island,
             layer: a.layer,
             cave: a.cave_step,
             height: if a.layer == 6 {
@@ -1645,6 +2754,12 @@ impl ViewKey {
 /// terrain shell, including islands: its opaque roof naturally occludes enclosed caves. A 2D
 /// height or coarse biome volume cannot separate overhangs without punching holes.
 fn terrain_in_view(a: &Atlas, p: V3) -> bool {
+    // Restrict the cut to the isolated landmass and its shallow underside;
+    // retain the Grand Reef terrain below it and all other islands.
+    if !a.render_floating_island && p[1] > -100.0
+        && a.floating_island_bounds.is_some_and(|b| p[0] >= b[0] && p[2] >= b[1] && p[0] <= b[2] && p[2] <= b[3]) {
+        return false;
+    }
     let x = ((p[0] - a.meta.origin[0]) / a.meta.world_size * a.meta.width as f32).floor();
     let z = ((p[2] - a.meta.origin[2]) / a.meta.world_size * a.meta.height as f32).floor();
     if x < 0.0 || z < 0.0 || x >= a.meta.width as f32 || z >= a.meta.height as f32 {
@@ -1652,9 +2767,9 @@ fn terrain_in_view(a: &Atlas, p: V3) -> bool {
     }
     let i = z as usize * a.meta.width + x as usize;
     if a.layer == 1 {
-        return p[1] > 0.0
-            || biome_at(&a.meta, assets::bytes("biomes.bin"), p[0], p[2])
-                .is_some_and(|i| !a.meta.biomes[i].eq_ignore_ascii_case("void"));
+        // The authored crater wall descends into the Void. Biome labels are not
+        // geometry clipping planes: rejecting its vertices tears the cliff edge.
+        return true;
     }
     let floor = a.maps[a.layer].heights[i];
     if !floor.is_finite() {
@@ -1686,16 +2801,103 @@ fn top_down_in_view(a: &Atlas, p: V3) -> bool {
         return false;
     }
     let floor = a.maps[a.layer].heights[z as usize * a.meta.width + x as usize];
-    floor.is_finite() && p[1] <= floor + 8.0
+    floor.is_finite()
+        && p[1]
+            <= a.cave_intervals
+                .floor_cut(z as usize * a.meta.width + x as usize, floor)
+                + 8.0
 }
 
+/// Resolve weighted terrain layers before rendering ordinary objects. Equal-depth
+/// duplicate triangles can contribute more than once; normalize their weights in
+/// a floating-point target instead of clipping their RGB sum to white.
+fn terrain_resolve_program(gl: &glow::Context, header: &str) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        for (kind, body) in [
+            (
+                glow::VERTEX_SHADER,
+                "void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
+            ),
+            (
+                glow::FRAGMENT_SHADER,
+                "uniform sampler2D u_accum;out vec4 out_color;void main(){vec4 c=texelFetch(u_accum,ivec2(gl_FragCoord.xy),0);out_color=vec4(c.rgb/max(c.a,1e-20),1.0);}",
+            ),
+        ] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, &format!("{header}{body}"));
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let e = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                return Err(e);
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let e = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            return Err(e);
+        }
+        Ok(program)
+    }
+}
+
+/// Resolve shader names once. Authored facilities contain thousands of batches;
+/// querying the GL driver for each uniform on every draw stalls camera frames.
+struct AuthoredUniforms {
+    biome: Option<glow::UniformLocation>,
+    floor_view: Option<glow::UniformLocation>,
+    cut: Option<glow::UniformLocation>,
+    opening: Option<glow::UniformLocation>,
+    range: Option<glow::UniformLocation>,
+    texture: Option<glow::UniformLocation>,
+    alpha_mode: Option<glow::UniformLocation>,
+    alpha_cutoff: Option<glow::UniformLocation>,
+    premultiply: Option<glow::UniformLocation>,
+    textured: Option<glow::UniformLocation>,
+    tint: Option<glow::UniformLocation>,
+}
+impl AuthoredUniforms {
+    fn new(gl: &glow::Context, program: glow::Program) -> Self {
+        unsafe {
+            Self {
+                biome: gl.get_uniform_location(program, "u_biome"),
+                floor_view: gl.get_uniform_location(program, "u_floor_view"),
+                cut: gl.get_uniform_location(program, "u_cut"),
+                opening: gl.get_uniform_location(program, "u_opening"),
+                range: gl.get_uniform_location(program, "u_range"),
+                texture: gl.get_uniform_location(program, "u_texture"),
+                alpha_mode: gl.get_uniform_location(program, "u_alpha_mode"),
+                alpha_cutoff: gl.get_uniform_location(program, "u_alpha_cutoff"),
+                premultiply: gl.get_uniform_location(program, "u_premultiply"),
+                textured: gl.get_uniform_location(program, "u_textured"),
+                tint: gl.get_uniform_location(program, "u_tint"),
+            }
+        }
+    }
+}
 struct Gpu {
+    export_pass: bool,
+    export_clear: bool,
+    full_detail: bool,
+    bounds: [f32; 6],
+    tiles: Vec<DetailGeometry>,
+    export_tiles: std::collections::VecDeque<DetailGeometry>,
     program: glow::Program,
+    authored_uniforms: AuthoredUniforms,
     vao: glow::VertexArray,
     vertices: glow::Buffer,
     indices: glow::Buffer,
     framebuffer: glow::Framebuffer,
     color: glow::Texture,
+    resolved: glow::Framebuffer,
+    resolved_color: glow::Texture,
+    resolve_program: glow::Program,
+    resolve_vao: glow::VertexArray,
     depth: glow::Renderbuffer,
     count: i32,
     size: [i32; 2],
@@ -1712,6 +2914,13 @@ struct Gpu {
     surface: Option<GpuSurface>,
     terrain_colours: Option<terrain_colours::Gpu>,
     top_down: bool,
+    floor_clip: glow::Texture,
+    floor_clip_enabled: bool,
+    floor_origin: [f32; 2],
+    floor_span: f32,
+    aurora: [Option<Box<Gpu>>; 2],
+    structures: std::collections::HashMap<String, Box<Gpu>>,
+    model_textures: std::collections::HashMap<String, glow::Texture>,
 }
 impl Gpu {
     fn attach_terrain(
@@ -1730,27 +2939,46 @@ impl Gpu {
         Ok(())
     }
     fn attach_surface(&mut self, gl: &glow::Context, surface: ModelSurface) -> Result<(), String> {
-        let mut uv = surface.uv;
-        for b in &surface.batches {
-            let m = &surface.materials[b.material];
-            for t in &mut uv[b.start as usize..(b.start + b.count) as usize] {
-                for (i, value) in t.iter_mut().enumerate() {
-                    *value = *value * m.scale[i] + m.offset[i];
-                }
-                t[1] = 1.0 - t[1];
-            }
-        }
+        self.attach_surface_cached(gl, surface, None)
+    }
+    fn attach_surface_cached(
+        &mut self,
+        gl: &glow::Context,
+        surface: ModelSurface,
+        mut shared: Option<&mut std::collections::HashMap<String, glow::Texture>>,
+    ) -> Result<(), String> {
+        let shared_textures = shared.is_some();
         unsafe {
             let buffer = gl.create_buffer()?;
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            let bytes: Vec<u8> = uv.iter().flatten().flat_map(|v| v.to_ne_bytes()).collect();
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &surface.uv_bytes, glow::STATIC_DRAW);
             gl.enable_vertex_attrib_array(3);
             gl.vertex_attrib_pointer_f32(3, 2, glow::FLOAT, false, 8, 0);
             gl.bind_vertex_array(None);
             let mut materials = vec![];
-            for m in surface.materials {
+            let mut local = std::collections::HashMap::new();
+            let uploaded = shared.as_deref_mut().unwrap_or(&mut local);
+            for mut m in surface.materials {
+                // Older imports retained these names but not shader visibility.
+                // Hide technical render passes immediately; refreshed imports
+                // also remove them from geometry and cached 2D projections.
+                let name = m.material_name.to_ascii_lowercase();
+                let shader = m.shader_name.to_ascii_lowercase();
+                m.policy.hidden |= name == "depthonly"
+                    || name.starts_with("x_atmolight_")
+                    || name.contains("shadowcaster")
+                    || shader.contains("depthonly")
+                    || shader.contains("fakevolumetriclight");
+                if let Some(texture) = m
+                    .texture
+                    .as_ref()
+                    .and_then(|name| uploaded.get(name))
+                    .copied()
+                {
+                    materials.push((Some(texture), m.color, m.policy));
+                    continue;
+                }
                 let texture = if let Some(pixels) = m.pixels {
                     let texture = gl.create_texture()?;
                     gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -1789,9 +3017,13 @@ impl Gpu {
                 } else {
                     None
                 };
-                materials.push((texture, m.color));
+                if let (Some(name), Some(texture)) = (&m.texture, texture) {
+                    uploaded.insert(name.clone(), texture);
+                }
+                materials.push((texture, m.color, m.policy));
             }
             self.surface = Some(GpuSurface {
+                shared_textures,
                 buffer,
                 materials,
                 batches: surface.batches,
@@ -1817,11 +3049,11 @@ impl Gpu {
             let sources = [
                 (
                     glow::VERTEX_SHADER,
-                    "in float a_type; uniform float u_material; out float v_material_weight; in vec3 a_pos; in vec3 a_normal; in vec3 a_color; in vec2 a_uv; out vec2 v_uv; uniform mat4 u_matrix; out vec3 v_pos; out vec3 v_normal; out vec3 v_color; void main(){v_material_weight=abs(a_type-u_material)<0.5?1.0:0.0;v_uv=a_uv;v_pos=a_pos;v_normal=a_normal;v_color=a_color;gl_Position=u_matrix*vec4(a_pos,1.0);}",
+                    "in float a_type; uniform float u_material; out float v_material_weight; out float v_material_known; in vec3 a_pos; in vec3 a_normal; in vec3 a_color; in vec2 a_uv; out vec2 v_uv; uniform mat4 u_matrix; uniform vec3 u_eye; uniform float u_coverage_bias; uniform float u_coverage_top; out vec3 v_pos; out vec3 v_normal; out vec3 v_color; void main(){v_material_known=a_type>0.5?1.0:0.0;v_material_weight=abs(a_type-u_material)<0.5?1.0:0.0;v_uv=a_uv;v_pos=a_pos;v_normal=a_normal;v_color=a_color;gl_Position=u_matrix*vec4(a_pos,1.0);if(u_coverage_bias>0.0){vec3 direction=u_coverage_top>0.5?vec3(0.0,1.0,0.0):normalize(u_eye-a_pos);vec4 shifted=u_matrix*vec4(a_pos+direction*u_coverage_bias,1.0);gl_Position.z=shifted.w>0.0?shifted.z/shifted.w*gl_Position.w:-gl_Position.w;}}",
                 ),
                 (
                     glow::FRAGMENT_SHADER,
-                    "in float v_material_weight; uniform sampler2D u_cap_texture; uniform vec2 u_has_terrain_tex; uniform vec2 u_side_scale; uniform vec2 u_cap_scale; uniform vec2 u_side_offset; uniform vec2 u_cap_offset; uniform vec4 u_side_color; uniform vec4 u_cap_color; uniform vec2 u_cap_edge; uniform vec3 u_cap_params; in vec2 v_uv; uniform sampler2D u_texture; uniform float u_textured; uniform vec4 u_tint; in vec3 v_pos; in vec3 v_normal; in vec3 v_color; uniform float u_cut; uniform vec3 u_eye; uniform vec3 u_target; uniform float u_opening; uniform float u_biome; uniform float u_relief; uniform vec2 u_range; out vec4 out_color; vec4 terrain_sample(vec3 n){vec3 w=pow(abs(n),vec3(2.0*u_cap_params.z));w/=max(dot(w,vec3(1.0)),0.0001);vec4 sx=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yz*u_side_scale+u_side_offset):vec4(1.0);vec4 sz=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yx*u_side_scale+u_side_offset):vec4(1.0);vec4 sy=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.xz*u_side_scale+u_side_offset):vec4(1.0);vec4 side=(sx*w.x+sy*w.y+sz*w.z)*u_side_color;vec4 cap=(u_has_terrain_tex.y>0.5?texture(u_cap_texture,v_pos.xz*u_cap_scale+u_cap_offset):vec4(1.0));float cap_alpha=cap.a;cap*=u_cap_color;float cw=u_cap_params.x< -1.5?0.0:(u_cap_params.x<0.0?smoothstep(u_cap_edge.x-u_cap_edge.y,u_cap_edge.x+u_cap_edge.y,n.y):1.0-clamp((clamp(1.0-(n.y+u_cap_params.y)*u_cap_params.x-cap_alpha,-1.0,1.0)+u_cap_edge.y)/(2.0*u_cap_edge.y),0.0,1.0));side.a=1.0;cap.a=1.0;return mix(side,cap,cw);} void main(){if(v_pos.y>u_cut || v_pos.y<u_range.x || v_pos.y>u_range.y)discard; vec3 axis=normalize(u_eye-u_target); vec3 rel=v_pos-u_target; float along=dot(rel,axis); if(u_opening>0.0 && along>8.0 && along<length(u_eye-u_target) && length(rel-axis*along)<u_opening)discard; vec3 n=v_normal/max(length(v_normal),0.0001);if(!gl_FrontFacing)n=-n;float light=0.48+0.52*max(dot(n,normalize(vec3(-0.5,1.0,0.4))),0.0);vec3 base=mix(vec3(0.68,0.78,0.80),v_color,u_biome);vec4 albedo=u_textured>2.5?vec4(0.0,0.0,0.0,1.0):(u_textured>1.5?terrain_sample(v_normal/max(length(v_normal),0.0001)):(u_textured>0.5?texture(u_texture,v_uv)*u_tint:(u_textured> -0.5?vec4(base,1.0):u_tint)));if(albedo.a<0.1)discard;out_color=vec4(albedo.rgb*mix(1.0,light,u_relief)*(u_textured>1.5&&u_textured<2.5?v_material_weight:1.0),albedo.a);}",
+                    "uniform sampler2D u_floor_clip; uniform float u_floor_view; uniform vec2 u_floor_origin; uniform float u_floor_span; in float v_material_weight; in float v_material_known; uniform sampler2D u_cap_texture; uniform vec2 u_has_terrain_tex; uniform vec2 u_side_scale; uniform vec2 u_cap_scale; uniform vec2 u_side_offset; uniform vec2 u_cap_offset; uniform vec4 u_side_color; uniform vec4 u_cap_color; uniform vec2 u_cap_edge; uniform vec3 u_cap_params; in vec2 v_uv; uniform sampler2D u_texture; uniform float u_textured; uniform float u_alpha_mode;uniform float u_alpha_cutoff;uniform float u_premultiply; uniform vec4 u_tint; in vec3 v_pos; in vec3 v_normal; in vec3 v_color; uniform float u_cut; uniform vec3 u_eye; uniform vec3 u_target; uniform float u_opening; uniform float u_biome; uniform float u_relief; uniform vec2 u_range; out vec4 out_color; vec4 terrain_sample(vec3 n){vec3 w=pow(abs(n),vec3(2.0*u_cap_params.z));w/=max(dot(w,vec3(1.0)),0.0001);vec4 sx=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yz*u_side_scale+u_side_offset):vec4(1.0);vec4 sz=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yx*u_side_scale+u_side_offset):vec4(1.0);vec4 sy=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.xz*u_side_scale+u_side_offset):vec4(1.0);vec4 side=(sx*w.x+sy*w.y+sz*w.z)*u_side_color;vec4 cap=(u_has_terrain_tex.y>0.5?texture(u_cap_texture,v_pos.xz*u_cap_scale+u_cap_offset):vec4(1.0));float cap_alpha=cap.a;cap*=u_cap_color;float cw=u_cap_params.x< -1.5?0.0:(u_cap_params.x<0.0?smoothstep(u_cap_edge.x-u_cap_edge.y,u_cap_edge.x+u_cap_edge.y,n.y):1.0-clamp((clamp(1.0-(n.y+u_cap_params.y)*u_cap_params.x-cap_alpha,-1.0,1.0)+u_cap_edge.y)/(2.0*u_cap_edge.y),0.0,1.0));side.a=1.0;cap.a=1.0;return mix(side,cap,cw);} void main(){if(u_textured>1.5&&v_material_known<0.000001)discard;if(u_floor_view>0.5){vec2 uv=(v_pos.xz-u_floor_origin)/u_floor_span;if(any(lessThan(uv,vec2(0.0)))||any(greaterThanEqual(uv,vec2(1.0))))discard;float limit=texture(u_floor_clip,uv).r;if(limit< -9999.0||v_pos.y>limit)discard;}if(v_pos.y>u_cut || v_pos.y<u_range.x || v_pos.y>u_range.y)discard; vec3 axis=normalize(u_eye-u_target); vec3 rel=v_pos-u_target; float along=dot(rel,axis); if(u_opening>0.0 && along>8.0 && along<length(u_eye-u_target) && length(rel-axis*along)<u_opening)discard; vec3 n=v_normal/max(length(v_normal),0.0001);if(!gl_FrontFacing)n=-n;float light=0.48+0.52*max(dot(n,normalize(vec3(-0.5,1.0,0.4))),0.0);vec3 base=mix(vec3(0.68,0.78,0.80),v_color,u_biome);vec4 albedo=u_textured>2.5?vec4(0.0,0.0,0.0,1.0):(u_textured>1.5?terrain_sample(v_normal/max(length(v_normal),0.0001)):(u_textured>0.5?texture(u_texture,v_uv)*u_tint:(u_textured> -0.5?vec4(base,1.0):u_tint)));if(u_textured<1.5){if(u_alpha_mode<0.5)albedo.a=1.0;else if(u_alpha_mode<1.5){if(albedo.a<u_alpha_cutoff)discard;albedo.a=1.0;}else{if(albedo.a<0.001)discard;if(u_premultiply>0.5)albedo.rgb*=albedo.a;}}if(u_textured>1.5&&u_textured<2.5){albedo.rgb=mix(albedo.rgb,albedo.rgb*0.55+v_color*0.45,u_biome*0.6);}out_color=vec4(albedo.rgb*mix(1.0,light,u_relief)*(u_textured>1.5&&u_textured<2.5?v_material_weight:1.0),u_textured>2.5?0.0:(u_textured>1.5?v_material_weight:albedo.a));}",
                 ),
             ];
             let program = gl.create_program()?;
@@ -1888,6 +3120,29 @@ impl Gpu {
             gl.vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, 12, 0);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            let floor_clip = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(floor_clip));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R32F as i32,
+                1,
+                1,
+                0,
+                glow::RED,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(&10000.0f32.to_ne_bytes())),
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::NEAREST as i32,
+            );
             let marker_program = marker_program(gl, &header)?;
             let marker_vao = gl.create_vertex_array()?;
             let marker_buffer = gl.create_buffer()?;
@@ -1900,12 +3155,26 @@ impl Gpu {
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             Ok(Self {
+                aurora: [None, None],
+                structures: Default::default(),
+                model_textures: Default::default(),
+                export_pass: false,
+                export_clear: true,
+                bounds: mesh.bounds,
+                full_detail: false,
+                tiles: Vec::new(),
+                export_tiles: Default::default(),
                 program,
+                authored_uniforms: AuthoredUniforms::new(gl, program),
                 vao,
                 vertices,
                 indices,
                 framebuffer: gl.create_framebuffer()?,
                 color: gl.create_texture()?,
+                resolved: gl.create_framebuffer()?,
+                resolved_color: gl.create_texture()?,
+                resolve_program: terrain_resolve_program(gl, &header)?,
+                resolve_vao: gl.create_vertex_array()?,
                 depth: gl.create_renderbuffer()?,
                 count: mesh.count,
                 size: [0, 0],
@@ -1938,6 +3207,10 @@ impl Gpu {
                 surface: None,
                 terrain_colours: None,
                 top_down: false,
+                floor_clip,
+                floor_clip_enabled: false,
+                floor_origin: [0.0; 2],
+                floor_span: 4096.0,
             })
         }
     }
@@ -1946,6 +3219,43 @@ impl Gpu {
         let key = ViewKey::of(atlas);
         if self.view_key == Some(key) {
             return;
+        }
+        self.floor_clip_enabled = self.top_down && atlas.layer >= 2;
+        self.floor_origin = [atlas.meta.origin[0], atlas.meta.origin[2]];
+        self.floor_span = atlas.meta.world_size;
+        if self.floor_clip_enabled {
+            let cuts: Vec<u8> = atlas.maps[atlas.layer]
+                .heights
+                .iter()
+                .enumerate()
+                .flat_map(|(i, h)| {
+                    let cut = atlas.cave_intervals.floor_cut(i, *h);
+                    // Finite sentinel avoids driver-specific NaN texture handling.
+                    (if cut.is_finite() { cut } else { -10000.0 }).to_ne_bytes()
+                })
+                .collect();
+            unsafe {
+                gl.active_texture(glow::TEXTURE2);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.floor_clip));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R32F as i32,
+                    atlas.meta.width as i32,
+                    atlas.meta.height as i32,
+                    0,
+                    glow::RED,
+                    glow::FLOAT,
+                    glow::PixelUnpackData::Slice(Some(&cuts)),
+                );
+                for axis in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, axis, glow::NEAREST as i32);
+                }
+                for axis in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, axis, glow::CLAMP_TO_EDGE as i32);
+                }
+                gl.active_texture(glow::TEXTURE0);
+            }
         }
         let visible: Vec<bool> = self
             .source_positions
@@ -1995,6 +3305,123 @@ impl Gpu {
         }
         self.view_key = Some(key);
     }
+    fn resolve_terrain(&self, gl: &glow::Context) {
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.resolved));
+            // The hidden worker's egui pass may have changed the viewport since
+            // the last source mesh was drawn into this output block.
+            gl.viewport(0, 0, self.size[0], self.size[1]);
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::STENCIL_TEST);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.color_mask(true, true, true, true);
+            gl.use_program(Some(self.resolve_program));
+            gl.bind_vertex_array(Some(self.resolve_vao));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
+            gl.uniform_1_i32(
+                gl.get_uniform_location(self.resolve_program, "u_accum")
+                    .as_ref(),
+                0,
+            );
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+    }
+    /// Draw an already uploaded static object into the terrain framebuffer/depth.
+    fn draw_authored(
+        gl: &glow::Context,
+        uniforms: &AuthoredUniforms,
+        model: &Gpu,
+        eye: V3,
+        transparent: bool,
+        matrix: [f32; 16],
+    ) {
+        let Some(surface) = &model.surface else {
+            return;
+        };
+        unsafe {
+            for (location, value) in [
+                (uniforms.biome.as_ref(), 0.),
+                (uniforms.floor_view.as_ref(), 0.),
+                (uniforms.cut.as_ref(), 10000.),
+                (uniforms.opening.as_ref(), 0.),
+            ] {
+                gl.uniform_1_f32(location, value);
+            }
+            gl.uniform_2_f32_slice(uniforms.range.as_ref(), &[-10000., 10000.]);
+            gl.disable(glow::CULL_FACE);
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(uniforms.texture.as_ref(), 0);
+            gl.bind_vertex_array(Some(model.vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(model.indices));
+            let visibility = LoadPriority {
+                focus: eye,
+                radius: f32::INFINITY,
+                top_down: false,
+                matrix: Some(matrix),
+            };
+            let mut batches: Vec<_> = surface
+                .batches
+                .iter()
+                .filter(|b| {
+                    visibility.visible(b.bounds)
+                        && !surface.materials[b.material].2.hidden
+                        && (surface.materials[b.material].2.alpha_mode == 2) == transparent
+                })
+                .collect();
+            if transparent {
+                batches.sort_by(|a, b| {
+                    dot(sub(b.center, eye), sub(b.center, eye))
+                        .total_cmp(&dot(sub(a.center, eye), sub(a.center, eye)))
+                });
+            }
+            gl.depth_func(if transparent {
+                glow::LEQUAL
+            } else {
+                glow::LESS
+            });
+            for batch in batches {
+                let (texture, tint, policy) = &surface.materials[batch.material];
+                gl.uniform_1_f32(uniforms.alpha_mode.as_ref(), policy.alpha_mode as f32);
+                gl.uniform_1_f32(uniforms.alpha_cutoff.as_ref(), policy.cutoff);
+                gl.uniform_1_f32(
+                    uniforms.premultiply.as_ref(),
+                    if policy.premultiply { 1. } else { 0. },
+                );
+                if transparent {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func_separate(
+                        blend_factor(policy.blend_src),
+                        blend_factor(policy.blend_dst),
+                        glow::ONE,
+                        glow::ONE_MINUS_SRC_ALPHA,
+                    );
+                } else {
+                    gl.disable(glow::BLEND);
+                }
+                gl.depth_mask(policy.depth_write);
+                gl.bind_texture(glow::TEXTURE_2D, *texture);
+                gl.uniform_1_f32(
+                    uniforms.textured.as_ref(),
+                    if texture.is_some() { 1. } else { -1. },
+                );
+                gl.uniform_4_f32_slice(uniforms.tint.as_ref(), tint);
+                gl.draw_elements(
+                    glow::TRIANGLES,
+                    batch.count,
+                    glow::UNSIGNED_INT,
+                    batch.start * 4,
+                );
+            }
+            gl.depth_mask(true);
+            gl.depth_func(glow::LESS);
+            gl.disable(glow::BLEND);
+            gl.uniform_1_f32(uniforms.alpha_mode.as_ref(), 0.);
+            gl.uniform_1_f32(uniforms.premultiply.as_ref(), 0.);
+        }
+    }
     fn paint(
         &mut self,
         gl: &glow::Context,
@@ -2021,12 +3448,12 @@ impl Gpu {
                 gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    glow::RGBA8 as i32,
+                    glow::RGBA32F as i32,
                     w,
                     h,
                     0,
                     glow::RGBA,
-                    glow::UNSIGNED_BYTE,
+                    glow::FLOAT,
                     glow::PixelUnpackData::Slice(None),
                 );
                 gl.tex_parameter_i32(
@@ -2047,25 +3474,69 @@ impl Gpu {
                     0,
                 );
                 gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth));
-                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, w, h);
+                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, w, h);
                 gl.framebuffer_renderbuffer(
                     glow::FRAMEBUFFER,
-                    glow::DEPTH_ATTACHMENT,
+                    glow::DEPTH_STENCIL_ATTACHMENT,
                     glow::RENDERBUFFER,
                     Some(self.depth),
                 );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.resolved));
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.resolved_color));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w,
+                    h,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(self.resolved_color),
+                    0,
+                );
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::DEPTH_STENCIL_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    Some(self.depth),
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
                 self.size = [w, h];
             }
             gl.viewport(0, 0, w, h);
             gl.disable(glow::BLEND);
             gl.disable(glow::CULL_FACE);
-            gl.front_face(if self.top_down { glow::CW } else { glow::CCW });
+            gl.front_face(glow::CW);
             gl.enable(glow::DEPTH_TEST);
             gl.depth_mask(true);
             gl.depth_func(glow::LESS);
             gl.clear_color(0.02, 0.07, 0.10, 1.0);
             gl.clear_depth_f32(1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            gl.disable(glow::STENCIL_TEST);
+            gl.stencil_mask(0xff);
+            gl.clear_stencil(0);
+            if !self.export_pass || self.export_clear {
+                gl.clear(
+                    glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT,
+                );
+            }
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(
                 gl.get_uniform_location(self.program, "u_matrix").as_ref(),
@@ -2073,6 +3544,16 @@ impl Gpu {
                 &matrix,
             );
             gl.uniform_1_f32(gl.get_uniform_location(self.program, "u_cut").as_ref(), cut);
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_coverage_bias")
+                    .as_ref(),
+                0.,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_coverage_top")
+                    .as_ref(),
+                if self.top_down { 1. } else { 0. },
+            );
             gl.uniform_3_f32_slice(
                 gl.get_uniform_location(self.program, "u_eye").as_ref(),
                 &options.eye,
@@ -2097,32 +3578,110 @@ impl Gpu {
                 gl.get_uniform_location(self.program, "u_range").as_ref(),
                 &options.range,
             );
+            gl.uniform_1_i32(
+                gl.get_uniform_location(self.program, "u_floor_clip")
+                    .as_ref(),
+                2,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_floor_view")
+                    .as_ref(),
+                if self.floor_clip_enabled { 1.0 } else { 0.0 },
+            );
+            gl.uniform_2_f32_slice(
+                gl.get_uniform_location(self.program, "u_floor_origin")
+                    .as_ref(),
+                &self.floor_origin,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_floor_span")
+                    .as_ref(),
+                self.floor_span,
+            );
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.floor_clip));
+            gl.active_texture(glow::TEXTURE0);
+            let visibility = LoadPriority {
+                focus: options.eye,
+                radius: f32::INFINITY,
+                top_down: self.top_down,
+                matrix: Some(matrix),
+            };
+            let mut visible_tiles: Vec<_> = self
+                .tiles
+                .iter()
+                .filter(|tile| visibility.visible(tile.bounds))
+                .collect();
+            let distance = |tile: &DetailGeometry| {
+                (0..3)
+                    .map(|i| {
+                        (options.eye[i] - options.eye[i].clamp(tile.bounds[i], tile.bounds[i + 3]))
+                            .powi(2)
+                    })
+                    .sum::<f32>()
+            };
+            visible_tiles.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            if options.terrain && !self.full_detail && !visible_tiles.is_empty() {
+                // First measure the overview depth. A deeply buried fine chunk
+                // must not remove a surface that lies in front of it.
+                gl.color_mask(false, false, false, false);
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                    0.,
+                );
+                gl.bind_vertex_array(Some(self.vao));
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+                gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
+                // Mark actual fine coverage close to that depth. The 16 m tolerance
+                // bridges the 8 m overview's displacement without exposing caves
+                // behind opaque ground. Only clip-space depth is biased; XY is exact.
+                gl.enable(glow::STENCIL_TEST);
+                gl.stencil_func(glow::ALWAYS, 1, 0xff);
+                gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
+                gl.depth_mask(false);
+                gl.depth_func(glow::LEQUAL);
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_coverage_bias")
+                        .as_ref(),
+                    16.,
+                );
+                for tile in &visible_tiles {
+                    gl.bind_vertex_array(Some(tile.vao));
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(tile.buffers[1]));
+                    gl.draw_elements(glow::TRIANGLES, tile.count, glow::UNSIGNED_INT, 0);
+                }
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_coverage_bias")
+                        .as_ref(),
+                    0.,
+                );
+                gl.depth_mask(true);
+                gl.depth_func(glow::LESS);
+                gl.color_mask(true, true, true, true);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+                gl.stencil_mask(0);
+                gl.stencil_func(glow::EQUAL, 0, 0xff);
+                gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
+            }
             gl.bind_vertex_array(Some(self.vao));
-            if options.terrain {
-                if let Some(surface) = &self.surface {
-                    gl.active_texture(glow::TEXTURE0);
-                    gl.uniform_1_i32(
-                        gl.get_uniform_location(self.program, "u_texture").as_ref(),
-                        0,
+            if options.terrain && !self.full_detail {
+                if self.surface.is_some() {
+                    Self::draw_authored(
+                        gl,
+                        &self.authored_uniforms,
+                        self,
+                        options.eye,
+                        false,
+                        matrix,
                     );
-                    for batch in &surface.batches {
-                        let (texture, tint) = &surface.materials[batch.material];
-                        gl.bind_texture(glow::TEXTURE_2D, *texture);
-                        gl.uniform_1_f32(
-                            gl.get_uniform_location(self.program, "u_textured").as_ref(),
-                            if texture.is_some() { 1.0 } else { -1.0 },
-                        );
-                        gl.uniform_4_f32_slice(
-                            gl.get_uniform_location(self.program, "u_tint").as_ref(),
-                            tint,
-                        );
-                        gl.draw_elements(
-                            glow::TRIANGLES,
-                            batch.count,
-                            glow::UNSIGNED_INT,
-                            batch.start * 4,
-                        );
-                    }
+                    Self::draw_authored(
+                        gl,
+                        &self.authored_uniforms,
+                        self,
+                        options.eye,
+                        true,
+                        matrix,
+                    );
                 } else if let Some(colours) = self
                     .terrain_colours
                     .as_ref()
@@ -2151,6 +3710,88 @@ impl Gpu {
                     );
                     gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
                 }
+            }
+            gl.disable(glow::STENCIL_TEST);
+            gl.stencil_mask(0xff);
+            if options.terrain {
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                    0.0,
+                );
+                for tile in &visible_tiles {
+                    gl.bind_vertex_array(Some(tile.vao));
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(tile.buffers[1]));
+                    if let Some(c) = tile.colours.as_ref().filter(|_| options.terrain_colours) {
+                        c.bind_fallback(gl, self.program);
+                        gl.uniform_1_f32(
+                            gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                            3.0,
+                        );
+                        gl.draw_elements(glow::TRIANGLES, tile.count, glow::UNSIGNED_INT, 0);
+                        gl.depth_mask(false);
+                        gl.depth_func(glow::EQUAL);
+                        gl.enable(glow::BLEND);
+                        gl.blend_func(glow::ONE, glow::ONE);
+                        c.draw(gl, self.program);
+                        gl.disable(glow::BLEND);
+                        gl.depth_mask(true);
+                        gl.depth_func(glow::LESS);
+                    } else {
+                        gl.uniform_1_f32(
+                            gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                            0.0,
+                        );
+                        gl.draw_elements(glow::TRIANGLES, tile.count, glow::UNSIGNED_INT, 0);
+                    }
+                }
+                gl.bind_vertex_array(Some(self.vao));
+            }
+            if !self.export_pass {
+                self.resolve_terrain(gl);
+                gl.use_program(Some(self.program));
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_mask(true);
+                gl.depth_func(glow::LESS);
+            }
+            let mut authored = Vec::new();
+            if let Some(state) = options.scene.aurora {
+                if let Some(model) = &self.aurora[usize::from(state)] {
+                    authored.push(model.as_ref());
+                }
+            }
+            for id in &options.scene.structures {
+                if let Some(model) = self
+                    .structures
+                    .get(id)
+                    .filter(|m| visibility.visible(m.bounds))
+                {
+                    authored.push(model.as_ref());
+                }
+            }
+            for model in &authored {
+                Self::draw_authored(
+                    gl,
+                    &self.authored_uniforms,
+                    model,
+                    options.eye,
+                    false,
+                    matrix,
+                );
+            }
+            let distance = |model: &Gpu| {
+                let center = std::array::from_fn(|i| (model.bounds[i] + model.bounds[i + 3]) * 0.5);
+                dot(sub(center, options.eye), sub(center, options.eye))
+            };
+            authored.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
+            for model in &authored {
+                Self::draw_authored(
+                    gl,
+                    &self.authored_uniforms,
+                    model,
+                    options.eye,
+                    true,
+                    matrix,
+                );
             }
             self.hit = Hit {
                 clicked: options.clicked,
@@ -2211,6 +3852,36 @@ impl Gpu {
             if !egui_glow::ShaderVersion::get(gl).is_embedded() {
                 gl.enable(glow::PROGRAM_POINT_SIZE);
             }
+            if !options.scene.fills.is_empty() {
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_points")
+                        .as_ref(),
+                    0.,
+                );
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_alpha")
+                        .as_ref(),
+                    0.30,
+                );
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.disable(glow::DEPTH_TEST);
+                let bytes: Vec<u8> = options
+                    .scene
+                    .fills
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, (options.scene.fills.len() / 7) as i32);
+                gl.disable(glow::BLEND);
+                gl.enable(glow::DEPTH_TEST);
+            }
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.marker_program, "u_alpha")
+                    .as_ref(),
+                1.,
+            );
             // Draw in the same depth buffer as terrain, so objects behind walls stay hidden.
             gl.depth_func(glow::LEQUAL);
             for (primitive, vertices) in [
@@ -2226,6 +3897,68 @@ impl Gpu {
                 );
                 gl.draw_arrays(primitive, 0, (vertices.len() / 7) as i32);
             }
+            // Screen-space quads keep biome borders visibly wider on drivers that
+            // restrict native line widths to one pixel (including macOS).
+            let mut border_vertices = Vec::new();
+            for edge in options.scene.borders.as_chunks::<6>().0 {
+                let mut ends = [[0.; 3]; 2];
+                let mut valid = true;
+                for j in 0..2 {
+                    let v = [edge[j * 3], edge[j * 3 + 1], edge[j * 3 + 2], 1.];
+                    let clip: [f32; 4] =
+                        std::array::from_fn(|r| (0..4).map(|c| matrix[c * 4 + r] * v[c]).sum());
+                    if clip[3] <= 0. {
+                        valid = false;
+                        break;
+                    }
+                    ends[j] = [
+                        clip[0] / clip[3],
+                        clip[1] / clip[3],
+                        clip[2] / clip[3] - 0.00001,
+                    ];
+                }
+                if !valid {
+                    continue;
+                }
+                let dx = (ends[1][0] - ends[0][0]) * w as f32;
+                let dy = (ends[1][1] - ends[0][1]) * h as f32;
+                let length = (dx * dx + dy * dy).sqrt().max(0.001);
+                let offset = [
+                    -dy / length * 2.65 * info.pixels_per_point / w as f32,
+                    dx / length * 2.65 * info.pixels_per_point / h as f32,
+                ];
+                let corners = [
+                    [ends[0][0] + offset[0], ends[0][1] + offset[1], ends[0][2]],
+                    [ends[0][0] - offset[0], ends[0][1] - offset[1], ends[0][2]],
+                    [ends[1][0] + offset[0], ends[1][1] + offset[1], ends[1][2]],
+                    [ends[1][0] - offset[0], ends[1][1] - offset[1], ends[1][2]],
+                ];
+                for i in [0, 1, 2, 2, 1, 3] {
+                    border_vertices.extend(corners[i]);
+                    border_vertices.extend([1., 215. / 255., 50. / 255., 1.]);
+                }
+            }
+            if !border_vertices.is_empty() {
+                gl.uniform_matrix_4_f32_slice(
+                    gl.get_uniform_location(self.marker_program, "u_matrix")
+                        .as_ref(),
+                    false,
+                    &[
+                        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+                    ],
+                );
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_points")
+                        .as_ref(),
+                    0.,
+                );
+                let bytes: Vec<u8> = border_vertices
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, (border_vertices.len() / 7) as i32);
+            }
             if !egui_glow::ShaderVersion::get(gl).is_embedded() {
                 gl.disable(glow::PROGRAM_POINT_SIZE);
             }
@@ -2234,7 +3967,13 @@ impl Gpu {
             gl.use_program(None);
             gl.disable(glow::DEPTH_TEST);
             gl.depth_mask(false);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
+            if self.export_pass {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.front_face(glow::CCW);
+                gl.enable(glow::SCISSOR_TEST);
+                return;
+            }
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.resolved));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
             gl.blit_framebuffer(
                 0,
@@ -2264,6 +4003,14 @@ impl Gpu {
     }
     fn destroy(&mut self, gl: &glow::Context) {
         if self.alive {
+            for (_, mut model) in self.structures.drain() {
+                model.destroy(gl);
+            }
+            for model in &mut self.aurora {
+                if let Some(mut model) = model.take() {
+                    model.destroy(gl);
+                }
+            }
             unsafe {
                 gl.delete_program(self.program);
                 gl.delete_vertex_array(self.vao);
@@ -2275,13 +4022,27 @@ impl Gpu {
                 gl.delete_buffer(self.marker_buffer);
                 gl.delete_framebuffer(self.framebuffer);
                 gl.delete_texture(self.color);
+                gl.delete_framebuffer(self.resolved);
+                gl.delete_texture(self.resolved_color);
+                gl.delete_program(self.resolve_program);
+                gl.delete_vertex_array(self.resolve_vao);
+                gl.delete_texture(self.floor_clip);
                 gl.delete_renderbuffer(self.depth);
+            }
+            for tile in self.export_tiles.drain(..) {
+                tile.destroy(gl);
+            }
+            for tile in self.tiles.drain(..) {
+                tile.destroy(gl);
             }
             if let Some(surface) = self.surface.take() {
                 unsafe {
                     gl.delete_buffer(surface.buffer);
-                    for (texture, _) in surface.materials {
-                        if let Some(texture) = texture {
+                    let mut deleted = std::collections::HashSet::new();
+                    for (texture, _, _) in surface.materials {
+                        if let Some(texture) = texture
+                            .filter(|texture| !surface.shared_textures && deleted.insert(*texture))
+                        {
                             gl.delete_texture(texture);
                         }
                     }
@@ -2290,6 +4051,11 @@ impl Gpu {
             if let Some(colours) = self.terrain_colours.take() {
                 colours.destroy(gl);
             }
+            for (_, texture) in self.model_textures.drain() {
+                unsafe {
+                    gl.delete_texture(texture);
+                }
+            }
             self.alive = false;
         }
     }
@@ -2297,6 +4063,123 @@ impl Gpu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn load_priority_prefers_visible_chunks_then_camera_centre_and_reorders() {
+        let mut priority = LoadPriority {
+            focus: [0.; 3],
+            radius: 100.,
+            top_down: true,
+            matrix: None,
+        };
+        let near = [-10., -10., -10., 10., 10., 10.];
+        let far = [500., -10., 500., 510., 10., 510.];
+        assert!(priority.rank(near) < priority.rank(far));
+        priority.focus = [505., 0., 505.];
+        assert!(priority.rank(far) < priority.rank(near));
+        priority.matrix = Some([
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ]);
+        assert!(priority.visible([-0.5, -0.5, -0.5, 0.5, 0.5, 0.5]));
+        assert!(!priority.visible([2., 2., 2., 3., 3., 3.]));
+        assert!(
+            priority.visible([-2., -0.5, -0.5, 2., 0.5, 0.5]),
+            "Crossing chunks must not be culled by their centres"
+        );
+    }
+    #[test]
+    fn top_view_matches_2d_north_up_and_east_right() {
+        let camera = Camera {
+            target: [0.; 3],
+            yaw: std::f32::consts::PI,
+            pitch: 1.5,
+            distance: 1000.,
+            ..Default::default()
+        };
+        let matrix = camera.matrix(1.);
+        let project = |p: [f32; 3]| {
+            let v = [p[0], p[1], p[2], 1.];
+            let clip: [f32; 4] =
+                std::array::from_fn(|r| (0..4).map(|c| matrix[c * 4 + r] * v[c]).sum());
+            [clip[0] / clip[3], clip[1] / clip[3]]
+        };
+        let origin = project([0.; 3]);
+        assert!(
+            project([100., 0., 0.])[0] > origin[0],
+            "+X east must be on the right"
+        );
+        assert!(
+            project([0., 0., 100.])[1] > origin[1],
+            "+Z north must be above the origin"
+        );
+        assert!(project([0., 0., -100.])[1] < origin[1]);
+    }
+    #[test]
+    fn authored_binary_uvs_preserve_duplicate_face_batches() {
+        let root = std::env::temp_dir().join(format!("atlas-authored-uv-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("textures")).unwrap();
+        let path = root.join("duplicate.bin");
+        let mut bytes = b"ATLAS3D1".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(6u32.to_le_bytes());
+        for v in [0f32, 0., 0., 1., 0., 1.] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for p in [[0f32, 0., 0.], [1., 0., 0.], [0., 0., 1.]] {
+            for v in p.into_iter().chain([0., 1., 0.]) {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for i in [0u32, 1, 2, 0, 1, 2] {
+            bytes.extend(i.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(root.join("textures/uv.bin"), vec![0u8; 48]).unwrap();
+        std::fs::write(root.join("textures/duplicate.json"),serde_json::json!({"uv_file":"uv.bin","materials":[{"color":[1.,1.,1.,1.]}],"batches":[{"start":0,"count":6,"material":0}]}).to_string()).unwrap();
+        assert_eq!(read_mesh(&path).unwrap().count, 3);
+        let (mesh, surface) = model_surface_folder(
+            &path,
+            &root,
+            &root.join("textures"),
+            read_authored_mesh(&path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mesh.count, 6);
+        let surface = surface.unwrap();
+        assert_eq!(surface.uv_bytes.len(), 48);
+        assert_eq!(
+            f32::from_ne_bytes(surface.uv_bytes[4..8].try_into().unwrap()),
+            1.0
+        );
+        assert_eq!(surface.batches[0].bounds, [0., 0., 0., 1., 0., 1.]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn legacy_map_index_without_tiles_remains_exportable() {
+        let index: super::TileIndex =
+            serde_json::from_str(r#"{"version":1,"vertices":123,"indices":456}"#).unwrap();
+        assert_eq!(index.version, 1);
+        assert!(index.tiles.is_empty());
+    }
+    #[test]
+    fn full_detail_ignores_distance_tile_count_and_lod_budgets() {
+        let entries: Vec<_> = (0..40)
+            .map(|i| super::TileEntry {
+                key: i.to_string(),
+                file: format!("{i}.bin.z"),
+                bounds: [0.; 6],
+                vertices: 1_000_000,
+                indices: 3_000_000,
+                cell_metres: 0.25,
+            })
+            .collect();
+        assert!(super::wanted_detail_tiles(&entries, false, 2000., |_| 5000.).is_empty());
+        assert_eq!(
+            super::wanted_detail_tiles(&entries, true, 2000., |_| 5000.).len(),
+            40
+        );
+        assert!(super::wanted_detail_tiles(&entries, false, 100., |_| 0.).len() < 40);
+    }
+
     /// Manual integration check: opt-in local game cache, real driver and renderer.
     #[cfg(target_os = "macos")]
     #[test]
@@ -2419,11 +4302,129 @@ mod tests {
                 0.,
                 1.,
             ];
+            let mut overview_pixels = Vec::new();
             for (name, matrix) in [
                 ("terrain-top-down", top),
+                ("terrain-overlap-proof", top),
                 ("terrain-angled", camera.matrix(1.)),
+                ("terrain-tint-proof", top),
+                ("terrain-border-proof", top),
+                ("terrain-detail-proof", top),
+                ("terrain-buried-detail-proof", top),
+                ("terrain-full-detail-proof", top),
+                ("terrain-missing-material-proof", top),
+                ("aurora-intact-top", top),
+                ("aurora-exploded-top", top),
+                ("aurora-intact-angled", camera.matrix(1.)),
+                ("aurora-exploded-angled", camera.matrix(1.)),
             ] {
-                gpu.top_down = name == "terrain-top-down";
+                if name == "terrain-overlap-proof" {
+                    let colours = gpu.terrain_colours.as_mut().unwrap();
+                    colours.batches.extend(colours.batches.clone());
+                }
+                if name.starts_with("aurora-") {
+                    let state = name.contains("exploded");
+                    let folder = root.join("aurora-models");
+                    if !folder.join("index.json").is_file() {
+                        continue;
+                    }
+                    for tile in gpu.tiles.drain(..) {
+                        tile.destroy(&gl);
+                    }
+                    if gpu.aurora[usize::from(state)].is_none() {
+                        let path = folder.join(if state { "exploded.bin" } else { "intact.bin" });
+                        let (mesh, surface) = model_surface_folder(
+                            &path,
+                            &folder,
+                            &folder.join("textures"),
+                            read_authored_mesh(&path).unwrap(),
+                        )
+                        .unwrap();
+                        let mut model = Gpu::new(&gl, &mesh, None).unwrap();
+                        model.attach_surface(&gl, surface.unwrap()).unwrap();
+                        gpu.aurora[usize::from(state)] = Some(Box::new(model));
+                    }
+                }
+                if name == "terrain-detail-proof"
+                    || name == "terrain-buried-detail-proof"
+                    || name == "terrain-missing-material-proof"
+                {
+                    for tile in gpu.tiles.drain(..) {
+                        tile.destroy(&gl);
+                    }
+                    let tile_y = if name == "terrain-buried-detail-proof" {
+                        -3000.
+                    } else {
+                        100.
+                    };
+                    let vertices: Vec<u8> = [
+                        [-600f32, tile_y, -600.],
+                        [600., tile_y, -600.],
+                        [0., tile_y, 600.],
+                    ]
+                    .into_iter()
+                    .flat_map(|p| p.into_iter().chain([0., 1., 0.]).flat_map(f32::to_ne_bytes))
+                    .collect();
+                    let entry = TileEntry {
+                        key: "gpu-proof".into(),
+                        file: "unused".into(),
+                        bounds: [-600., -2000., -600., 600., 200., 600.],
+                        vertices: 3,
+                        indices: 3,
+                        cell_metres: 0.25,
+                    };
+                    let mesh = Mesh {
+                        vertices,
+                        indices: [0u32, 1, 2]
+                            .into_iter()
+                            .flat_map(u32::to_ne_bytes)
+                            .collect(),
+                        count: 3,
+                        bounds: entry.bounds,
+                        signature: String::new(),
+                        original_indices: 3,
+                    };
+                    let palette = gpu.terrain_colours.as_ref().unwrap();
+                    let kind = palette
+                        .materials
+                        .iter()
+                        .find(|m| {
+                            m.kind != 0 && (m.main.is_some() || m.side.is_some() || m.cap.is_some())
+                        })
+                        .unwrap()
+                        .kind;
+                    gpu.tiles.push(
+                        DetailGeometry::new(
+                            &gl,
+                            &entry,
+                            mesh,
+                            None,
+                            false,
+                            Some(vec![
+                                if name == "terrain-missing-material-proof" {
+                                    0
+                                } else {
+                                    kind
+                                };
+                                3
+                            ]),
+                            Some(palette),
+                        )
+                        .unwrap(),
+                    );
+                }
+                gpu.full_detail =
+                    name == "terrain-full-detail-proof" || name == "terrain-missing-material-proof";
+                gpu.top_down = !name.ends_with("angled");
+                let mut proof_scene = Scene::default();
+                if name.starts_with("aurora-") {
+                    proof_scene.aurora = Some(name.contains("exploded"));
+                }
+                if name == "terrain-border-proof" {
+                    proof_scene
+                        .borders
+                        .extend([-1600., 300., 0., 1600., 300., 0.]);
+                }
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024., 1024.));
                 gpu.paint(
                     &gl,
@@ -2440,12 +4441,12 @@ mod tests {
                         eye: camera.eye(),
                         target: camera.target,
                         opening: 0.,
-                        biome: false,
+                        biome: name == "terrain-tint-proof",
                         relief: true,
                         terrain: true,
                         terrain_colours: true,
                         range: [-10000., 10000.],
-                        scene: &Scene::default(),
+                        scene: &proof_scene,
                         pick: None,
                         cursor: None,
                         clicked: false,
@@ -2464,10 +4465,472 @@ mod tests {
                     glow::PixelPackData::Slice(Some(&mut bytes)),
                 );
                 assert_eq!(gl.get_error(), glow::NO_ERROR);
+                if name == "terrain-top-down" {
+                    overview_pixels = bytes.clone();
+                }
+                if name == "terrain-overlap-proof" {
+                    let max_error = bytes
+                        .iter()
+                        .zip(&overview_pixels)
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap();
+                    let mean_error = bytes
+                        .iter()
+                        .zip(&overview_pixels)
+                        .map(|(a, b)| a.abs_diff(*b) as f64)
+                        .sum::<f64>()
+                        / bytes.len() as f64;
+                    assert!(
+                        max_error <= 6 && mean_error < 0.02,
+                        "Duplicated terrain changed brightness: max={max_error}, mean={mean_error}"
+                    );
+                    let colours = gpu.terrain_colours.as_mut().unwrap();
+                    colours.batches.truncate(colours.batches.len() / 2);
+                }
+                if name.starts_with("aurora-") && name.ends_with("top") {
+                    let changed = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(overview_pixels.as_chunks::<4>().0.iter())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert!(changed > 1000, "Aurora model did not change map pixels");
+                }
+                if name == "terrain-tint-proof" {
+                    let changed = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(overview_pixels.as_chunks::<4>().0.iter())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert!(
+                        changed > 1000,
+                        "Biome tint did not alter textured terrain pixels"
+                    );
+                }
+                if name == "terrain-border-proof" {
+                    let yellow = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|p| {
+                            p[0] > 245 && (205..225).contains(&p[1]) && (40..60).contains(&p[2])
+                        })
+                        .count();
+                    assert!(
+                        yellow > 1000,
+                        "Yellow biome border quad did not render at visible width"
+                    );
+                }
+                if name == "terrain-detail-proof" {
+                    let changed = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(overview_pixels.as_chunks::<4>().0.iter())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert!(
+                        changed > 1000,
+                        "Fine geometry did not change the rendered framebuffer"
+                    );
+                    assert!(
+                        !gpu.tiles[0].colours.as_ref().unwrap().batches.is_empty(),
+                        "Fine shared texture material was not drawn"
+                    );
+                    let index = (628 * 1024 + 628) * 4;
+                    assert_eq!(
+                        &bytes[index..index + 4],
+                        &overview_pixels[index..index + 4],
+                        "Overview must fill uncovered pixels inside the detail bounds"
+                    );
+                }
+                if name == "terrain-buried-detail-proof" {
+                    let index = (512 * 1024 + 512) * 4;
+                    assert_eq!(
+                        &bytes[index..index + 4],
+                        &overview_pixels[index..index + 4],
+                        "Buried fine geometry must remain occluded by the overview surface"
+                    );
+                }
+                if name == "terrain-missing-material-proof" {
+                    let background = &bytes[..4];
+                    assert!(
+                        bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|pixel| pixel == background),
+                        "Unavailable terrain must not paint pale triangles"
+                    );
+                }
+                if name == "terrain-full-detail-proof" {
+                    let pixel =
+                        |x: usize, y: usize| &bytes[(y * 1024 + x) * 4..(y * 1024 + x + 1) * 4];
+                    assert_eq!(
+                        pixel(300, 300),
+                        pixel(0, 0),
+                        "Full detail must omit coarse terrain outside the loaded tile"
+                    );
+                    assert_ne!(
+                        pixel(512, 512),
+                        pixel(0, 0),
+                        "Full detail must still render its fine tile"
+                    );
+                }
                 let image = image::RgbaImage::from_raw(1024, 1024, bytes).unwrap();
                 image::imageops::flip_vertical(&image)
                     .save(output.join(format!("{name}.png")))
                     .unwrap();
+            }
+            for tile in gpu.tiles.drain(..) {
+                tile.destroy(&gl);
+            }
+            gpu.full_detail = false;
+            if root.join("base-models/index.json").is_file() {
+                let records = crate::structures::read_indexes(&root).unwrap();
+                for (category, facility) in [
+                    ("alien", "alien-gun"),
+                    ("alien", "alien-thermal"),
+                    ("alien", "alien-prison"),
+                    ("degasi", "degasi-deep-grand-reef"),
+                    ("wreck", ""),
+                    ("lifepod", ""),
+                    ("prop", ""),
+                ] {
+                    if !records.iter().any(|r| r.category == category) {
+                        continue;
+                    }
+                    let record = records
+                        .iter()
+                        .filter(|r| {
+                            r.category == category && (facility.is_empty() || r.key() == facility)
+                        })
+                        .max_by_key(|r| {
+                            std::fs::metadata(root.join(&r.dataset).join(&r.mesh))
+                                .unwrap()
+                                .len()
+                        })
+                        .unwrap();
+                    let folder = root.join(&record.dataset);
+                    let path = folder.join(&record.mesh);
+                    let (mesh, surface) = model_surface_folder(
+                        &path,
+                        &folder,
+                        &folder.join("textures"),
+                        read_authored_mesh(&path).unwrap(),
+                    )
+                    .unwrap();
+                    let mut model = Gpu::new(&gl, &mesh, None).unwrap();
+                    model
+                        .attach_surface_cached(&gl, surface.unwrap(), Some(&mut gpu.model_textures))
+                        .unwrap();
+                    let b = mesh.bounds;
+                    let center = std::array::from_fn(|i| (b[i] + b[i + 3]) * 0.5);
+                    let diagonal = (0..3)
+                        .map(|i| (b[i + 3] - b[i]).powi(2))
+                        .sum::<f32>()
+                        .sqrt();
+                    let camera = Camera {
+                        target: center,
+                        distance: (diagonal * 1.6).max(10.),
+                        ..Default::default()
+                    };
+                    gpu.structures.insert(record.id.clone(), Box::new(model));
+                    let scene = Scene {
+                        structures: vec![record.id.clone()],
+                        ..Default::default()
+                    };
+                    let rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024., 1024.));
+                    gpu.paint(
+                        &gl,
+                        Some(target),
+                        egui::PaintCallbackInfo {
+                            viewport: rect,
+                            clip_rect: rect,
+                            pixels_per_point: 1.,
+                            screen_size_px: [1024, 1024],
+                        },
+                        camera.matrix(1.),
+                        10000.,
+                        RenderOptions {
+                            eye: camera.eye(),
+                            target: center,
+                            opening: 0.,
+                            biome: false,
+                            relief: true,
+                            terrain: false,
+                            terrain_colours: false,
+                            range: [-10000., 10000.],
+                            scene: &scene,
+                            pick: None,
+                            cursor: None,
+                            clicked: false,
+                            focus: false,
+                        },
+                    );
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+                    let mut bytes = vec![0; 1024 * 1024 * 4];
+                    gl.read_pixels(
+                        0,
+                        0,
+                        1024,
+                        1024,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut bytes)),
+                    );
+                    assert_eq!(gl.get_error(), glow::NO_ERROR);
+                    let background = &bytes[..4];
+                    assert!(
+                        bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .filter(|p| *p != background)
+                            .count()
+                            > 1000,
+                        "Base geometry did not render: {}",
+                        record.name
+                    );
+                    let image = image::RgbaImage::from_raw(1024, 1024, bytes).unwrap();
+                    image::imageops::flip_vertical(&image)
+                        .save(output.join(format!("base-{category}-{facility}-model.png")))
+                        .unwrap();
+                    gpu.structures.remove(&record.id).unwrap().destroy(&gl);
+                    assert!(
+                        gpu.model_textures
+                            .values()
+                            .all(|texture| gl.is_texture(*texture)),
+                        "Dropping a model must retain shared textures for other chunks"
+                    );
+                }
+            }
+            if assets::test_ready() {
+                let ctx = egui::Context::default();
+                let mut atlas = Atlas::from_context(&ctx);
+                for (layer, name) in [
+                    (2, "jellyshroom"),
+                    (3, "lost-river"),
+                    (4, "ilz"),
+                    (5, "lava-lakes"),
+                    (6, "height-slice"),
+                    (7, "small-cave"),
+                    (7, "kelp-cave"),
+                ] {
+                    if let Ok(filter) = std::env::var("ATLAS_CAVE_GPU_FILTER")
+                        && !filter.split(',').any(|selected| selected == name)
+                    {
+                        continue;
+                    }
+                    atlas.layer = layer;
+                    if layer == 7 {
+                        atlas.cave_step = if name == "kelp-cave" { 3 } else { 0 };
+                        let view = atlas.cave_intervals.small_view(
+                            &ctx,
+                            &atlas.meta,
+                            &atlas.batches,
+                            atlas.cave_step,
+                        );
+                        if atlas.maps.len() == 7 {
+                            atlas.maps.push(view);
+                        } else {
+                            atlas.maps[7] = view;
+                        }
+                    }
+                    gpu.top_down = true;
+                    gpu.view_key = None;
+                    gpu.set_view(&gl, &atlas);
+                    let b = gpu
+                        .view_bounds
+                        .expect("Cave must have drawable floor geometry");
+                    let center = [(b[0] + b[3]) * 0.5, (b[2] + b[5]) * 0.5];
+                    let span = (b[3] - b[0]).max(b[5] - b[2]) * 1.1;
+                    let matrix = [
+                        2. / span,
+                        0.,
+                        0.,
+                        0.,
+                        0.,
+                        0.,
+                        -1. / 10000.,
+                        0.,
+                        0.,
+                        2. / span,
+                        0.,
+                        0.,
+                        -center[0] * 2. / span,
+                        -center[1] * 2. / span,
+                        0.,
+                        1.,
+                    ];
+                    let rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024., 1024.));
+                    gpu.paint(
+                        &gl,
+                        Some(target),
+                        egui::PaintCallbackInfo {
+                            viewport: rect,
+                            clip_rect: rect,
+                            pixels_per_point: 1.,
+                            screen_size_px: [1024, 1024],
+                        },
+                        matrix,
+                        10000.,
+                        RenderOptions {
+                            eye: [center[0], 10000., center[1]],
+                            target: [center[0], 0., center[1]],
+                            opening: 0.,
+                            biome: false,
+                            relief: true,
+                            terrain: true,
+                            terrain_colours: true,
+                            range: [-10000., 10000.],
+                            scene: &Scene::default(),
+                            pick: None,
+                            cursor: None,
+                            clicked: false,
+                            focus: false,
+                        },
+                    );
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+                    let mut bytes = vec![0; 1024 * 1024 * 4];
+                    gl.read_pixels(
+                        0,
+                        0,
+                        1024,
+                        1024,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut bytes)),
+                    );
+                    image::imageops::flip_vertical(
+                        &image::RgbaImage::from_raw(1024, 1024, bytes).unwrap(),
+                    )
+                    .save(output.join(format!("floor-{name}.png")))
+                    .unwrap();
+                    // Read actual rendered depth and check every visible fragment against
+                    // the selected air-space cut, catching roof leaks at triangle edges.
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(gpu.framebuffer));
+                    let mut depth = vec![0; 1024 * 1024 * 4];
+                    gl.read_pixels(
+                        0,
+                        0,
+                        1024,
+                        1024,
+                        glow::DEPTH_COMPONENT,
+                        glow::FLOAT,
+                        glow::PixelPackData::Slice(Some(&mut depth)),
+                    );
+                    let mut visible = 0;
+                    for (i, word) in depth.as_chunks::<4>().0.iter().enumerate() {
+                        let d = f32::from_ne_bytes(*word);
+                        if d >= 1. {
+                            continue;
+                        }
+                        let x = center[0] + ((i % 1024) as f32 + 0.5 - 512.) * span / 1024.;
+                        let z = center[1] + ((i / 1024) as f32 + 0.5 - 512.) * span / 1024.;
+                        if let Some(index) = map_index(&atlas.meta, x, z) {
+                            let floor = atlas.maps[layer].heights[index];
+                            let mut cut = atlas.cave_intervals.floor_cut(index, floor);
+                            // GPU interpolation can choose the neighbouring texel when a
+                            // fragment falls within a few millimetres of a grid edge.
+                            // Allow only those adjacent cells, not arbitrary height error.
+                            let gx = (x - atlas.meta.origin[0]) * atlas.meta.width as f32
+                                / atlas.meta.world_size;
+                            let gz = (z - atlas.meta.origin[2]) * atlas.meta.height as f32
+                                / atlas.meta.world_size;
+                            let xs = [
+                                0,
+                                if gx.fract() < 0.002 {
+                                    -1
+                                } else if gx.fract() > 0.998 {
+                                    1
+                                } else {
+                                    0
+                                },
+                            ];
+                            let zs = [
+                                0,
+                                if gz.fract() < 0.002 {
+                                    -1
+                                } else if gz.fract() > 0.998 {
+                                    1
+                                } else {
+                                    0
+                                },
+                            ];
+                            for dx in xs {
+                                for dz in zs {
+                                    let xx = (index % atlas.meta.width) as isize + dx;
+                                    let zz = (index / atlas.meta.width) as isize + dz;
+                                    if xx >= 0
+                                        && zz >= 0
+                                        && xx < atlas.meta.width as isize
+                                        && zz < atlas.meta.height as isize
+                                    {
+                                        let j = zz as usize * atlas.meta.width + xx as usize;
+                                        let other = atlas
+                                            .cave_intervals
+                                            .floor_cut(j, atlas.maps[layer].heights[j]);
+                                        if other.is_finite() {
+                                            cut = if cut.is_finite() {
+                                                cut.max(other)
+                                            } else {
+                                                other
+                                            };
+                                        }
+                                    }
+                                }
+                            }
+                            let actual = (0.5 - d) * 20000.;
+                            assert!(
+                                cut.is_finite() && actual <= cut + 0.05,
+                                "{name}: roof fragment {actual} above floor cut {cut}"
+                            );
+                            visible += 1;
+                        }
+                    }
+                    assert!(visible > 1000, "{name}: floor was lost during clipping");
+                    assert_eq!(gl.get_error(), glow::NO_ERROR);
+                    eprintln!("{name}: checked {visible} rendered floor pixels");
+                }
+            }
+            // Exercise the real fixed-resolution queue against an explicitly
+            // selected local profile, independently of the coarse map renderer.
+            if let Some(root) = std::env::var_os("ATLAS_PROFILE_TEST_DATA") {
+                let root = PathBuf::from(root);
+                let ctx = egui::Context::default();
+                let mut atlas = Atlas::from_context(&ctx);
+                atlas.terrain_lod = false;
+                let mesh = read_mesh(&root.join("mesh3d/terrain.bin")).unwrap();
+                let mut viewer = Viewer::new(root);
+                viewer.gpu = Some(Arc::new(Mutex::new(
+                    Gpu::new(&gl, &mesh, Some(&atlas)).unwrap(),
+                )));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                loop {
+                    viewer.stream_detail(&ctx, &gl, Some(&atlas), [0.; 3], 5000.);
+                    let loaded = viewer.gpu.as_ref().unwrap().lock().unwrap().tiles.len();
+                    if loaded == viewer.tile_index.len() && loaded > 0 {
+                        break;
+                    }
+                    assert!(viewer.tile_failed.is_empty(), "{}", viewer.detail_status);
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "Fixed resolution decode did not finish: {}",
+                        viewer.detail_status
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(viewer.detail_status.contains("Mini2"));
+                assert!(viewer.detail_status.contains("4 m"));
+                assert!(!viewer.detail_status.contains("Full detail"));
+                viewer.destroy(&gl);
             }
             gpu.destroy(&gl);
             gl.delete_framebuffer(target);
@@ -2480,11 +4943,96 @@ mod tests {
 
     use super::*;
     #[test]
+    #[ignore = "requires an explicitly imported local detail profile"]
+    fn local_detail_index_load() {
+        let root = PathBuf::from(
+            std::env::var_os("ATLAS_PROFILE_TEST_DATA").expect("Set ATLAS_PROFILE_TEST_DATA"),
+        );
+        let index: TileIndex =
+            serde_json::from_slice(&std::fs::read(root.join("mesh3d/index.json")).unwrap())
+                .unwrap();
+        assert_eq!(index.version, 1);
+        assert!(!index.tiles.is_empty());
+        for entry in index.tiles.iter().take(2) {
+            let mesh = read_mesh(&root.join("mesh3d").join(&entry.file)).unwrap();
+            assert_eq!(mesh.vertices.len() / 24, entry.vertices);
+            assert_eq!(mesh.original_indices, entry.indices);
+            assert!(
+                mesh.bounds
+                    .iter()
+                    .zip(entry.bounds)
+                    .all(|(a, b)| (*a - b).abs() < 0.1)
+            );
+            let _types = terrain_colours::load_tile_types(
+                &root,
+                &entry.key,
+                entry.vertices,
+                entry.indices,
+                &mesh.signature,
+            )
+            .unwrap();
+            eprintln!(
+                "Detail {}: {} vertices, {} original triangles, cell {}m",
+                entry.key,
+                entry.vertices,
+                entry.indices / 3,
+                entry.cell_metres
+            );
+        }
+    }
+    #[test]
+    fn compressed_detail_preserves_canonical_binding_and_rejects_wrong_types() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("atlas-detail-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("mesh3d/tiles")).unwrap();
+        std::fs::create_dir_all(root.join("terrain-colours/tiles")).unwrap();
+        let mut canonical = b"ATLAS3D1".to_vec();
+        canonical.extend(3u32.to_le_bytes());
+        canonical.extend(3u32.to_le_bytes());
+        for x in [0f32, 0., 0., 1., 0., 1.] {
+            canonical.extend(x.to_le_bytes());
+        }
+        for p in [[0f32, 0., 0.], [1., 0., 0.], [0., 0., 1.]] {
+            for f in p.into_iter().chain([0., 1., 0.]) {
+                canonical.extend(f.to_le_bytes());
+            }
+        }
+        for id in [0u32, 1, 2] {
+            canonical.extend(id.to_le_bytes());
+        }
+        let signature = terrain_colours::signature(&canonical);
+        let path = root.join("mesh3d/tiles/test.bin.z");
+        let mut encoder = flate2::write::ZlibEncoder::new(
+            std::fs::File::create(&path).unwrap(),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(&canonical).unwrap();
+        encoder.finish().unwrap();
+        let mesh = read_mesh(&path).unwrap();
+        assert_eq!(mesh.signature, signature);
+        assert_eq!(mesh.count, 3);
+        std::fs::write(root.join("terrain-colours/tiles/types.bin"), [1u8, 1, 1]).unwrap();
+        let index = serde_json::json!({"version":1,"tiles":[{"key":"test","file":"tiles/types.bin","report":{"vertex_count":3,"index_count":3,"geometry_signature":signature}}]});
+        std::fs::write(
+            root.join("terrain-colours/material-sampling-index.json"),
+            index.to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            terrain_colours::load_tile_types(&root, "test", 3, 3, &mesh.signature).unwrap(),
+            Some(vec![1; 3])
+        );
+        assert!(terrain_colours::load_tile_types(&root, "test", 3, 3, "bad").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn texture_uv_seams_expand_only_the_preview_copy() {
         let root = std::env::temp_dir().join(format!("atlas-texture-seams-{}", std::process::id()));
         std::fs::create_dir_all(root.join("encyclopedia-textures")).unwrap();
         std::fs::write(root.join("encyclopedia-textures/model.json"),r#"{"uv":[[0,0],[1,0],[0,1]],"materials":[{"color":[1,1,1,1]}],"batches":[{"start":0,"count":3,"material":0}]}"#).unwrap();
         let mesh = Mesh {
+            signature: String::new(),
+            original_indices: 0,
             vertices: vec![0; 48],
             indices: [0u32, 1, 0]
                 .into_iter()
@@ -2589,6 +5137,8 @@ mod tests {
                 }
             }
             let mesh = normalize_model(Mesh {
+                signature: String::new(),
+                original_indices: 0,
                 vertices,
                 indices: vec![],
                 count: 0,

@@ -57,3 +57,13 @@ class TerrainCacheTests(unittest.TestCase):
    (obj.build/'work/throwaway').mkdir()
    data_sections.cleanup_import_work(root,obj.build)
    self.assertTrue((cache.entry/'cache.json').is_file());self.assertFalse((obj.build/'work/throwaway').exists())
+
+ def test_mesh_detail_and_tiling_invalidate_and_tiles_are_cached(self):
+  with tempfile.TemporaryDirectory() as folder:
+   obj=self.fixture(Path(folder));base=TerrainCache(obj,True,2048)
+   obj.args.mesh_detail=.5;obj.args.tiled_mesh=True
+   half=TerrainCache(obj,True,2048);self.assertNotEqual(base.key,half.key)
+   obj.args.mesh_detail=.25
+   self.assertNotEqual(half.key,TerrainCache(obj,True,2048).key)
+   self.output(half);tile=half.output/'mesh3d/tiles/test.bin.z';tile.parent.mkdir();tile.write_bytes(b'compressed fixture')
+   half.store();tile.unlink();self.assertTrue(half.restore());self.assertEqual(tile.read_bytes(),b'compressed fixture')

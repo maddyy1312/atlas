@@ -6,17 +6,50 @@ using ICSharpCode.Decompiler.CSharp;
 using ICSharpCode.Decompiler.TypeSystem;
 // Optional model dependency inspection uses the user's downloaded AssetStudio runtime.
 // Reflection keeps that tool and its dependencies out of the distributed schema reader.
-if(args.Length>=4 && args[0]=="--asset-references") {
+if(args.Length==4 && args[0]=="--decompile-type") {
+ var inspect=new CSharpDecompiler(args[1],new DecompilerSettings {ThrowOnAssemblyResolveErrors=false});
+ File.WriteAllText(args[3],inspect.DecompileTypeAsString(new FullTypeName(args[2])));return;
+}
+if(args.Length>=4 && (args[0]=="--asset-references" || args[0]=="--model-render-state")) {
  var tool=Path.GetFullPath(args[1]);var folder=Path.GetDirectoryName(tool)!;
  System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (_,name) => {var candidate=Path.Combine(folder,name.Name+".dll");return File.Exists(candidate)?System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate):null;};
  var studio=System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(tool);
  var type=studio.GetType("AssetStudio.AssetsManager",true)!;var manager=Activator.CreateInstance(type)!;
  type.GetField("MeshLazyLoad")?.SetValue(manager,true);
  // External tables live in serialized-file metadata; skip decoding gameplay/mesh objects.
- var filterType=studio.GetType("AssetStudio.ClassIDType",true)!;var filter=Array.CreateInstance(filterType,1);filter.SetValue(Enum.Parse(filterType,"AssetBundle"),0);
+ var filterType=studio.GetType("AssetStudio.ClassIDType",true)!;var wanted=args[0]=="--model-render-state"?new[]{"GameObject","MeshRenderer","SkinnedMeshRenderer"}:new[]{"AssetBundle"};var filter=Array.CreateInstance(filterType,wanted.Length);for(int i=0;i<wanted.Length;i++)filter.SetValue(Enum.Parse(filterType,wanted[i]),i);
  type.GetMethod("SetAssetFilter",new[]{filter.GetType()})!.Invoke(manager,new object[]{filter});
  type.GetMethod("LoadFilesAndFolders",new[]{typeof(string[])})!.Invoke(manager,new object[]{args.Skip(3).ToArray()});
  var files=(System.Collections.IEnumerable)type.GetField("AssetsFileList")!.GetValue(manager)!;
+ if(args[0]=="--model-render-state") {
+  object? Field(object obj,string name) {for(var t=obj.GetType();t!=null;t=t.BaseType){var f=t.GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.DeclaredOnly);if(f!=null)return f.GetValue(obj);}return null;}
+  var states=new Dictionary<string,Dictionary<string,object>>();
+  foreach(var file in files) {
+   var name=Convert.ToString(Field(file!,"fileName"))!;var records=new Dictionary<string,object>();
+   var objects=Field(file!,"Objects") as System.Collections.IEnumerable;
+   if(objects!=null) foreach(var entry in objects) {
+    var obj=entry!.GetType().GetProperty("Value")?.GetValue(entry)??entry;
+    if(obj.GetType().Name is not ("GameObject" or "MeshRenderer" or "SkinnedMeshRenderer"))continue;
+    var id=Convert.ToString(Field(obj,"m_PathID"))!;var enabled=Field(obj,"m_Enabled");var active=Field(obj,"m_IsActive");
+    // AssetStudio intentionally skips these Unity fields in its JSON objects.
+    // Its own readers establish the version-dependent base layout; read only
+    // the following flags, never infer visibility from material colour.
+    var reader=Field(obj,"reader")!;var readerType=reader.GetType();readerType.GetMethod("Reset")!.Invoke(reader,null);
+    if(obj.GetType().Name=="GameObject") {
+      Activator.CreateInstance(studio.GetType("AssetStudio.GameObject",true)!,new[]{reader});
+      readerType.GetMethod("ReadUInt16")!.Invoke(reader,null);active=readerType.GetMethod("ReadBoolean")!.Invoke(reader,null);
+    } else {
+      Activator.CreateInstance(studio.GetType("AssetStudio.MeshFilter",true)!,new[]{reader});
+      var position=readerType.GetProperty("Position")!;position.SetValue(reader,Convert.ToInt64(position.GetValue(reader))-12);
+      enabled=readerType.GetMethod("ReadBoolean")!.Invoke(reader,null);
+    }
+
+    records[id]=new {kind=obj.GetType().Name,enabled=enabled==null?(bool?)null:Convert.ToBoolean(enabled),active=active==null?(bool?)null:Convert.ToBoolean(active)};
+   }
+   states[name]=records;
+  }
+  File.WriteAllText(args[2],JsonSerializer.Serialize(states));type.GetMethod("Clear")!.Invoke(manager,null);return;
+ }
  var result=new Dictionary<string,string[]>();
  foreach(var file in files){var ft=file!.GetType();var name=(string)ft.GetField("fileName")!.GetValue(file)!;var externals=(System.Collections.IEnumerable)ft.GetField("m_Externals")!.GetValue(file)!;var paths=new List<string>();foreach(var external in externals)paths.Add((string)external!.GetType().GetField("fileName")!.GetValue(external)!);result[name]=paths.ToArray();}
  File.WriteAllText(args[2],JsonSerializer.Serialize(result));type.GetMethod("Clear")!.Invoke(manager,null);return;

@@ -167,7 +167,9 @@ def library(game):
             return candidates[0]
     raise ValueError('The selected game folder has no native FMOD audio library. '
                      'Select the complete installed Subnautica app/game folder, rather than a copy of its Data folder. '
-                     'On macOS the original app must contain Contents/Plugins/fmodstudio.bundle.')
+                     'On macOS the original app must contain Contents/Plugins/fmodstudio.bundle. '
+                     'Restore or verify the complete game installation, or import event entries '
+                     'without Audio and import audio separately later.')
 
 
 class Renderer:

@@ -53,6 +53,7 @@ pub struct Crafting {
     search: String,
     selected_only: bool,
     show_legacy: bool,
+    show_icons: bool,
     totals: bool,
     categories: bool,
     icons: std::collections::BTreeMap<String, Option<egui::TextureHandle>>,
@@ -75,6 +76,7 @@ impl Crafting {
             search: String::new(),
             selected_only: false,
             show_legacy: false,
+            show_icons: true,
             totals: false,
             categories: true,
             icons: Default::default(),
@@ -114,6 +116,9 @@ impl Crafting {
         }
     }
     fn icon(&mut self, ui: &mut egui::Ui, name: Option<&str>, size: f32) {
+        if !self.show_icons {
+            return;
+        }
         let Some(name) = name else {
             return;
         };
@@ -284,7 +289,7 @@ impl Crafting {
                     import_icons = ui.button("Import item icons").clicked();
                 }
                 ui.horizontal(|ui| {
-                    ui.heading("Select items");
+                    ui.checkbox(&mut self.show_icons, "Show icons");
                     if ui.button("Reset all").clicked() {
                         self.plan = Plan::default();
                     }
@@ -355,7 +360,6 @@ impl Crafting {
             });
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(14.0);
-            ui.heading("Material plan");
             let nodes: Vec<_> = self.plan.selected.iter().filter_map(|(id,q)| self.catalog.expand(id,*q).ok()).collect();
             ui.label(RichText::new(format!("{} selected items · {} total requested", nodes.len(), nodes.iter().map(|n| n.quantity).sum::<u64>())).color(MUTED));
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });
@@ -447,6 +451,12 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| app.item_row(ui, &item));
         });
         assert!(app.icons.contains_key(&icon));
+        app.icons.clear();
+        app.show_icons = false;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.item_row(ui, &item));
+        });
+        assert!(app.icons.is_empty(), "Hidden icons must not be loaded");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
