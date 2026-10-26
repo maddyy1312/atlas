@@ -1,5 +1,9 @@
 # Atlas icon
 
-Original artwork generated with the built-in image-generation tool for Atlas 1.0. No game assets or logos were used. `atlas-icon.png` is the source artwork; `Atlas.icns`, `Atlas.ico`, and the 256px `atlas-icon.rgba` are platform packaging formats of the same icon.
+The Atlas logo was supplied by the project owner. `atlas-icon.png` is the original supplied PNG, unchanged.
 
-Prompt: Create a polished macOS desktop application icon for an underwater exploration atlas named Atlas. No text, no letters, no game logos or game imagery. Single rounded-square deep midnight navy app tile, centered bold ivory compass needle pointing northeast over luminous turquoise bathymetric contour curves and a subtle ocean blue depth gradient. A restrained tiny amber accent on the compass pivot. Beautiful precise modern vector-like geometry with subtle dimensional lighting, large simple silhouette readable at 32px. Tile fills 90 percent of square canvas with transparent corners outside the rounded square. No mockup, no surrounding objects. Output one square icon.
+- `Atlas.icns`: macOS icon, generated with Apple's `sips` and `iconutil`, including standard 16–1024 pixel representations.
+- `Atlas.ico`: Windows icon container using the same artwork at standard icon sizes.
+- `atlas-icon.rgba`: 256 × 256 RGBA version used by the application window on all platforms.
+
+Windows and Linux use the supplied artwork; only the file format and required icon sizes differ. The macOS conversion uses a standard `.iconset` folder with `icon_NxN.png` and `icon_NxN@2x.png` representations, then `iconutil -c icns Atlas.iconset -o Atlas.icns`.
