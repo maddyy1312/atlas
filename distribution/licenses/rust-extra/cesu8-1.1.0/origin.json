@@ -1,0 +1,12 @@
+{
+  "package": "cesu8",
+  "version": "1.1.0",
+  "repository": "emk/cesu8-rs",
+  "revision": "HEAD",
+  "files": [
+    {
+      "file": "COPYRIGHT-RUST.txt",
+      "url": "https://raw.githubusercontent.com/emk/cesu8-rs/HEAD/COPYRIGHT-RUST.txt"
+    }
+  ]
+}

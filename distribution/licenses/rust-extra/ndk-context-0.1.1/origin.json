@@ -1,0 +1,16 @@
+{
+  "package": "ndk-context",
+  "version": "0.1.1",
+  "repository": "rust-windowing/android-ndk-rs",
+  "revision": "10f2ba388fca20f7349996ebae26ccda7a6fda5c",
+  "files": [
+    {
+      "file": "LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/rust-windowing/android-ndk-rs/10f2ba388fca20f7349996ebae26ccda7a6fda5c/LICENSE-APACHE"
+    },
+    {
+      "file": "LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/rust-windowing/android-ndk-rs/10f2ba388fca20f7349996ebae26ccda7a6fda5c/LICENSE-MIT"
+    }
+  ]
+}

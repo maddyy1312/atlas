@@ -1,0 +1,12 @@
+{
+  "package": "khronos_api",
+  "version": "3.1.0",
+  "repository": "brendanzab/gl-rs",
+  "revision": "f150967b1c44ae888e6676f93f639ebc82771bdc",
+  "files": [
+    {
+      "file": "LICENSE",
+      "url": "https://raw.githubusercontent.com/brendanzab/gl-rs/f150967b1c44ae888e6676f93f639ebc82771bdc/LICENSE"
+    }
+  ]
+}

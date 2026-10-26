@@ -1,25 +1,23 @@
-# Third-party components
+# Third-party software and game content
 
-This distribution contains no Subnautica game files, extracted datasets, textures, meshes, or decompiled game source. Subnautica is owned by Unknown Worlds Entertainment. Users supply their own installation; extracted data stays in their own application support folder.
+Atlas is an unofficial companion to Subnautica, owned by Unknown Worlds Entertainment. No game files, extracted datasets, terrain, models, textures, dialogue, music, audio libraries, decompiled game source or player saves are included. Users supply their own installation. Imported content stays in the user's chosen local folder and must not be redistributed with Atlas.
 
-## Bundled application dependencies
+## Software included in release downloads
 
-The release builder copies the actual Rust dependency license texts and a version/license inventory into `THIRD-PARTY/Rust`. Font licenses shipped by `epaint_default_fonts` are included there too. Consult those files for the exact dependencies of a particular build.
+- **Rust application dependencies and fonts:** exact versions, declared licenses, original notice texts and source links are listed in `THIRD-PARTY/Rust/rust-dependencies.json`. License and font notices are retained in that directory. Copies of notices omitted by published crate archives are included from their recorded upstream revisions.
+- **Rust runtime:** standard-library copyright information and license texts from the build toolchain are included under `THIRD-PARTY/Rust/Rust-runtime`.
+- **Symphonia audio components (MPL-2.0):** the unmodified published source for each included Symphonia crate is provided as `source.zip` in its `THIRD-PARTY/Rust` dependency folder, with the MPL license. This source remains available under MPL-2.0. The inventory also provides direct source-download links. Upstream: https://github.com/pdeljanov/Symphonia
+- **SchemaProbe dependencies:** ICSharpCode.Decompiler 9.1.0.7988 (ILSpy, MIT) and Mono.Cecil (MIT). Their notices are in `THIRD-PARTY/Extraction-tools`. The full ILSpy desktop app, CLI and MCP server are not bundled. Upstream: https://github.com/icsharpcode/ILSpy and https://github.com/jbevain/cecil
+- **Python:** CPython 3.13.7 from python-build-standalone, build 20250818. The runtime's original files remain intact. Additional build-project and bundled-library notices are in `THIRD-PARTY/Python`, with recorded source URLs and revision. Notices for pip and its vendored dependencies are retained there too; the original runtime includes their Python source. This includes notices for possible components across supported runtime platforms; not every component is present on every platform. Upstream: https://github.com/astral-sh/python-build-standalone/releases/tag/20250818
 
-The bundled SchemaProbe helper uses ICSharpCode.Decompiler 9.1.0.7988 (ILSpy, MIT) and Mono.Cecil 0.11.6 (MIT). Their license texts are in `Extraction-tools`. SchemaProbe runs against the user's installation only; ILSpy's graphical app, CLI and MCP server are not required.
+The small TerrainProbe adapter and native terrain processors are authored Atlas tools. TerrainProbe resolves required game assemblies from the user's installation; those assemblies are never included.
 
-Official CPython standalone builds are provided by the python-build-standalone project. The pinned release is CPython 3.13.7, build 20250818. The runtime archive retains its upstream license files, including CPython and bundled library notices. Source/build information: https://github.com/astral-sh/python-build-standalone/releases/tag/20250818
+## Software downloaded during setup
 
-## Separately downloaded prerequisites
+These components are not included in the application ZIP. Their original license files are retained alongside their downloaded installations.
 
-AssetStudioMod CLI v0.19.0 is downloaded from its original upstream release, after verifying the pinned SHA-256. It is not redistributed inside this application archive. Its root project is MIT licensed; its portable release contains additional libraries and native components with their own terms, which are retained in the downloaded tool directory. The root MIT notice is included for reference; it does not replace those additional terms. Upstream: https://github.com/aelurum/AssetStudioMod/releases/tag/v0.19.0
+- **AssetStudioMod CLI 0.19.0:** downloaded from the upstream release after checksum verification. Its main project is MIT licensed; the archive contains additional libraries with their own terms. The main project notice is also supplied in `THIRD-PARTY/Extraction-tools`. https://github.com/aelurum/AssetStudioMod/releases/tag/v0.19.0
+- **Microsoft .NET 8 runtime:** downloaded if needed. The official archive retains its license and third-party notices. https://github.com/dotnet/runtime
+- **Python import dependencies:** NumPy 2.2.6 (BSD-3-Clause), Shapely 2.1.2 (BSD-3-Clause, with GEOS under LGPL-2.1), and Pillow 11.3.0 (HPND and bundled-library licenses). Installed packages retain their upstream license metadata. https://numpy.org/ https://shapely.readthedocs.io/ https://python-pillow.org/
 
-If needed, first-run setup downloads Microsoft's .NET 8 runtime privately into the application's support directory. Microsoft .NET is MIT licensed with additional third-party notices; the official archive retains its LICENSE and ThirdPartyNotices files. https://github.com/dotnet/runtime
-
-The private Python environment installs NumPy 2.2.6 (BSD-3-Clause), Shapely 2.1.2 (BSD-3-Clause, including GEOS under LGPL-2.1), and Pillow 11.3.0 (HPND and bundled library licenses). Installed wheels retain their license metadata. They are fetched from PyPI during setup, and are not included in the application archive. https://numpy.org/ https://shapely.readthedocs.io/ https://python-pillow.org/
-
-The approved download addresses, versions and runtime archive hashes are recorded in `distribution/tool-catalog.json`. No game data is downloaded from the internet.
-
-## Local game audio
-
-Atlas reads audio banks using the FMOD library from the user-selected game installation. Neither that library nor any game sounds or music are redistributed. Audio playback in Atlas uses Rodio and its Rust dependencies; their versions and license texts are included in the generated Rust notices.
+Pinned download versions and hashes are recorded in `distribution/tool-catalog.json`. Atlas downloads software tools, not game content. Game audio is read using the FMOD library from the selected local installation; FMOD and game sounds are not redistributed.

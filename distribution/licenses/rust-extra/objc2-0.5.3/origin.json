@@ -1,0 +1,12 @@
+{
+  "package": "objc2",
+  "version": "0.5.3",
+  "repository": "madsmtm/objc2",
+  "revision": "5237cbf081d04ef75a1f6a207b4018e7c1ae7438",
+  "files": [
+    {
+      "file": "LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/madsmtm/objc2/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt"
+    }
+  ]
+}

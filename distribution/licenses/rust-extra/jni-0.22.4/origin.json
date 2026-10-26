@@ -1,0 +1,16 @@
+{
+  "package": "jni",
+  "version": "0.22.4",
+  "repository": "jni-rs/jni-rs",
+  "revision": "5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7",
+  "files": [
+    {
+      "file": "LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-APACHE"
+    },
+    {
+      "file": "LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT"
+    }
+  ]
+}

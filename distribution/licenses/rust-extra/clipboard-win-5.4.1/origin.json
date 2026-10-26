@@ -1,0 +1,12 @@
+{
+  "package": "clipboard-win",
+  "version": "5.4.1",
+  "repository": "DoumanAsh/clipboard-win",
+  "revision": "3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342",
+  "files": [
+    {
+      "file": "LICENSE",
+      "url": "https://raw.githubusercontent.com/DoumanAsh/clipboard-win/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342/LICENSE"
+    }
+  ]
+}

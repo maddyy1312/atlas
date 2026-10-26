@@ -1,0 +1,17 @@
+{
+  "package": "hexf-parse",
+  "version": "0.2.1",
+  "repository": "lifthrasiir/hexf",
+  "revision": "4225763d744183d720f575ae96d04161b4d08ea0",
+  "files": [
+    {
+      "file": "LICENSE-CC0-1.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/CC0-1.0.txt"
+    },
+    {
+      "file": "UPSTREAM-ATTRIBUTION.txt",
+      "url": "https://raw.githubusercontent.com/lifthrasiir/hexf/4225763d744183d720f575ae96d04161b4d08ea0/parse/Cargo.toml"
+    }
+  ],
+  "note": "Upstream declares this license but supplies no separate license file. Standard license text and original attribution/manifest are provided."
+}

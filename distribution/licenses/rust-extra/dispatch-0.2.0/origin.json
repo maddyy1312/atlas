@@ -1,0 +1,17 @@
+{
+  "package": "dispatch",
+  "version": "0.2.0",
+  "repository": "SSheldon/rust-dispatch",
+  "revision": "82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748",
+  "files": [
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt"
+    },
+    {
+      "file": "UPSTREAM-ATTRIBUTION.txt",
+      "url": "https://raw.githubusercontent.com/SSheldon/rust-dispatch/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748/Cargo.toml"
+    }
+  ],
+  "note": "Upstream declares this license but supplies no separate license file. Standard license text and original attribution/manifest are provided. The generic MIT attribution placeholder is replaced with the upstream author attribution; no copyright year is inferred."
+}

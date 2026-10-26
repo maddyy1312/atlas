@@ -1,0 +1,17 @@
+{
+  "package": "r-efi",
+  "version": "5.3.0",
+  "repository": "r-efi/r-efi",
+  "revision": "97b55bed1c2c91dcbf787674849f05337ff80b33",
+  "files": [
+    {
+      "file": "LICENSE-MIT.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt"
+    },
+    {
+      "file": "UPSTREAM-ATTRIBUTION.txt",
+      "url": "https://raw.githubusercontent.com/r-efi/r-efi/97b55bed1c2c91dcbf787674849f05337ff80b33/AUTHORS"
+    }
+  ],
+  "note": "Upstream declares this license but supplies no separate license file. Standard license text and original attribution/manifest are provided. The generic MIT attribution placeholder is replaced with the upstream author attribution; no copyright year is inferred."
+}

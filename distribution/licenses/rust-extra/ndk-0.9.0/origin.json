@@ -1,0 +1,16 @@
+{
+  "package": "ndk",
+  "version": "0.9.0",
+  "repository": "rust-mobile/ndk",
+  "revision": "49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25",
+  "files": [
+    {
+      "file": "LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/rust-mobile/ndk/49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25/LICENSE-APACHE"
+    },
+    {
+      "file": "LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/rust-mobile/ndk/49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25/LICENSE-MIT"
+    }
+  ]
+}

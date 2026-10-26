@@ -1,0 +1,16 @@
+{
+  "package": "egui_glow",
+  "version": "0.33.3",
+  "repository": "emilk/egui",
+  "revision": "44cdd653e2317d300fb8a6c9c36b03f23991e803",
+  "files": [
+    {
+      "file": "LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/emilk/egui/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-APACHE"
+    },
+    {
+      "file": "LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/emilk/egui/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-MIT"
+    }
+  ]
+}

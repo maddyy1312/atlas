@@ -66,6 +66,12 @@ def copy_sources(source, target, native=False):
         shutil.copy2(p,target/relative)
 
 def rust_notices(destination):
+    """Ship upstream notices; reject incomplete dependency attribution.
+
+    Cargo archives can omit workspace-root licenses. Audited copies from the
+    exact upstream revision live in rust-extra. MPL components also carry their
+    complete published source, so availability does not depend on a remote link.
+    """
     destination.mkdir(parents=True,exist_ok=True)
     metadata=json.loads(subprocess.check_output(['cargo','metadata','--manifest-path',str(ROOT/'Cargo.toml'),'--format-version','1','--offline','--locked','--filter-platform',subprocess.check_output(['rustc','-vV'],text=True).split('host: ')[1].splitlines()[0]],text=True))
     records=[]
@@ -73,15 +79,39 @@ def rust_notices(destination):
         if not package.get('source'):continue
         source=Path(package['manifest_path']).parent
         identifier=package['name']+'-'+package['version'];copied=[]
+        target_root=destination/identifier
         for file in source.rglob('*'):
             relative=file.relative_to(source)
             if not file.is_file():continue
             lower=file.name.lower()
-            if not (lower.startswith(('license','licence','copying','notice')) or source.name.startswith('epaint_default_fonts-') and file.suffix.lower()=='.txt'):continue
+            if not (lower.startswith(('license','licence','copying','notice','copyright')) or source.name.startswith('epaint_default_fonts-') and file.suffix.lower()=='.txt'):continue
             if len(relative.parts)>3:continue
-            target=destination/identifier/relative;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(file,target);copied.append(str(relative))
-        records.append({'name':package['name'],'version':package['version'],'license':package.get('license'),'repository':package.get('repository'),'license_files':copied})
+            target=target_root/relative;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(file,target);copied.append(str(relative))
+        extra=ROOT/'distribution/licenses/rust-extra'/identifier
+        if extra.is_dir():
+            shutil.copytree(extra,target_root,dirs_exist_ok=True)
+            copied.extend(str(p.relative_to(extra)) for p in extra.rglob('*') if p.is_file() and p.name!='origin.json')
+        if not copied:
+            raise SetupError('Missing redistribution notices for '+identifier+'. Add audited upstream notices under distribution/licenses/rust-extra before packaging.')
+        source_url='https://crates.io/api/v1/crates/'+package['name']+'/'+package['version']+'/download'
+        if 'MPL-' in (package.get('license') or ''):
+            with zipfile.ZipFile(target_root/'source.zip','w',zipfile.ZIP_DEFLATED) as archive:
+                for file in source.rglob('*'):
+                    if file.is_file() and file.name!='.cargo-ok':archive.write(file,identifier+'/'+str(file.relative_to(source)))
+                if extra.is_dir():
+                    for file in extra.iterdir():
+                        if file.is_file():archive.write(file,identifier+'/upstream-notices/'+file.name)
+        records.append({'name':package['name'],'version':package['version'],'license':package.get('license'),'repository':package.get('repository'),'source_url':source_url,'source_included':'MPL-' in (package.get('license') or ''),'license_files':sorted(set(copied))})
     (destination/'rust-dependencies.json').write_text(json.dumps(records,indent=2)+'\n')
+    # Rust's standard library is statically linked too. Retain the toolchain's
+    # own copyright inventory and license texts instead of treating it as a crate.
+    sysroot=Path(subprocess.check_output(['rustc','--print','sysroot'],text=True).strip())
+    documentation=sysroot/'share/doc/rust'
+    runtime=destination/'Rust-runtime';runtime.mkdir(exist_ok=True)
+    for name in ['COPYRIGHT.html','COPYRIGHT-library.html']:
+        if (documentation/name).is_file():shutil.copy2(documentation/name,runtime/name)
+    if not (documentation/'licenses').is_dir():raise SetupError('Rust runtime license directory is missing; install the rust-docs component.')
+    shutil.copytree(documentation/'licenses',runtime/'licenses',dirs_exist_ok=True)
     return len(records)
 
 def compile_rasterizers(target, compiler, platform_id):
@@ -171,8 +201,10 @@ def build(args):
         for folder in ['tools','importer','distribution','assets','docs']:copy_sources(ROOT/folder,resources/folder,native=True)
         # C# helper is intentionally bundled; game DLLs are never helper inputs here.
         target=resources/'schema-probe';target.mkdir()
-        for p in schema.iterdir():
-            if p.is_file() and p.suffix in ['.dll','.json']:shutil.copy2(p,target/p.name)
+        # Deliberate allowlist: an accidental DLL beside the publish output
+        # must not silently become part of the distributed application.
+        for name in ['SchemaProbe.dll','SchemaProbe.deps.json','SchemaProbe.runtimeconfig.json','Mono.Cecil.dll','ICSharpCode.Decompiler.dll']:
+            if (schema/name).is_file():shutil.copy2(schema/name,target/name)
         for required in ['SchemaProbe.dll','Mono.Cecil.dll','ICSharpCode.Decompiler.dll','SchemaProbe.runtimeconfig.json']:
             if not (target/required).is_file():raise SetupError('Incomplete SchemaProbe publish output: '+required)
         copy_terrain_helper(terrain, resources/'terrain-probe')
@@ -180,7 +212,10 @@ def build(args):
         if not args.no_bundle_python:python_runtime(resources/'runtime/python',platform_id,output/'.tool-downloads')
         shutil.copy2(ROOT/'README.md',resources/'README.md')
         notices=resources/'THIRD-PARTY';count=rust_notices(notices/'Rust')
-        shutil.copytree(ROOT/'distribution/licenses',notices/'Extraction-tools',dirs_exist_ok=True)
+        extraction=notices/'Extraction-tools';extraction.mkdir(exist_ok=True)
+        for license in (ROOT/'distribution/licenses').glob('*.txt'):shutil.copy2(license,extraction/license.name)
+        if not args.no_bundle_python:
+            shutil.copytree(ROOT/'distribution/licenses/Python',notices/'Python',dirs_exist_ok=True)
         shutil.copy2(ROOT/'distribution/THIRD_PARTY_NOTICES.md',notices/'THIRD_PARTY_NOTICES.md')
         report=audit_tree(package,exe);report.update(platform=platform_id,rust_dependency_notices=count,python_bundled=not args.no_bundle_python,assetstudio_bundled=False,game_files_bundled=False,executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
         (output/'release-audit.json').write_text(json.dumps(report,indent=2)+'\n')

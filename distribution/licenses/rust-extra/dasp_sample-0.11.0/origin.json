@@ -1,0 +1,16 @@
+{
+  "package": "dasp_sample",
+  "version": "0.11.0",
+  "repository": "rustaudio/sample",
+  "revision": "97c3bb9b2363c0b46ac1633858bf1054fd02a980",
+  "files": [
+    {
+      "file": "LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/rustaudio/sample/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-APACHE"
+    },
+    {
+      "file": "LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/rustaudio/sample/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-MIT"
+    }
+  ]
+}

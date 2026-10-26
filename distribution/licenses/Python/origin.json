@@ -1,0 +1,86 @@
+{
+  "build": "20250818",
+  "revision": "6e9f3165c8a720cfc61232460ed5b62a583c3900",
+  "files": [
+    {
+      "file": "LICENSE",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE"
+    },
+    {
+      "file": "LICENSE.bdb.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.bdb.txt"
+    },
+    {
+      "file": "LICENSE.bzip2.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.bzip2.txt"
+    },
+    {
+      "file": "LICENSE.cpython.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.cpython.txt"
+    },
+    {
+      "file": "LICENSE.expat.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.expat.txt"
+    },
+    {
+      "file": "LICENSE.libX11.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.libX11.txt"
+    },
+    {
+      "file": "LICENSE.libXau.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.libXau.txt"
+    },
+    {
+      "file": "LICENSE.libedit.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.libedit.txt"
+    },
+    {
+      "file": "LICENSE.libffi.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.libffi.txt"
+    },
+    {
+      "file": "LICENSE.liblzma.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.liblzma.txt"
+    },
+    {
+      "file": "LICENSE.libuuid.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.libuuid.txt"
+    },
+    {
+      "file": "LICENSE.libxcb.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.libxcb.txt"
+    },
+    {
+      "file": "LICENSE.mpdecimal.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.mpdecimal.txt"
+    },
+    {
+      "file": "LICENSE.ncurses.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.ncurses.txt"
+    },
+    {
+      "file": "LICENSE.openssl-1.1.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.openssl-1.1.txt"
+    },
+    {
+      "file": "LICENSE.openssl-3.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.openssl-3.txt"
+    },
+    {
+      "file": "LICENSE.sqlite.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.sqlite.txt"
+    },
+    {
+      "file": "LICENSE.tcl.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.tcl.txt"
+    },
+    {
+      "file": "LICENSE.tix.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.tix.txt"
+    },
+    {
+      "file": "LICENSE.zlib.txt",
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/6e9f3165c8a720cfc61232460ed5b62a583c3900/LICENSE.zlib.txt"
+    }
+  ]
+}
