@@ -4,7 +4,7 @@ from pathlib import Path
 # This catalog mirrors distribution/data-sections.json, which the Rust manager embeds.
 # Keep keys, groups, prerequisites, and owned files aligned across both consumers.
 CATALOG=json.loads((Path(__file__).resolve().parents[1]/'distribution/data-sections.json').read_text())
-GROUPS={'map':'Map','crafting':'Crafting','encyclopedia':'Encyclopedia','events':'Events'}
+GROUPS={'map':'Map','crafting':'Crafting','encyclopedia':'Encyclopedia','events':'Events','base planning':'Base Planning'}
 # Use the authored ownership catalog as the single source of truth for import and deletion boundaries.
 def selected(key):
  if key=='all':return CATALOG
@@ -73,7 +73,7 @@ def cleanup_import_work(scratch,build):
  """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
  import shutil
  work=build/'work';data=build/'data'
- reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models'))
+ reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models','base-planner'))
  if not reusable:
   shutil.rmtree(scratch);return
  def prune(folder,keep):
@@ -84,7 +84,7 @@ def cleanup_import_work(scratch,build):
    else:path.unlink()
  prune(scratch,{'build','source-fingerprint.json','import.log'})
  prune(build,{'work','data'})
- prune(work,{'encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models'})
+ prune(work,{'encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models','base-planner'})
  prune(work/'encyclopedia-prefabs',{'bundle-cache','parsed-prefabs','parsed-models'})
  prune(work/'encyclopedia-textures',{'texture-batches','bindings'})
  # Cached parsed records point at these immutable geometry outputs on reimport.

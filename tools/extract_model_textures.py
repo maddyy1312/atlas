@@ -76,7 +76,7 @@ def extract(a):
     cache=TextureCache(a.work/'texture-batches',bundle_dir(a.game),a.assetstudio,a.dotnet,a.game/'Managed')
     cache.prepare(required_bundles,required_ids)
     results={};copied={}
-    for tech,(model,doc) in documents.items():
+    for completed,(tech,(model,doc)) in enumerate(documents.items(),1):
         for material in doc['materials']:
             ident=material.get('texture_id');source=material.get('texture_source')
             image=cache.find(ident,source) if ident else None
@@ -87,7 +87,7 @@ def extract(a):
                     copied[image]=target
                 material['texture']=copied[image]
         target=model.stem+'.json';(a.output/target).write_text(json.dumps(doc,separators=(',',':'))+'\n');results[model.stem]=target
-        print(json.dumps({'event':'texture','techtype':tech}),flush=True)
+        print(json.dumps({'event':'texture','techtype':tech,'completed':completed,'total':len(documents)}),flush=True)
     (a.output.parent/'encyclopedia-textures.json').write_text(json.dumps({'schema_version':1,'models':results})+'\n')
 
 def main():

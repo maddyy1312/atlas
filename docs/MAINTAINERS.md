@@ -108,3 +108,85 @@ can use static state. Strided source partitions are consumed in round-robin orde
 to recover the original sorted sequence. Each worker waits for an acknowledgement,
 which bounds temporary geometry and permits safe cancellation. Native processors
 share `tools/terrain_mesh_io.h` for bounded binary reads and OBJ numeric parsing.
+
+## Base planning
+
+`src/base_planner.rs` owns the new tab and the user plan (`base-plan.json` in the application support folder). `src/base_planner_rules.rs` keeps grid, socket, face and interior-slot validation separate from rendering. `src/base_planner_collision.rs` evaluates imported query volumes against physical colliders and supplies mounting-surface raycasts. `src/base_planner_energy.rs` calculates integrity and operating estimates from imported rule data. `src/map3d/planner.rs` reuses the map camera and mesh decoder while owning an isolated water-blue viewport with shared material/texture caching, opaque and sorted transparent passes, and optional white-model display.
+
+`tools/extract_base_planner.py` assembles the actual Habitat Builder catalog and model parts from the selected game. `tools/base_planner_physics.py` imports version-checked colliders and assembles convex hulls without using render bounds as physical volumes. `tools/base_planner_rules.py` extracts numeric rules from local code evidence and serialized fields. The independent `base-planner` section owns `base-planner.json` and `base-planner-models/`; it neither requires nor replaces map/encyclopedia datasets. Keep generated files and decompiled evidence out of source control. The packager rejects both planner data and model folders. The finding ledgers in BASE_BUILDING_RULES.md and BASE_PLACEMENT_RULES.md distinguish observed static rules, planning assumptions, and remaining limitations.
+
+Base planner geometry assemblies preserve per-index material bindings through `tools/base_planner_textures.py`; PNGs are deduplicated under the planner model section. The planner-specific surface filter excludes fog/flood/water masking meshes and chooses serialized underwater `BaseSurfaceModel` branches. `mesh_parts.connection_mesh` replaces a closed wall at a live socket. Stacked rooms omit only exterior roof/bottom shells, retaining interior ceilings/floors. Attachment `mesh_variants` resolve owner-specific faces. Keep these metadata paths covered by importer validation and scene-selection regressions.
+
+Planner glass uses tint-opacity alpha blending as an explicit preview of the game's custom reflection/refraction shaders. Preserve source policies in imported descriptors; never infer transparency from opaque frame texture alpha (smoothness). The glass toggle must not disable decal cutouts or non-glass blend passes. Imported per-material CullMode is applied with clockwise front faces because the shared Unity-world camera reflects projection handedness. Optional native GL fixture tests render both authored surfaces and locally imported window scenes without bundling fixture assets.
+
+Optimized moonpool skins are baked by `tools/base_planner_skin.py` using SchemaProbe's additive `--model-skin-state` export. Bone hashes resolve against the selected Avatar's default skeleton, inverse bind poses and weights; the Animator transform is applied once. Do not replace this with renderer offsets or delete the mechanism/antenna meshes. This is a static default pose, not animation playback. Room floor/ceiling plug parts retain local cell metadata; `cover_is_open` removes only the plugs actually used by ladders/containment. Partition rendering groups all half-faces per cell and selects the imported `Base.GetPartition` junction, with a separate doorway/door model.
+
+### Base planner hierarchy and selection
+
+The persisted plan separates the interior context (`selected`) from the removal
+selection (`selected_ids`). Selecting a room or base expands the latter to its
+children; selecting an attachment retains the room only as interior context.
+Keep these separate to avoid deleting the parent when removing interior items.
+`base_groups` joins room connections and explicit base identities so exterior
+equipment stays with its base. User names are stored by base identity.
+
+Unsupported partitions are retained in `disabled_partitions`, excluded from
+rendering and calculations, and removed when their parent is removed. The
+charging master switch updates existing chargers and applies to newly placed
+chargers. Room support assemblies and foundation-specific bottoms are separate
+imported mesh parts; dome attachments suppress the normal ceiling parts.
+
+### Base-plan saves and edit history
+
+`base_planner_saves.rs` owns the `base-plans` library beside the working
+`base-plan.json`. The versioned `atlas-base-plan` envelope holds only user plan
+records; old raw plans remain loadable. ID/parent checks reject malformed files.
+A saved base is a subset including its attachments. Merges remap object and base
+IDs and shift the incoming footprint onto a free column of the planning grid.
+Replacement first writes a recoverable library snapshot. Files with duplicate
+names receive suffixes rather than overwriting previous saves. The included
+benchmark is synthetic authored placement data, with no game assets.
+
+`base_planner_edit.rs` holds 100 undo/redo snapshots. The UI records one content
+change per frame; selection changes do not clear redo. Native text fields keep
+their editing shortcuts. Clipboard records include room contents and can also
+represent individual interior pieces, which require a compatible target room.
+Pastes validate interior occupancy and roll back the full operation on failure.
+
+Corridor import reads `Base.RegisterCorridors` for each shape's authored solid
+faces. The shell alone lacks replaceable side panels and floor/ceiling inserts;
+`BuildCorridorGeometry` also requires interior cover counterparts and supports.
+These are imported as separate parts, while caps remain removable at connected
+faces. T-compartment connection directions must follow the authored cap faces.
+
+Vertical corridor sockets are exposed on solid I/T/X compartments at half the
+cell height in both directions, including normalization of older imports. Their
+ceiling/floor inserts open when a vertical tube attaches. Grid snapping preserves
+the requested vertical layer so nearby side sockets cannot drag a stacked piece
+back into an occupied room. Pointer placement uses physical ceiling/floor hits
+to target the adjacent layer. Support assemblies are hidden in the planner,
+including the fallback preview assembled by new imports.
+
+### Planner performance
+
+`Planner::derived` caches scene instances, base groups and the power/hull summary
+against the current plan records. All plan mutations (including selection color,
+undo, loads, charging and depth changes) are detected by the key comparison;
+`reload` explicitly clears cached values when imported metadata changes. Camera
+movement does not rebuild scene topology. Keep the uncached `build_instances`
+path deterministic and avoid including camera state in this cache key.
+
+Opening queries receive only ladder/containment records instead of repeatedly
+scanning every furniture attachment. GPU draw preparation conservatively rejects
+transformed model bounds entirely outside the camera frustum, retaining objects
+that intersect the view or contain the camera. Geometry bounds come from the
+loaded mesh, not the room-wide picking box.
+
+`--atlas-base-benchmark DATA PLAN OUTPUT` measures release-build CPU scene
+preparation and egui side-panel layout using an isolated workspace. It reports
+seven measured frames after a warmup for several plan sizes. This is not a GPU
+or model-loading benchmark and must not be described as an FPS measurement.
+
+Vertical corridor openings require both the exterior and interior authored
+opened-cover meshes. Removing the entire closed square loses the surrounding
+frame. `opened_mesh` is a validated import reference alongside other mesh parts.

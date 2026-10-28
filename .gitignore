@@ -75,3 +75,7 @@ Thumbs.db
 
 # Ephemeral CI extraction tools
 /.release-tools/
+
+# Locally imported base-planner game data
+/base-planner.json
+/base-planner-models/

@@ -1,0 +1,1544 @@
+//! Base-planner viewport. Reuses the map camera and imported mesh decoder, but
+//! owns material resources and a depth buffer independent of terrain.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone)]
+pub(crate) struct Instance {
+    pub id: u64,
+    pub mesh: String,
+    pub position: V3,
+    pub yaw: f32,
+    pub bounds: [f32; 6],
+    pub color: [f32; 3],
+}
+pub(crate) struct Interaction {
+    pub rect: egui::Rect,
+    matrix: [f32; 16],
+    pub cursor: Option<V3>,
+    pub hit: Option<u64>,
+    pub surface: Option<V3>,
+    pub ray: Option<(V3, V3)>,
+    pub place: bool,
+    pub remove: bool,
+    pub inspect: bool,
+    pub rotate: bool,
+}
+struct Geometry {
+    bounds: [f32; 6],
+    vao: glow::VertexArray,
+    vertices: glow::Buffer,
+    indices: glow::Buffer,
+    count: i32,
+    surface: Option<GpuSurface>,
+    glass_materials: BTreeSet<usize>,
+}
+struct Graphics {
+    program: glow::Program,
+    matrix: Option<glow::UniformLocation>,
+    transform: Option<glow::UniformLocation>,
+    tint: Option<glow::UniformLocation>,
+    material_color: Option<glow::UniformLocation>,
+    textured: Option<glow::UniformLocation>,
+    texture: Option<glow::UniformLocation>,
+    alpha_mode: Option<glow::UniformLocation>,
+    cutoff: Option<glow::UniformLocation>,
+    premultiply: Option<glow::UniformLocation>,
+    textures: std::collections::HashMap<String, glow::Texture>,
+    meshes: BTreeMap<String, Geometry>,
+    framebuffer: glow::Framebuffer,
+    color: glow::Texture,
+    depth: glow::Renderbuffer,
+    size: [i32; 2],
+}
+/// CPU geometry is shared per model and queried only for clicks, not every
+/// navigation frame. Bounding boxes alone select a room over its contents.
+struct PickGeometry {
+    bounds: [f32; 6],
+    triangles: Vec<[V3; 3]>,
+}
+impl PickGeometry {
+    fn new(mesh: &Mesh) -> Self {
+        let point = |index: u32| {
+            let at = index as usize * 24;
+            std::array::from_fn(|i| {
+                f32::from_ne_bytes(
+                    mesh.vertices[at + i * 4..at + i * 4 + 4]
+                        .try_into()
+                        .unwrap(),
+                )
+            })
+        };
+        let triangles = mesh
+            .indices
+            .chunks_exact(12)
+            .map(|bytes| {
+                std::array::from_fn(|i| {
+                    point(u32::from_ne_bytes(
+                        bytes[i * 4..i * 4 + 4].try_into().unwrap(),
+                    ))
+                })
+            })
+            .collect();
+        Self {
+            bounds: mesh.bounds,
+            triangles,
+        }
+    }
+    fn hit(&self, origin: V3, direction: V3, instance: &Instance) -> Option<f32> {
+        let origin = yaw_point(sub(origin, instance.position), -instance.yaw);
+        let direction = yaw_point(direction, -instance.yaw);
+        self.triangles
+            .iter()
+            .filter_map(|t| {
+                let a = sub(t[1], t[0]);
+                let b = sub(t[2], t[0]);
+                let p = cross(direction, b);
+                let det = dot(a, p);
+                if det.abs() < 1e-7 {
+                    return None;
+                }
+                let inv = 1. / det;
+                let v = sub(origin, t[0]);
+                let u = dot(v, p) * inv;
+                if !(0.0..=1.0).contains(&u) {
+                    return None;
+                }
+                let q = cross(v, a);
+                let w = dot(direction, q) * inv;
+                if w < 0. || u + w > 1. {
+                    return None;
+                }
+                let distance = dot(b, q) * inv;
+                (distance > 1e-4).then_some(distance)
+            })
+            .min_by(f32::total_cmp)
+    }
+}
+pub(crate) struct View {
+    camera: Camera,
+    speed: f32,
+    gpu: Option<Arc<Mutex<Graphics>>>,
+    pending: BTreeMap<String, mpsc::Receiver<Result<(Mesh, Option<ModelSurface>), String>>>,
+    failed: BTreeMap<String, String>,
+    picking: BTreeMap<String, PickGeometry>,
+    root: PathBuf,
+    pub error: Option<String>,
+    pub textures: bool,
+    pub transparency: bool,
+}
+impl View {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            camera: Camera {
+                target: [0., 0., 0.],
+                distance: 40.,
+                position: [0., 8., 20.],
+                first_person: true,
+                ..Default::default()
+            },
+            speed: 10.,
+            gpu: None,
+            pending: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            picking: BTreeMap::new(),
+            root,
+            error: None,
+            textures: true,
+            transparency: true,
+        }
+    }
+    pub fn reset(&mut self) {
+        self.camera = Camera {
+            target: [0.; 3],
+            distance: 40.,
+            position: [0., 8., 20.],
+            first_person: self.camera.first_person,
+            ..Default::default()
+        };
+    }
+    /// Frame loaded plans without changing the user's orbit/first-person mode.
+    pub fn frame_plan(&mut self, positions: impl Iterator<Item = [f32; 3]>) {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        let mut count = 0;
+        for position in positions {
+            count += 1;
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(position[axis] - 15.);
+                hi[axis] = hi[axis].max(position[axis] + 30.);
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        self.camera.target = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
+        self.camera.distance = (0..3).map(|i| hi[i] - lo[i]).fold(40., f32::max) * 1.5;
+        self.camera.position = add(self.camera.target, [0., 10., 30.]);
+    }
+    pub fn invalidate(&mut self, gl: Option<&glow::Context>) {
+        if let Some(gl) = gl {
+            self.destroy(gl);
+        }
+        self.pending.clear();
+        self.failed.clear();
+        self.picking.clear();
+        self.error = None;
+    }
+    pub fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset view").clicked() {
+                self.reset();
+            }
+            let mut first = self.camera.first_person;
+            ui.selectable_value(&mut first, false, "Orbit");
+            ui.selectable_value(&mut first, true, "First person");
+            if first != self.camera.first_person {
+                self.camera.set_first_person(first);
+            }
+            if first {
+                ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text("Speed"));
+            }
+            ui.menu_button("Keybinds", |ui| {
+                let key = if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Ctrl"
+                };
+                let undo = format!("{key} + Z");
+                let redo = format!("{key} + Shift + Z");
+                let copy = format!("{key} + C");
+                let paste = format!("{key} + V");
+                let cut = format!("{key} + X");
+                egui::Grid::new("base-planner-keybinds")
+                    .spacing(egui::vec2(18., 7.))
+                    .show(ui, |ui| {
+                        for (key, action) in [
+                            (undo.as_str(), "Undo the last plan change"),
+                            (redo.as_str(), "Redo the last undone change"),
+                            (copy.as_str(), "Copy selected components and their contents"),
+                            (
+                                paste.as_str(),
+                                "Paste components; select a room for interior pieces",
+                            ),
+                            (cut.as_str(), "Cut selected components and their contents"),
+                            ("Left click", "Place a piece; select in Inspect mode"),
+                            ("Right click", "Remove the piece under the cursor"),
+                            (
+                                "Double left click",
+                                "Inspect a piece and manage its interior",
+                            ),
+                            ("R", "Rotate the selected catalog piece"),
+                            ("Up / Down", "Increase / decrease the building layer"),
+                            ("Escape", "Cancel placement and clear selection"),
+                            ("Shift + click", "Add or remove components from selection"),
+                            (
+                                "Delete / Backspace",
+                                "Remove selected components and their contents",
+                            ),
+                            ("Left drag · Orbit", "Rotate the camera around the base"),
+                            ("Right / middle drag · Orbit", "Pan the camera"),
+                            ("Shift + left drag · Orbit", "Pan the camera"),
+                            ("Mouse wheel · Orbit", "Zoom in / out"),
+                            ("Left drag · First person", "Look around"),
+                            (
+                                "W / A / S / D",
+                                "Move the camera forward / left / back / right",
+                            ),
+                            ("Space / C", "Move the camera up / down"),
+                            ("Shift", "Move the camera faster"),
+                        ] {
+                            ui.strong(key);
+                            ui.label(action);
+                            ui.end_row();
+                        }
+                    });
+            });
+        });
+    }
+    pub fn interact(
+        &mut self,
+        ui: &mut egui::Ui,
+        instances: &[Instance],
+        height: f32,
+    ) -> Interaction {
+        let response = ui.allocate_response(
+            ui.available_size().max(egui::vec2(50., 50.)),
+            egui::Sense::click_and_drag(),
+        );
+        let rect = response.rect;
+        if response.clicked() || response.drag_started() {
+            response.request_focus();
+        }
+        let delta = ui.input(|i| i.pointer.delta());
+        if !self.camera.first_person
+            && (response.dragged_by(egui::PointerButton::Secondary)
+                || response.dragged_by(egui::PointerButton::Middle)
+                || response.dragged() && ui.input(|i| i.modifiers.shift))
+        {
+            self.camera.pan(delta, rect.height());
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            self.camera.orbit(delta);
+        }
+        if response.hovered() {
+            let scroll = ui.input_mut(|i| {
+                let y = i.smooth_scroll_delta.y;
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                i.raw_scroll_delta = egui::Vec2::ZERO;
+                y
+            });
+            self.camera.zoom(scroll);
+        }
+        // Buttons may retain egui focus after a catalog click. Only editing
+        // text should suppress the planner's global camera/rotation keys.
+        let editing_text = ui
+            .ctx()
+            .memory(|m| m.focused())
+            .and_then(|id| egui::TextEdit::load_state(ui.ctx(), id))
+            .is_some();
+        if !editing_text {
+            let step = ui.input(|i| i.stable_dt.min(0.1) * if i.modifiers.shift { 3. } else { 1. })
+                * if self.camera.first_person {
+                    self.speed
+                } else {
+                    self.camera.distance * 0.5
+                };
+            let right = [-self.camera.yaw.cos(), 0., self.camera.yaw.sin()];
+            let forward = [-self.camera.yaw.sin(), 0., -self.camera.yaw.cos()];
+            let mut movement = [0.; 3];
+            for (key, d) in [
+                (egui::Key::W, forward),
+                (egui::Key::S, mul(forward, -1.)),
+                (egui::Key::D, right),
+                (egui::Key::A, mul(right, -1.)),
+                (egui::Key::Space, [0., 1., 0.]),
+                (egui::Key::C, [0., -1., 0.]),
+            ] {
+                if ui.input(|i| i.key_down(key)) {
+                    movement = add(movement, mul(d, step));
+                }
+            }
+            if movement != [0.; 3] {
+                if self.camera.first_person {
+                    self.camera.position = add(self.camera.position, movement);
+                } else {
+                    self.camera.target = add(self.camera.target, movement);
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+        let matrix = self.camera.matrix(rect.aspect_ratio());
+        let ray = response.hover_pos().and_then(|p| {
+            let ndc = [
+                (p.x - rect.left()) / rect.width() * 2. - 1.,
+                1. - (p.y - rect.top()) / rect.height() * 2.,
+            ];
+            Some((
+                world_from_depth(matrix, [ndc[0], ndc[1], -1.])?,
+                world_from_depth(matrix, [ndc[0], ndc[1], 1.])?,
+            ))
+        });
+        let mut hit = None;
+        let mut nearest = f32::INFINITY;
+        if let Some((start, end)) = ray {
+            let direction = unit(sub(end, start));
+            let accurate = response.clicked_by(egui::PointerButton::Primary)
+                || response.clicked_by(egui::PointerButton::Secondary)
+                || response.double_clicked();
+            for instance in instances {
+                let distance = if accurate {
+                    self.picking.get(&instance.mesh).and_then(|geometry| {
+                        let mut bounds = instance.clone();
+                        bounds.bounds = geometry.bounds;
+                        hit_box(start, direction, &bounds)
+                            .filter(|d| *d < nearest)
+                            .and_then(|_| geometry.hit(start, direction, instance))
+                    })
+                } else {
+                    let mut bounds = instance.clone();
+                    if let Some(geometry) = self.picking.get(&instance.mesh) {
+                        bounds.bounds = geometry.bounds;
+                    }
+                    hit_box(start, direction, &bounds)
+                };
+                if let Some(t) = distance
+                    && t < nearest
+                {
+                    nearest = t;
+                    hit = Some(instance.id);
+                }
+            }
+        }
+        let cursor = ray.and_then(|(start, end)| {
+            let d = sub(end, start);
+            if d[1].abs() < 1e-7 {
+                return None;
+            }
+            let t = (height - start[1]) / d[1];
+            (t >= 0.).then(|| add(start, mul(d, t)))
+        });
+        let surface = ray.and_then(|(start, end)| {
+            nearest
+                .is_finite()
+                .then(|| add(start, mul(unit(sub(end, start)), nearest)))
+        });
+        Interaction {
+            rect,
+            matrix,
+            cursor,
+            hit,
+            surface,
+            ray: ray.map(|(start, end)| (start, unit(sub(end, start)))),
+            place: response.clicked_by(egui::PointerButton::Primary),
+            remove: response.clicked_by(egui::PointerButton::Secondary),
+            inspect: response.double_clicked(),
+            rotate: !editing_text && ui.input(|i| i.key_pressed(egui::Key::R)),
+        }
+    }
+    fn load(&mut self, ui: &egui::Ui, gl: &glow::Context, instances: &[Instance]) {
+        if self.gpu.is_none() {
+            match Graphics::new(gl) {
+                Ok(g) => self.gpu = Some(Arc::new(Mutex::new(g))),
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        }
+        let gpu = self.gpu.as_ref().unwrap();
+        let names: BTreeSet<_> = instances
+            .iter()
+            .map(|i| i.mesh.clone())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for name in &names {
+            if gpu.lock().unwrap().meshes.contains_key(name)
+                || self.pending.contains_key(name)
+                || self.failed.contains_key(name)
+            {
+                continue;
+            }
+            // A single bounded worker queue prevents opening dozens of bundles/files
+            // when a large saved plan is first displayed.
+            if !self.pending.is_empty() {
+                break;
+            }
+            let relative = Path::new(name);
+            if !relative.starts_with("base-planner-models")
+                || relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                self.failed
+                    .insert(name.clone(), "Invalid model path".into());
+                continue;
+            }
+            let (tx, rx) = mpsc::channel();
+            self.pending.insert(name.clone(), rx);
+            let path = self.root.join(relative);
+            let root = self.root.clone();
+            let ctx = ui.ctx().clone();
+            let known: std::collections::HashSet<_> =
+                gpu.lock().unwrap().textures.keys().cloned().collect();
+            thread::spawn(move || {
+                let result = path
+                    .canonicalize()
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| {
+                        if p.starts_with(root.canonicalize().map_err(|e| e.to_string())?) {
+                            read_authored_mesh(&p).and_then(|mesh| {
+                                model_surface_folder_known(
+                                    &p,
+                                    &root,
+                                    &root.join("base-planner-models/textures"),
+                                    mesh,
+                                    Some(&known),
+                                )
+                            })
+                        } else {
+                            Err("Model outside imported data folder".into())
+                        }
+                    });
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        }
+        let ready: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(name, rx)| rx.try_recv().ok().map(|r| (name.clone(), r)))
+            .collect();
+        for (name, result) in ready {
+            self.pending.remove(&name);
+            let mut graphics = gpu.lock().unwrap();
+            match result.and_then(|(m, surface)| {
+                self.picking.insert(name.clone(), PickGeometry::new(&m));
+                let mut geometry = Geometry::new(gl, &m)?;
+                if let Some(surface) = surface {
+                    geometry.attach_surface(gl, surface, &mut graphics.textures)?;
+                }
+                Ok(geometry)
+            }) {
+                Ok(g) => {
+                    graphics.meshes.insert(name, g);
+                }
+                Err(e) => {
+                    self.failed.insert(name, e);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        if !self.pending.is_empty() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+    pub fn paint(
+        &mut self,
+        ui: &egui::Ui,
+        gl: Option<&Arc<glow::Context>>,
+        input: &Interaction,
+        instances: Vec<Instance>,
+    ) {
+        ui.painter()
+            .rect_filled(input.rect, 0., egui::Color32::from_rgb(12, 70, 104));
+        let Some(gl) = gl else {
+            return;
+        };
+        self.load(ui, gl, &instances);
+        let Some(gpu) = self.gpu.clone() else {
+            return;
+        };
+        let matrix = input.matrix;
+        let textures = self.textures;
+        let transparency = self.transparency;
+        ui.painter().add(egui::PaintCallback {
+            rect: input.rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                gpu.lock().unwrap().paint(
+                    painter.gl(),
+                    painter.intermediate_fbo(),
+                    info,
+                    matrix,
+                    &instances,
+                    textures,
+                    transparency,
+                );
+            })),
+        });
+        if !self.pending.is_empty() {
+            ui.painter().text(
+                input.rect.left_top() + egui::vec2(12., 12.),
+                egui::Align2::LEFT_TOP,
+                "Loading models…",
+                egui::FontId::proportional(15.),
+                egui::Color32::GRAY,
+            );
+        }
+        if let Some(error) = self.error.as_ref().or_else(|| self.failed.values().next()) {
+            ui.painter().text(
+                input.rect.left_bottom() + egui::vec2(12., -12.),
+                egui::Align2::LEFT_BOTTOM,
+                error,
+                egui::FontId::proportional(14.),
+                egui::Color32::LIGHT_RED,
+            );
+        }
+    }
+    pub fn destroy(&mut self, gl: &glow::Context) {
+        if let Some(g) = self.gpu.take() {
+            g.lock().unwrap().destroy(gl);
+        }
+    }
+}
+fn yaw_point(p: V3, yaw: f32) -> V3 {
+    let (s, c) = yaw.to_radians().sin_cos();
+    [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c]
+}
+fn hit_box(origin: V3, direction: V3, instance: &Instance) -> Option<f32> {
+    let o = yaw_point(sub(origin, instance.position), -instance.yaw);
+    let d = yaw_point(direction, -instance.yaw);
+    let mut low = 0.0f32;
+    let mut high = f32::INFINITY;
+    for k in 0..3 {
+        if d[k].abs() < 1e-8 {
+            if o[k] < instance.bounds[k] || o[k] > instance.bounds[k + 3] {
+                return None;
+            }
+        } else {
+            let a = (instance.bounds[k] - o[k]) / d[k];
+            let b = (instance.bounds[k + 3] - o[k]) / d[k];
+            low = low.max(a.min(b));
+            high = high.min(a.max(b));
+            if high < low {
+                return None;
+            }
+        }
+    }
+    Some(low)
+}
+/// Unity's glass shaders implement reflections and custom alpha math that this
+/// compact viewer does not reproduce. Preview the actual imported tint/texture
+/// with ordinary alpha blending, while preserving opaque frames and decals.
+/// This also upgrades older local sidecars that stored only the source policy.
+fn planner_material_policy(name: &str, shader: &str, mut policy: MaterialPolicy) -> MaterialPolicy {
+    let name = name.to_ascii_lowercase();
+    let shader = shader.to_ascii_lowercase();
+    policy.hidden |= name.contains("waterfix") || shader.contains("waterfix");
+    if preview_glass(&name, policy.hidden) {
+        policy.alpha_mode = 2;
+        policy.blend_src = 5;
+        policy.blend_dst = 10;
+        policy.depth_write = false;
+        policy.premultiply = false;
+    }
+    policy
+}
+
+fn preview_glass(name: &str, hidden: bool) -> bool {
+    let name = name.to_ascii_lowercase();
+    (name.contains("glass") || name.ends_with("hatch_cover_02_alpha"))
+        && !name.contains("frame")
+        && !name.contains("decal")
+        && !name.contains("waterfix")
+        && !hidden
+}
+
+/// Transparency is a glass-preview option. Alpha-cut decals and other special
+/// effects still need their source alpha policy when glass is made opaque.
+fn effective_alpha(policy: MaterialPolicy, glass: bool, transparency: bool) -> u8 {
+    if glass && !transparency {
+        0
+    } else {
+        policy.alpha_mode
+    }
+}
+
+impl Geometry {
+    fn attach_surface(
+        &mut self,
+        gl: &glow::Context,
+        surface: ModelSurface,
+        uploaded: &mut std::collections::HashMap<String, glow::Texture>,
+    ) -> Result<(), String> {
+        unsafe {
+            let buffer = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &surface.uv_bytes, glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(2);
+            gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, 8, 0);
+            gl.bind_vertex_array(None);
+            let mut materials = Vec::with_capacity(surface.materials.len());
+            for (index, mut m) in surface.materials.into_iter().enumerate() {
+                m.policy = planner_material_policy(&m.material_name, &m.shader_name, m.policy);
+                if preview_glass(&m.material_name, m.policy.hidden) {
+                    self.glass_materials.insert(index);
+                }
+                let cached = m
+                    .texture
+                    .as_ref()
+                    .and_then(|name| uploaded.get(name))
+                    .copied();
+                let texture = if cached.is_some() {
+                    cached
+                } else if let Some(pixels) = m.pixels {
+                    let texture = gl.create_texture()?;
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGBA as i32,
+                        pixels.width() as i32,
+                        pixels.height() as i32,
+                        0,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(pixels.as_raw())),
+                    );
+                    for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::LINEAR as i32);
+                    }
+                    for parameter in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::REPEAT as i32);
+                    }
+                    Some(texture)
+                } else {
+                    None
+                };
+                if let (Some(name), Some(texture)) = (m.texture, texture) {
+                    uploaded.insert(name, texture);
+                }
+                materials.push((texture, m.color, m.policy));
+            }
+            self.surface = Some(GpuSurface {
+                shared_textures: true,
+                buffer,
+                materials,
+                batches: surface.batches,
+            });
+        }
+        Ok(())
+    }
+    fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
+        unsafe {
+            let vao = gl.create_vertex_array()?;
+            let vertices = gl.create_buffer()?;
+            let indices = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &mesh.vertices, glow::STATIC_DRAW);
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &mesh.indices, glow::STATIC_DRAW);
+            for (i, offset) in [(0, 0), (1, 12)] {
+                gl.enable_vertex_attrib_array(i);
+                gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 24, offset);
+            }
+            gl.bind_vertex_array(None);
+            Ok(Self {
+                vao,
+                vertices,
+                indices,
+                count: mesh.count,
+                surface: None,
+                glass_materials: BTreeSet::new(),
+                bounds: mesh.bounds,
+            })
+        }
+    }
+}
+impl Graphics {
+    fn new(gl: &glow::Context) -> Result<Self, String> {
+        unsafe {
+            let header = if gl.version().is_embedded {
+                "#version 300 es\nprecision highp float;\n"
+            } else {
+                "#version 330 core\n"
+            };
+            let program = gl.create_program()?;
+            for (kind, body) in [
+                (
+                    glow::VERTEX_SHADER,
+                    "in vec3 a_pos;in vec3 a_normal;in vec2 a_uv;uniform mat4 u_matrix;uniform mat4 u_transform;out vec3 normal;out vec2 uv;void main(){normal=mat3(u_transform)*a_normal;uv=a_uv;gl_Position=u_matrix*u_transform*vec4(a_pos,1.0);}",
+                ),
+                (
+                    glow::FRAGMENT_SHADER,
+                    "in vec3 normal;in vec2 uv;uniform vec3 u_tint;uniform vec4 u_color;uniform sampler2D u_texture;uniform float u_textured;uniform float u_alpha_mode;uniform float u_cutoff;uniform float u_premultiply;out vec4 out_color;void main(){vec4 c=u_color;if(u_textured>0.5){vec4 tex=texture(u_texture,uv);if(u_textured>1.5)c.a*=tex.a;else c*=tex;}if(u_alpha_mode<0.5)c.a=1.0;else if(u_alpha_mode<1.5){if(c.a<u_cutoff)discard;c.a=1.0;}else{if(c.a<0.001)discard;if(u_premultiply>0.5)c.rgb*=c.a;}float light=0.38+0.62*abs(dot(normalize(normal),normalize(vec3(-0.4,0.8,0.5))));out_color=vec4(c.rgb*u_tint*light,c.a);}",
+                ),
+            ] {
+                let shader = gl.create_shader(kind)?;
+                gl.shader_source(shader, &format!("{header}{body}"));
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    let error = gl.get_shader_info_log(shader);
+                    gl.delete_shader(shader);
+                    gl.delete_program(program);
+                    return Err(error);
+                }
+                gl.attach_shader(program, shader);
+                gl.delete_shader(shader);
+            }
+            gl.bind_attrib_location(program, 0, "a_pos");
+            gl.bind_attrib_location(program, 1, "a_normal");
+            gl.bind_attrib_location(program, 2, "a_uv");
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(gl.get_program_info_log(program));
+            }
+            Ok(Self {
+                matrix: gl.get_uniform_location(program, "u_matrix"),
+                transform: gl.get_uniform_location(program, "u_transform"),
+                tint: gl.get_uniform_location(program, "u_tint"),
+                material_color: gl.get_uniform_location(program, "u_color"),
+                textured: gl.get_uniform_location(program, "u_textured"),
+                texture: gl.get_uniform_location(program, "u_texture"),
+                alpha_mode: gl.get_uniform_location(program, "u_alpha_mode"),
+                cutoff: gl.get_uniform_location(program, "u_cutoff"),
+                premultiply: gl.get_uniform_location(program, "u_premultiply"),
+                textures: {
+                    // Keep a complete sampler binding even for untextured
+                    // draws; some desktop drivers validate inactive branches.
+                    let white = gl.create_texture()?;
+                    gl.bind_texture(glow::TEXTURE_2D, Some(white));
+                    gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGBA as i32,
+                        1,
+                        1,
+                        0,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(&[255, 255, 255, 255])),
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_MIN_FILTER,
+                        glow::NEAREST as i32,
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_MAG_FILTER,
+                        glow::NEAREST as i32,
+                    );
+                    std::collections::HashMap::from([("__white".into(), white)])
+                },
+                program,
+                meshes: BTreeMap::new(),
+                framebuffer: gl.create_framebuffer()?,
+                color: gl.create_texture()?,
+                depth: gl.create_renderbuffer()?,
+                size: [0; 2],
+            })
+        }
+    }
+    fn paint(
+        &mut self,
+        gl: &glow::Context,
+        destination: Option<glow::Framebuffer>,
+        info: egui::PaintCallbackInfo,
+        matrix: [f32; 16],
+        instances: &[Instance],
+        textures: bool,
+        transparency: bool,
+    ) {
+        unsafe {
+            let previous_front_face = gl.get_parameter_i32(glow::FRONT_FACE) as u32;
+            let vp = info.viewport_in_pixels();
+            let w = vp.width_px;
+            let h = vp.height_px;
+            if w <= 0 || h <= 0 {
+                return;
+            }
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            if self.size != [w, h] {
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w,
+                    h,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(self.color),
+                    0,
+                );
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth));
+                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, w, h);
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::DEPTH_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    Some(self.depth),
+                );
+                self.size = [w, h];
+            }
+            gl.viewport(0, 0, w, h);
+            gl.clear_color(12. / 255., 70. / 255., 104. / 255., 1.);
+            gl.clear_depth_f32(1.);
+            gl.depth_mask(true);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::BLEND);
+            gl.use_program(Some(self.program));
+            gl.uniform_matrix_4_f32_slice(self.matrix.as_ref(), false, &matrix);
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(self.texture.as_ref(), 0);
+            // Draw all opaque surfaces first. Glass is sorted across the entire
+            // plan, not just within one room, so nearby panes do not hide one
+            // another by writing an opaque depth rectangle.
+            let mut draws = Vec::new();
+            for instance in instances {
+                let Some(mesh) = self.meshes.get(&instance.mesh) else {
+                    continue;
+                };
+                // Conservative transformed bounds: cull only fully off-screen
+                // objects, retaining walls when the camera is inside a room.
+                let corners: [[f32; 4]; 8] = std::array::from_fn(|bits| {
+                    let local = [
+                        mesh.bounds[if bits & 1 == 0 { 0 } else { 3 }],
+                        mesh.bounds[if bits & 2 == 0 { 1 } else { 4 }],
+                        mesh.bounds[if bits & 4 == 0 { 2 } else { 5 }],
+                    ];
+                    let world = add(yaw_point(local, instance.yaw), instance.position);
+                    std::array::from_fn(|r| {
+                        matrix[r] * world[0]
+                            + matrix[4 + r] * world[1]
+                            + matrix[8 + r] * world[2]
+                            + matrix[12 + r]
+                    })
+                });
+                if (0..3).any(|axis| {
+                    [-1., 1.]
+                        .iter()
+                        .any(|sign| corners.iter().all(|p| sign * p[axis] > p[3] * 1.02))
+                }) {
+                    continue;
+                }
+                if let Some(surface) = &mesh.surface {
+                    for batch in &surface.batches {
+                        let (_, _, policy) = surface.materials[batch.material];
+                        if policy.hidden {
+                            continue;
+                        }
+                        let center = add(yaw_point(batch.center, instance.yaw), instance.position);
+                        let clip = [
+                            matrix[2] * center[0]
+                                + matrix[6] * center[1]
+                                + matrix[10] * center[2]
+                                + matrix[14],
+                            matrix[3] * center[0]
+                                + matrix[7] * center[1]
+                                + matrix[11] * center[2]
+                                + matrix[15],
+                        ];
+                        let depth = clip[0] / clip[1].max(1e-6);
+                        draws.push((
+                            instance,
+                            mesh,
+                            Some(batch),
+                            effective_alpha(
+                                policy,
+                                mesh.glass_materials.contains(&batch.material),
+                                transparency,
+                            ) == 2,
+                            depth,
+                        ));
+                    }
+                } else {
+                    draws.push((instance, mesh, None, false, 0.));
+                }
+            }
+            draws.sort_by(|a, b| {
+                a.3.cmp(&b.3).then_with(|| {
+                    if a.3 {
+                        b.4.total_cmp(&a.4)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+            });
+            for (instance, mesh, batch, transparent, _) in draws {
+                let (s, c) = instance.yaw.to_radians().sin_cos();
+                let p = instance.position;
+                let transform = [
+                    c, 0., -s, 0., 0., 1., 0., 0., s, 0., c, 0., p[0], p[1], p[2], 1.,
+                ];
+                gl.uniform_matrix_4_f32_slice(self.transform.as_ref(), false, &transform);
+                gl.uniform_3_f32_slice(self.tint.as_ref(), &instance.color);
+                let (texture, material, policy) = batch
+                    .and_then(|b| mesh.surface.as_ref().map(|s| s.materials[b.material]))
+                    .unwrap_or((None, [1.; 4], MaterialPolicy::default()));
+                let glass = batch.is_some_and(|b| mesh.glass_materials.contains(&b.material));
+                let alpha_mode = effective_alpha(policy, glass, transparency);
+                // Ghost tint remains readable rather than inheriting a dark
+                // albedo. Material opacity still shows genuine glass openings.
+                let colored = textures && instance.id != 0;
+                gl.uniform_4_f32_slice(
+                    self.material_color.as_ref(),
+                    &if colored {
+                        material
+                    } else {
+                        [1., 1., 1., material[3]]
+                    },
+                );
+                gl.bind_texture(
+                    glow::TEXTURE_2D,
+                    texture.or_else(|| self.textures.get("__white").copied()),
+                );
+                gl.uniform_1_f32(
+                    self.textured.as_ref(),
+                    if texture.is_none() {
+                        0.
+                    } else if colored {
+                        1.
+                    } else if alpha_mode != 0 {
+                        2.
+                    } else {
+                        0.
+                    },
+                );
+                gl.uniform_1_f32(self.alpha_mode.as_ref(), alpha_mode as f32);
+                gl.uniform_1_f32(self.cutoff.as_ref(), policy.cutoff);
+                gl.uniform_1_f32(
+                    self.premultiply.as_ref(),
+                    if policy.premultiply { 1. } else { 0. },
+                );
+                if transparent {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func_separate(
+                        blend_factor(policy.blend_src),
+                        blend_factor(policy.blend_dst),
+                        glow::ONE,
+                        glow::ONE_MINUS_SRC_ALPHA,
+                    );
+                } else {
+                    gl.disable(glow::BLEND);
+                }
+                gl.depth_mask(if transparent {
+                    policy.depth_write
+                } else {
+                    true
+                });
+                // Frame backfaces are not glass. Respect each source material's
+                // sidedness so reverse interior polygons cannot plug a window.
+                if policy.cull_mode == 1 || policy.cull_mode == 2 {
+                    gl.enable(glow::CULL_FACE);
+                    // Camera::matrix reflects the Unity world for OpenGL;
+                    // that reflection reverses the screen-space winding.
+                    gl.front_face(glow::CW);
+                    gl.cull_face(if policy.cull_mode == 1 {
+                        glow::FRONT
+                    } else {
+                        glow::BACK
+                    });
+                } else {
+                    gl.disable(glow::CULL_FACE);
+                }
+                gl.bind_vertex_array(Some(mesh.vao));
+                gl.draw_elements(
+                    glow::TRIANGLES,
+                    batch.map_or(mesh.count, |b| b.count),
+                    glow::UNSIGNED_INT,
+                    batch.map_or(0, |b| b.start * 4),
+                );
+            }
+            gl.depth_mask(true);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::CULL_FACE);
+            gl.bind_vertex_array(None);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+            gl.blit_framebuffer(
+                0,
+                0,
+                w,
+                h,
+                vp.left_px,
+                vp.from_bottom_px,
+                vp.left_px + w,
+                vp.from_bottom_px + h,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, destination);
+            gl.front_face(previous_front_face);
+            gl.disable(glow::DEPTH_TEST);
+            gl.enable(glow::SCISSOR_TEST);
+            let clip = info.clip_rect_in_pixels();
+            gl.scissor(
+                clip.left_px,
+                clip.from_bottom_px,
+                clip.width_px,
+                clip.height_px,
+            );
+        }
+    }
+    fn destroy(&mut self, gl: &glow::Context) {
+        unsafe {
+            for (_, g) in std::mem::take(&mut self.meshes) {
+                gl.delete_vertex_array(g.vao);
+                gl.delete_buffer(g.vertices);
+                gl.delete_buffer(g.indices);
+                if let Some(surface) = g.surface {
+                    gl.delete_buffer(surface.buffer);
+                }
+            }
+            for (_, texture) in self.textures.drain() {
+                gl.delete_texture(texture);
+            }
+            gl.delete_program(self.program);
+            gl.delete_framebuffer(self.framebuffer);
+            gl.delete_texture(self.color);
+            gl.delete_renderbuffer(self.depth);
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod native_tests {
+    use super::*;
+    use std::ffi::{CString, c_char, c_void};
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn CGLChoosePixelFormat(a: *const i32, p: *mut *mut c_void, n: *mut i32) -> i32;
+        fn CGLCreateContext(p: *mut c_void, share: *mut c_void, c: *mut *mut c_void) -> i32;
+        fn CGLSetCurrentContext(c: *mut c_void) -> i32;
+        fn CGLDestroyContext(c: *mut c_void) -> i32;
+        fn CGLDestroyPixelFormat(p: *mut c_void) -> i32;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// Exercise the actual shader, depth target and blit across hover changes.
+    /// This authored square contains no imported game geometry or media.
+    #[test]
+    #[ignore = "requires a macOS desktop OpenGL connection"]
+    fn planner_white_geometry_survives_red_and_green_ghost_frames() {
+        unsafe {
+            let mut format = std::ptr::null_mut();
+            let mut context = std::ptr::null_mut();
+            let mut count = 0;
+            assert_eq!(
+                CGLChoosePixelFormat([99, 0x3200, 73, 0].as_ptr(), &mut format, &mut count),
+                0
+            );
+            assert_eq!(
+                CGLCreateContext(format, std::ptr::null_mut(), &mut context),
+                0
+            );
+            assert_eq!(CGLSetCurrentContext(context), 0);
+            let gl = glow::Context::from_loader_function(|name| {
+                dlsym(-2isize as *mut c_void, CString::new(name).unwrap().as_ptr())
+            });
+            let mut graphics = Graphics::new(&gl).unwrap();
+            let vertices: Vec<u8> = [
+                [-0.75f32, 0.0, -0.75],
+                [0.75, 0.0, -0.75],
+                [0.75, 0.0, 0.75],
+                [-0.75, 0.0, 0.75],
+            ]
+            .into_iter()
+            .flat_map(|p| p.into_iter().chain([0.0f32, 1.0, 0.0]))
+            .flat_map(f32::to_ne_bytes)
+            .collect();
+            let mesh = Mesh {
+                signature: "synthetic-planner-proof".into(),
+                original_indices: 6,
+                vertices,
+                indices: [0u32, 1, 2, 0, 2, 3]
+                    .into_iter()
+                    .flat_map(u32::to_ne_bytes)
+                    .collect(),
+                count: 6,
+                bounds: [-0.75, 0.0, -0.75, 0.75, 0.0, 0.75],
+            };
+            graphics
+                .meshes
+                .insert("square".into(), Geometry::new(&gl, &mesh).unwrap());
+            let target = gl.create_framebuffer().unwrap();
+            let texture = gl.create_texture().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                128,
+                128,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            assert_eq!(
+                gl.check_framebuffer_status(glow::FRAMEBUFFER),
+                glow::FRAMEBUFFER_COMPLETE
+            );
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128., 128.));
+            let matrix = [
+                1., 0., 0., 0., 0., 0., -0.1, 0., 0., 1., 0., 0., 0., 0., 0., 1.,
+            ];
+            let base = Instance {
+                id: 1,
+                mesh: "square".into(),
+                position: [0.; 3],
+                yaw: 0.,
+                bounds: mesh.bounds,
+                color: [1.; 3],
+            };
+            let mut colors = Vec::new();
+            for tint in [None, Some([1., 0.1, 0.1]), None, Some([0.1, 1., 0.2]), None] {
+                let mut instances = vec![base.clone()];
+                if let Some(color) = tint {
+                    instances.push(Instance {
+                        id: 0,
+                        position: [0., 0.1, 0.],
+                        color,
+                        ..base.clone()
+                    });
+                }
+                graphics.paint(
+                    &gl,
+                    Some(target),
+                    egui::PaintCallbackInfo {
+                        viewport: rect,
+                        clip_rect: rect,
+                        pixels_per_point: 1.,
+                        screen_size_px: [128, 128],
+                    },
+                    matrix,
+                    &instances,
+                    true,
+                    true,
+                );
+                gl.finish();
+                let mut pixel = [0u8; 4];
+                gl.read_pixels(
+                    64,
+                    64,
+                    1,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixel)),
+                );
+                assert_eq!(gl.get_error(), glow::NO_ERROR);
+                colors.push(pixel);
+            }
+            eprintln!("Planner white/red/white/green/white pixel proof: {colors:?}");
+            assert!(
+                colors[0][0] > 120 && colors[0][0] == colors[0][1] && colors[0][1] == colors[0][2]
+            );
+            assert!(u16::from(colors[1][0]) > u16::from(colors[1][1]) * 4);
+            assert!(u16::from(colors[3][1]) > u16::from(colors[3][0]) * 4);
+            assert_eq!(colors[0], colors[2]);
+            assert_eq!(colors[0], colors[4]);
+            // The same authored plane now carries a synthetic one-pixel glass
+            // texture. Verify the shader samples albedo, blends over water blue,
+            // and independently disables transparency and base texture colour.
+            let mut geometry = graphics.meshes.remove("square").unwrap();
+            geometry
+                .attach_surface(
+                    &gl,
+                    ModelSurface {
+                        uv: vec![[0., 0.]; 4],
+                        uv_file: None,
+                        uv_bytes: [0f32; 8].into_iter().flat_map(f32::to_ne_bytes).collect(),
+                        materials: vec![SurfaceMaterial {
+                            texture: Some("synthetic-glass.png".into()),
+                            color: [1.; 4],
+                            material_name: "synthetic glass".into(),
+                            shader_name: String::new(),
+                            scale: [1.; 2],
+                            offset: [0.; 2],
+                            pixels: Some(Arc::new(image::RgbaImage::from_pixel(
+                                1,
+                                1,
+                                image::Rgba([64, 192, 128, 128]),
+                            ))),
+                            policy: MaterialPolicy {
+                                alpha_mode: 2,
+                                blend_src: 5,
+                                blend_dst: 10,
+                                depth_write: false,
+                                ..Default::default()
+                            },
+                        }],
+                        batches: vec![SurfaceBatch {
+                            start: 0,
+                            count: 6,
+                            material: 0,
+                            center: [0.; 3],
+                            bounds: mesh.bounds,
+                        }],
+                    },
+                    &mut graphics.textures,
+                )
+                .unwrap();
+            graphics.meshes.insert("square".into(), geometry);
+            let mut material_colors = Vec::new();
+            for (textures, transparency) in [(true, true), (true, false), (false, true)] {
+                graphics.paint(
+                    &gl,
+                    Some(target),
+                    egui::PaintCallbackInfo {
+                        viewport: rect,
+                        clip_rect: rect,
+                        pixels_per_point: 1.,
+                        screen_size_px: [128, 128],
+                    },
+                    matrix,
+                    std::slice::from_ref(&base),
+                    textures,
+                    transparency,
+                );
+                gl.finish();
+                let mut pixel = [0u8; 4];
+                gl.read_pixels(
+                    64,
+                    64,
+                    1,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixel)),
+                );
+                assert_eq!(gl.get_error(), glow::NO_ERROR);
+                material_colors.push(pixel);
+            }
+            eprintln!("Planner glass/opaque/untextured pixel proof: {material_colors:?}");
+            assert!(material_colors[0][1] > material_colors[0][0] * 2);
+            assert!(material_colors[1][1] > material_colors[0][1]);
+            assert!(material_colors[2][0] > material_colors[0][0] + 50);
+            let mut water = [0u8; 4];
+            gl.read_pixels(
+                0,
+                0,
+                1,
+                1,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut water)),
+            );
+            assert_eq!(water, [12, 70, 104, 255]);
+            graphics.destroy(&gl);
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            CGLSetCurrentContext(std::ptr::null_mut());
+            CGLDestroyContext(context);
+            CGLDestroyPixelFormat(format);
+        }
+    }
+
+    /// Optional visual proof of real imported data through the normal planner
+    /// instance assembly and material reader. Output remains private to the task.
+    #[test]
+    #[ignore = "requires imported game fixture and a macOS desktop OpenGL connection"]
+    fn planner_imported_scene_visual_proof() {
+        let root =
+            PathBuf::from(std::env::var("ATLAS_TEST_BASE_PLANNER").expect("fixture data root"));
+        let state = PathBuf::from(
+            std::env::var("ATLAS_TEST_BASE_PLANNER_STATE").expect("fixture state directory"),
+        );
+        let output =
+            PathBuf::from(std::env::var("ATLAS_PLANNER_RENDER_PATH").expect("private output PNG"));
+        let instances = crate::base_planner::preview_scene(root.clone(), state);
+        assert!(!instances.is_empty());
+        unsafe {
+            let mut format = std::ptr::null_mut();
+            let mut context = std::ptr::null_mut();
+            let mut count = 0;
+            assert_eq!(
+                CGLChoosePixelFormat([99, 0x3200, 73, 0].as_ptr(), &mut format, &mut count),
+                0
+            );
+            assert_eq!(
+                CGLCreateContext(format, std::ptr::null_mut(), &mut context),
+                0
+            );
+            assert_eq!(CGLSetCurrentContext(context), 0);
+            let gl = glow::Context::from_loader_function(|name| {
+                dlsym(-2isize as *mut c_void, CString::new(name).unwrap().as_ptr())
+            });
+            let mut graphics = Graphics::new(&gl).unwrap();
+            let names: BTreeSet<_> = instances.iter().map(|i| i.mesh.as_str()).collect();
+            for name in &names {
+                let path = root.join(name);
+                let mesh =
+                    read_authored_mesh(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
+                let known = graphics.textures.keys().cloned().collect();
+                let (mesh, surface) = model_surface_folder_known(
+                    &path,
+                    &root,
+                    &root.join("base-planner-models/textures"),
+                    mesh,
+                    Some(&known),
+                )
+                .unwrap();
+                assert!(surface.is_some(), "{name} has no material sidecar");
+                let mut geometry = Geometry::new(&gl, &mesh).unwrap();
+                if let Some(surface) = surface {
+                    geometry
+                        .attach_surface(&gl, surface, &mut graphics.textures)
+                        .unwrap();
+                }
+                graphics.meshes.insert(name.to_string(), geometry);
+            }
+            let (width, height) = (1024, 768);
+            let target = gl.create_framebuffer().unwrap();
+            let texture = gl.create_texture().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                width,
+                height,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            assert_eq!(
+                gl.check_framebuffer_status(glow::FRAMEBUFFER),
+                glow::FRAMEBUFFER_COMPLETE
+            );
+            let camera_target = std::env::var("ATLAS_PLANNER_CAMERA_TARGET")
+                .ok()
+                .and_then(|v| serde_json::from_str::<[f32; 3]>(&v).ok())
+                .unwrap_or([10., -1., 5.]);
+            let distance = std::env::var("ATLAS_PLANNER_CAMERA_DISTANCE")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(45.);
+            let camera = Camera {
+                target: camera_target,
+                distance,
+                pitch: std::env::var("ATLAS_PLANNER_CAMERA_PITCH")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.85),
+                ..Default::default()
+            };
+            let rect = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32, height as f32),
+            );
+            graphics.paint(
+                &gl,
+                Some(target),
+                egui::PaintCallbackInfo {
+                    viewport: rect,
+                    clip_rect: rect,
+                    pixels_per_point: 1.,
+                    screen_size_px: [width as u32, height as u32],
+                },
+                camera.matrix(width as f32 / height as f32),
+                &instances,
+                true,
+                true,
+            );
+            gl.finish();
+            let mut pixels = vec![0u8; width as usize * height as usize * 4];
+            gl.read_pixels(
+                0,
+                0,
+                width,
+                height,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+            let covered = pixels
+                .chunks_exact(4)
+                .filter(|p| *p != [12, 70, 104, 255])
+                .count();
+            assert!(
+                covered > 5000,
+                "Imported scene was not visibly rendered ({covered} pixels)"
+            );
+            let mut image =
+                image::RgbaImage::from_raw(width as u32, height as u32, pixels).unwrap();
+            image::imageops::flip_vertical_in_place(&mut image);
+            image.save(&output).unwrap();
+            eprintln!(
+                "Rendered {} instances / {} meshes / {} non-water pixels to {}",
+                instances.len(),
+                names.len(),
+                covered,
+                output.display()
+            );
+            graphics.destroy(&gl);
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            CGLSetCurrentContext(std::ptr::null_mut());
+            CGLDestroyContext(context);
+            CGLDestroyPixelFormat(format);
+        }
+    }
+}
+
+#[cfg(test)]
+mod material_policy_tests {
+    use super::*;
+    #[test]
+    fn glass_uses_tint_opacity_without_additive_white_or_cutout() {
+        for source in [
+            MaterialPolicy {
+                alpha_mode: 2,
+                blend_src: 1,
+                blend_dst: 1,
+                ..Default::default()
+            },
+            MaterialPolicy {
+                alpha_mode: 1,
+                blend_src: 5,
+                blend_dst: 10,
+                ..Default::default()
+            },
+        ] {
+            let preview = planner_material_policy("Base_window_glass", "", source);
+            assert_eq!(
+                (preview.alpha_mode, preview.blend_src, preview.blend_dst),
+                (2, 5, 10)
+            );
+            assert!(!preview.depth_write);
+        }
+    }
+    #[test]
+    fn glass_toggle_preserves_frame_decal_and_non_glass_blending() {
+        assert!(!preview_glass("Base_window_glass_frame", false));
+        assert!(!preview_glass("Base_glass_decal", false));
+        assert_eq!(
+            effective_alpha(
+                MaterialPolicy {
+                    alpha_mode: 1,
+                    ..Default::default()
+                },
+                false,
+                false
+            ),
+            1
+        );
+        assert_eq!(
+            effective_alpha(
+                MaterialPolicy {
+                    alpha_mode: 2,
+                    ..Default::default()
+                },
+                false,
+                false
+            ),
+            2
+        );
+        assert_eq!(
+            effective_alpha(
+                MaterialPolicy {
+                    alpha_mode: 2,
+                    ..Default::default()
+                },
+                true,
+                false
+            ),
+            0
+        );
+    }
+}

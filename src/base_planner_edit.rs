@@ -1,0 +1,270 @@
+//! Bounded whole-plan undo and portable clipboard records. No models or game
+//! data enter the clipboard; paste remaps IDs and validates interior sockets.
+use super::{Plan, Planner, rules};
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, VecDeque};
+
+const HISTORY_LIMIT: usize = 100;
+const MAX_CLIPBOARD_BYTES: usize = 64 * 1024 * 1024;
+#[derive(Default)]
+pub(super) struct History {
+    undo: VecDeque<Plan>,
+    redo: VecDeque<Plan>,
+    clipboard: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+struct Clipboard {
+    format: String,
+    version: u32,
+    plan: Plan,
+    interiors: Vec<rules::Attachment>,
+}
+/// Selection and focus are not edits; changing them must not wipe redo history.
+fn content_changed(a: &Plan, b: &Plan) -> bool {
+    a.placements != b.placements
+        || a.attachments != b.attachments
+        || a.disabled_partitions != b.disabled_partitions
+        || a.base_names != b.base_names
+        || a.charge_all != b.charge_all
+        || a.depth != b.depth
+        || a.daylight != b.daylight
+        || a.gathered != b.gathered
+}
+fn text_editing(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused())
+        .and_then(|id| egui::TextEdit::load_state(ctx, id))
+        .is_some()
+}
+impl Planner {
+    pub(super) fn record_edit(&mut self, before: Plan) {
+        if content_changed(&before, &self.plan) {
+            self.history.undo.push_back(before);
+            if self.history.undo.len() > HISTORY_LIMIT {
+                self.history.undo.pop_front();
+            }
+            self.history.redo.clear();
+        }
+    }
+    fn restore_history(&mut self, plan: Plan) {
+        self.plan = plan;
+        self.selected_piece = None;
+        self.plan.selected = None;
+        self.plan.selected_ids.clear();
+        self.renaming_base = None;
+        self.inspect = true;
+        // IDs remain monotonic across undo/redo to avoid reviving stale handles.
+        let max = self
+            .plan
+            .placements
+            .iter()
+            .map(|p| p.id)
+            .chain(
+                self.plan
+                    .attachments
+                    .iter()
+                    .chain(&self.plan.disabled_partitions)
+                    .map(|a| a.id),
+            )
+            .chain(self.plan.placements.iter().map(|p| p.base_id))
+            .max()
+            .unwrap_or(0);
+        self.next_id = self.next_id.max(max.saturating_add(1));
+        self.dirty = true;
+    }
+    pub(super) fn history_shortcuts(&mut self, ctx: &egui::Context) {
+        if text_editing(ctx) {
+            return;
+        }
+        // egui's command modifier is Cmd on macOS and Ctrl on Windows/Linux.
+        let redo = ctx.input_mut(|i| {
+            i.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            )
+        });
+        let undo =
+            !redo && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+        if redo {
+            if let Some(plan) = self.history.redo.pop_back() {
+                self.history.undo.push_back(self.plan.clone());
+                self.restore_history(plan);
+            }
+        } else if undo {
+            if let Some(plan) = self.history.undo.pop_back() {
+                self.history.redo.push_back(self.plan.clone());
+                self.restore_history(plan);
+            }
+        }
+    }
+    fn copy_components(&mut self, ctx: &egui::Context, cut: bool) {
+        if self.plan.selected_ids.is_empty() {
+            return;
+        }
+        let members: Vec<_> = self
+            .plan
+            .placements
+            .iter()
+            .filter(|p| self.plan.selected_ids.contains(&p.id))
+            .map(|p| p.id)
+            .collect();
+        let copied: BTreeSet<_> = members.iter().copied().collect();
+        let interiors = self
+            .plan
+            .attachments
+            .iter()
+            .filter(|a| self.plan.selected_ids.contains(&a.id) && !copied.contains(&a.parent_id))
+            .cloned()
+            .collect();
+        let record = Clipboard {
+            format: "atlas-base-components".into(),
+            version: 1,
+            plan: self.snapshot(Some(&members)),
+            interiors,
+        };
+        match serde_json::to_string(&record) {
+            Ok(text) => {
+                ctx.copy_text(text.clone());
+                self.history.clipboard = Some(text);
+                if cut {
+                    self.remove_selected();
+                }
+                self.message = None;
+            }
+            Err(error) => self.message = Some(format!("Cannot copy components: {error}")),
+        }
+    }
+    fn paste_components(&mut self, text: &str) -> Result<(), String> {
+        if text.len() > MAX_CLIPBOARD_BYTES {
+            return Err("Copied components exceed the size limit.".into());
+        }
+        let record: Clipboard = serde_json::from_str(text)
+            .map_err(|_| "The clipboard does not contain Atlas base components.")?;
+        if record.format != "atlas-base-components" || record.version != 1 {
+            return Err("Unsupported copied components.".into());
+        }
+        let target = self.plan.selected;
+        let before = self.plan.clone();
+        // Apply as one transaction: a rejected interior paste leaves no partial base.
+        let result = (|| {
+            if !record.plan.placements.is_empty() {
+                self.apply_saved_plan(record.plan, false)?;
+                let old: BTreeSet<_> = before
+                    .placements
+                    .iter()
+                    .map(|p| p.id)
+                    .chain(before.attachments.iter().map(|a| a.id))
+                    .collect();
+                self.plan.selected_ids = self
+                    .plan
+                    .placements
+                    .iter()
+                    .map(|p| p.id)
+                    .chain(self.plan.attachments.iter().map(|a| a.id))
+                    .filter(|id| !old.contains(id))
+                    .collect();
+                self.plan.selected = self
+                    .plan
+                    .placements
+                    .iter()
+                    .find(|p| self.plan.selected_ids.contains(&p.id))
+                    .map(|p| p.id);
+            }
+            if !record.interiors.is_empty() {
+                let parent_id =
+                    target.ok_or("Select a room before pasting interior components.")?;
+                let parent = self
+                    .plan
+                    .placements
+                    .iter()
+                    .find(|p| p.id == parent_id)
+                    .ok_or("Select a room before pasting interior components.")?
+                    .clone();
+                let owner = rules::find_piece(&self.data.pieces, &parent.tech)
+                    .ok_or("The selected room has no imported data.")?;
+                let mut selected = BTreeSet::new();
+                for mut item in record.interiors {
+                    let piece =
+                        rules::find_piece(&self.data.pieces, &item.tech).ok_or_else(|| {
+                            format!("Import data for {} before pasting it.", item.tech)
+                        })?;
+                    let slots = rules::slot_count(owner, piece).max(1);
+                    let preferred = item.wall_slot.unwrap_or(0);
+                    let slot = std::iter::once(preferred)
+                        .chain(0..slots)
+                        .filter(|s| *s < slots)
+                        .find(|slot| {
+                            rules::interior_allowed(
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                &self.plan.attachments,
+                                parent_id,
+                                piece,
+                                Some(*slot),
+                            )
+                            .is_ok()
+                        })
+                        .ok_or_else(|| {
+                            format!("No valid space for {} in the selected room.", piece.name)
+                        })?;
+                    item.id = self.next_id;
+                    self.next_id = self.next_id.checked_add(1).ok_or("Too many components.")?;
+                    item.parent_id = parent_id;
+                    item.wall_slot = Some(slot);
+                    if self.plan.charge_all && crate::base_planner_energy::is_charger(&item.tech) {
+                        item.charging = true;
+                    }
+                    selected.insert(item.id);
+                    self.plan.attachments.push(item);
+                }
+                self.plan.selected = Some(parent_id);
+                self.plan.selected_ids = selected;
+            }
+            self.dirty = true;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.plan = before;
+        }
+        result
+    }
+    pub(super) fn clipboard_shortcuts(&mut self, ctx: &egui::Context) {
+        // Native paste/copy events are also emitted by platform menus. Consume
+        // them only outside text fields, which retain normal text editing.
+        let (copy, cut, paste) = ctx.input_mut(|i| {
+            let mut copy = false;
+            let mut cut = false;
+            let mut paste = None;
+            i.events.retain(|event| match event {
+                egui::Event::Copy => {
+                    copy = true;
+                    false
+                }
+                egui::Event::Cut => {
+                    cut = true;
+                    false
+                }
+                egui::Event::Paste(text) => {
+                    paste = Some(text.clone());
+                    false
+                }
+                _ => true,
+            });
+            copy |= i.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
+            cut |= i.consume_key(egui::Modifiers::COMMAND, egui::Key::X);
+            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::V) && paste.is_none() {
+                paste = self.history.clipboard.clone();
+            }
+            (copy, cut, paste)
+        });
+        if cut || copy {
+            self.copy_components(ctx, cut);
+        }
+        if let Some(text) = paste {
+            match self.paste_components(&text) {
+                Ok(()) => self.message = None,
+                Err(error) => self.message = Some(error),
+            }
+        }
+    }
+}

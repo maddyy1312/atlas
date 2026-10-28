@@ -10,18 +10,56 @@ if(args.Length==4 && args[0]=="--decompile-type") {
  var inspect=new CSharpDecompiler(args[1],new DecompilerSettings {ThrowOnAssemblyResolveErrors=false});
  File.WriteAllText(args[3],inspect.DecompileTypeAsString(new FullTypeName(args[2])));return;
 }
-if(args.Length>=4 && (args[0]=="--asset-references" || args[0]=="--model-render-state")) {
+if(args.Length>=4 && (args[0]=="--asset-references" || args[0]=="--model-render-state" || args[0]=="--model-physics-state" || args[0]=="--model-skin-state")) {
  var tool=Path.GetFullPath(args[1]);var folder=Path.GetDirectoryName(tool)!;
  System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (_,name) => {var candidate=Path.Combine(folder,name.Name+".dll");return File.Exists(candidate)?System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate):null;};
  var studio=System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(tool);
  var type=studio.GetType("AssetStudio.AssetsManager",true)!;var manager=Activator.CreateInstance(type)!;
  type.GetField("MeshLazyLoad")?.SetValue(manager,true);
  // External tables live in serialized-file metadata; skip decoding gameplay/mesh objects.
- var filterType=studio.GetType("AssetStudio.ClassIDType",true)!;var wanted=args[0]=="--model-render-state"?new[]{"GameObject","MeshRenderer","SkinnedMeshRenderer"}:new[]{"AssetBundle"};var filter=Array.CreateInstance(filterType,wanted.Length);for(int i=0;i<wanted.Length;i++)filter.SetValue(Enum.Parse(filterType,wanted[i]),i);
+ var filterType=studio.GetType("AssetStudio.ClassIDType",true)!;var wanted=args[0]=="--model-skin-state"?new[]{"Mesh","SkinnedMeshRenderer","Animator","Avatar"}:args[0]=="--model-physics-state"?new[]{"GameObject","MeshRenderer","SkinnedMeshRenderer","BoxCollider","SphereCollider","CapsuleCollider","MeshCollider"}:args[0]=="--model-render-state"?new[]{"GameObject","MeshRenderer","SkinnedMeshRenderer"}:new[]{"AssetBundle"};var filter=Array.CreateInstance(filterType,wanted.Length);for(int i=0;i<wanted.Length;i++)filter.SetValue(Enum.Parse(filterType,wanted[i]),i);
  type.GetMethod("SetAssetFilter",new[]{filter.GetType()})!.Invoke(manager,new object[]{filter});
  type.GetMethod("LoadFilesAndFolders",new[]{typeof(string[])})!.Invoke(manager,new object[]{args.Skip(3).ToArray()});
  var files=(System.Collections.IEnumerable)type.GetField("AssetsFileList")!.GetValue(manager)!;
- if(args[0]=="--model-render-state") {
+ if(args[0]=="--model-skin-state") {
+  // Static skin evidence is read by the tool's own version-aware parser. Keep
+  // sparse bone/weight data instead of treating bind-pose vertices as rigid.
+  object? SkinField(object obj,string name) {for(var t=obj.GetType();t!=null;t=t.BaseType){var f=t.GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.DeclaredOnly);if(f!=null)return f.GetValue(obj);}return null;}
+  var skinResult=new Dictionary<string,Dictionary<string,object>>();
+  foreach(var file in files) {
+   var name=Convert.ToString(SkinField(file!,"fileName"))!;var records=new Dictionary<string,object>();
+   foreach(var entry in (System.Collections.IEnumerable)SkinField(file!,"Objects")!) {
+    var obj=entry!.GetType().GetProperty("Value")?.GetValue(entry)??entry;
+    var kind=Convert.ToString(SkinField(obj,"type"))??obj.GetType().Name;var id=Convert.ToString(SkinField(obj,"m_PathID"))!;
+    if(kind=="Mesh") {
+     obj.GetType().GetMethod("ProcessData")!.Invoke(obj,null);
+     var bind=SkinField(obj,"m_BindPose") as Array;var weights=SkinField(obj,"m_Skin") as Array;
+     var poses=new List<float[]>();if(bind!=null)foreach(var pose in bind)poses.Add(Enumerable.Range(0,16).Select(i=>Convert.ToSingle(SkinField(pose!,"M"+(i/4)+(i%4)))).ToArray());
+     var skin=new List<object>();if(weights!=null)foreach(var weight in weights)skin.Add(new{weight=SkinField(weight!,"weight"),bone_index=SkinField(weight!,"boneIndex")});
+     records[id]=new{kind,name=SkinField(obj,"m_Name"),vertex_count=SkinField(obj,"m_VertexCount"),bind_pose=poses,skin=skin,bone_hashes=SkinField(obj,"m_BoneNameHashes")};
+    } else if(kind=="Animator") {
+     var avatar=SkinField(obj,"m_Avatar");var owner=SkinField(obj,"m_GameObject");
+     records[id]=new{kind,avatar=avatar==null?null:new{file_id=SkinField(avatar,"m_FileID"),path_id=Convert.ToString(SkinField(avatar,"m_PathID"))},game_object=owner==null?null:Convert.ToString(SkinField(owner,"m_PathID"))};
+    } else if(kind=="Avatar") {
+     records[id]=new{kind,name=SkinField(obj,"m_Name"),skeleton=SkinField(obj,"m_Avatar"),paths=SkinField(obj,"m_TOS")};
+    } else if(kind=="SkinnedMeshRenderer") {
+     var reader=SkinField(obj,"reader")!;var rt=reader.GetType();rt.GetMethod("Reset")!.Invoke(reader,null);Activator.CreateInstance(studio.GetType("AssetStudio.SkinnedMeshRenderer",true)!,new[]{reader});
+     var remaining=Convert.ToInt64(rt.GetProperty("Remaining")!.GetValue(reader));var version=rt.GetProperty("version")?.GetValue(reader)?.ToString()??"";
+     var record=new Dictionary<string,object?>{["kind"]=kind,["remaining"]=remaining,["unity_version"]=version,["supported"]=false};
+     if(remaining==40 && (version.StartsWith("2019.") || version.StartsWith("2020.") || version.StartsWith("2021."))) {
+      object Read(string method)=>rt.GetMethod(method,Type.EmptyTypes)!.Invoke(reader,null)!;
+      record["root_bone"]=new{file_id=Convert.ToInt32(Read("ReadInt32")),path_id=Convert.ToString(Read("ReadInt64"))};
+      record["local_bounds"]=Enumerable.Range(0,6).Select(_=>Convert.ToSingle(Read("ReadSingle"))).ToArray();record["dirty_bounds"]=Convert.ToBoolean(Read("ReadBoolean"));var position=rt.GetProperty("Position")!;position.SetValue(reader,(Convert.ToInt64(position.GetValue(reader))+3L)&~3L);record["supported"]=Convert.ToInt64(rt.GetProperty("Remaining")!.GetValue(reader))==0;
+     }
+     records[id]=record;
+    }
+   }
+   skinResult[name]=records;
+  }
+  File.WriteAllText(args[2],JsonSerializer.Serialize(skinResult,new JsonSerializerOptions{IncludeFields=true}));type.GetMethod("Clear")!.Invoke(manager,null);return;
+ }
+ if(args[0] is "--model-render-state" or "--model-physics-state") {
+  var physics=args[0]=="--model-physics-state";
   object? Field(object obj,string name) {for(var t=obj.GetType();t!=null;t=t.BaseType){var f=t.GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.DeclaredOnly);if(f!=null)return f.GetValue(obj);}return null;}
   var states=new Dictionary<string,Dictionary<string,object>>();
   foreach(var file in files) {
@@ -29,22 +67,56 @@ if(args.Length>=4 && (args[0]=="--asset-references" || args[0]=="--model-render-
    var objects=Field(file!,"Objects") as System.Collections.IEnumerable;
    if(objects!=null) foreach(var entry in objects) {
     var obj=entry!.GetType().GetProperty("Value")?.GetValue(entry)??entry;
-    if(obj.GetType().Name is not ("GameObject" or "MeshRenderer" or "SkinnedMeshRenderer"))continue;
+    var kind=Convert.ToString(Field(obj,"type"))??obj.GetType().Name;
+    if(kind is not ("GameObject" or "MeshRenderer" or "SkinnedMeshRenderer") && !(physics && kind is "BoxCollider" or "SphereCollider" or "CapsuleCollider" or "MeshCollider"))continue;
     var id=Convert.ToString(Field(obj,"m_PathID"))!;var enabled=Field(obj,"m_Enabled");var active=Field(obj,"m_IsActive");
     // AssetStudio intentionally skips these Unity fields in its JSON objects.
     // Its own readers establish the version-dependent base layout; read only
     // the following flags, never infer visibility from material colour.
     var reader=Field(obj,"reader")!;var readerType=reader.GetType();readerType.GetMethod("Reset")!.Invoke(reader,null);
-    if(obj.GetType().Name=="GameObject") {
-      Activator.CreateInstance(studio.GetType("AssetStudio.GameObject",true)!,new[]{reader});
-      readerType.GetMethod("ReadUInt16")!.Invoke(reader,null);active=readerType.GetMethod("ReadBoolean")!.Invoke(reader,null);
+    int? layer=null;int? tag=null;
+    if(kind=="GameObject") {
+      var parsed=Activator.CreateInstance(studio.GetType("AssetStudio.GameObject",true)!,new[]{reader})!;
+      var position=readerType.GetProperty("Position")!;var end=Convert.ToInt64(position.GetValue(reader));
+      if(physics) {
+        // Unity's GameObject reader skips Layer immediately before its aligned
+        // UTF-8 name. The current supported 2019–2021 layout has no Tuanjie flag.
+        var version=readerType.GetProperty("version")?.GetValue(reader)?.ToString()??"";
+        if(version.StartsWith("2019.") || version.StartsWith("2020.") || version.StartsWith("2021.")) {
+          var bytes=System.Text.Encoding.UTF8.GetByteCount(Convert.ToString(Field(parsed,"m_Name"))??"");
+          var aligned=(4L+bytes+3L)&~3L;position.SetValue(reader,end-aligned-4L);
+          layer=Convert.ToInt32(readerType.GetMethod("ReadInt32",Type.EmptyTypes)!.Invoke(reader,null));position.SetValue(reader,end);
+        }
+      }
+      tag=Convert.ToInt32(readerType.GetMethod("ReadUInt16")!.Invoke(reader,null));active=readerType.GetMethod("ReadBoolean")!.Invoke(reader,null);
+    } else if(kind is "BoxCollider" or "SphereCollider" or "CapsuleCollider" or "MeshCollider") {
+      var record=new Dictionary<string,object?> { ["kind"]=kind,["supported"]=false };
+      var version=readerType.GetProperty("version")?.GetValue(reader)?.ToString()??"";
+      var size=Convert.ToInt32(Field(reader,"byteSize"));record["unity_version"]=version;record["byte_size"]=size;
+      var expected=kind=="BoxCollider"?52:kind=="SphereCollider"?44:kind=="CapsuleCollider"?52:48;
+      if((version.StartsWith("2019.") || version.StartsWith("2020.") || version.StartsWith("2021.")) && size==expected) {
+        // MeshFilter consumes the version-aware Component header and a PPtr.
+        // A Collider's PhysicMaterial uses the same PPtr layout as that Mesh field.
+        var component=Activator.CreateInstance(studio.GetType("AssetStudio.MeshFilter",true)!,new[]{reader})!;
+        record["game_object"]=Convert.ToString(Field(Field(component,"m_GameObject")!,"m_PathID"));
+        object Read(string method)=>readerType.GetMethod(method,Type.EmptyTypes)!.Invoke(reader,null)!;
+        float[] Vec()=>new[]{Convert.ToSingle(Read("ReadSingle")),Convert.ToSingle(Read("ReadSingle")),Convert.ToSingle(Read("ReadSingle"))};
+        void Align(){var p=readerType.GetProperty("Position")!;p.SetValue(reader,(Convert.ToInt64(p.GetValue(reader))+3L)&~3L);}
+        record["trigger"]=Convert.ToBoolean(Read("ReadBoolean"));record["enabled"]=Convert.ToBoolean(Read("ReadBoolean"));Align();
+        if(kind=="BoxCollider") {record["size"]=Vec();record["center"]=Vec();}
+        else if(kind=="SphereCollider") {record["radius"]=Convert.ToSingle(Read("ReadSingle"));record["center"]=Vec();}
+        else if(kind=="CapsuleCollider") {record["radius"]=Convert.ToSingle(Read("ReadSingle"));record["height"]=Convert.ToSingle(Read("ReadSingle"));record["direction"]=Convert.ToInt32(Read("ReadInt32"));record["center"]=Vec();}
+        else {record["convex"]=Convert.ToBoolean(Read("ReadBoolean"));Align();record["cooking_options"]=Convert.ToInt32(Read("ReadInt32"));record["mesh"]=new{file_id=Convert.ToInt32(Read("ReadInt32")),path_id=Convert.ToString(Read("ReadInt64"))};}
+        record["supported"]=Convert.ToInt64(readerType.GetProperty("Remaining")!.GetValue(reader))==0;
+      } else record["reason"]="Unsupported native collider serialization layout";
+      records[id]=record;continue;
     } else {
       Activator.CreateInstance(studio.GetType("AssetStudio.MeshFilter",true)!,new[]{reader});
       var position=readerType.GetProperty("Position")!;position.SetValue(reader,Convert.ToInt64(position.GetValue(reader))-12);
       enabled=readerType.GetMethod("ReadBoolean")!.Invoke(reader,null);
     }
 
-    records[id]=new {kind=obj.GetType().Name,enabled=enabled==null?(bool?)null:Convert.ToBoolean(enabled),active=active==null?(bool?)null:Convert.ToBoolean(active)};
+    records[id]=new {kind=kind,layer=layer,tag_id=tag,enabled=enabled==null?(bool?)null:Convert.ToBoolean(enabled),active=active==null?(bool?)null:Convert.ToBoolean(active)};
    }
    states[name]=records;
   }
@@ -66,7 +138,7 @@ foreach (var name in new[] { "TechType", "BiomeType" }) {
 }
 bool Has(TypeDefinition t, string marker, HashSet<string>? seen=null) { seen ??= new(); if (!seen.Add(t.FullName)) return false; if (t.Name == marker || t.Interfaces.Any(i=>i.InterfaceType.Name == marker)) return true; try { return t.BaseType != null && Has(t.BaseType.Resolve(),marker,seen); } catch { return false; } }
 var hierarchy = new Dictionary<string,string[]>();
-foreach (var marker in new[] { "IHandTarget", "Pickupable", "Creature", "Plantable" }) hierarchy[marker] = types.Where(t=>Has(t,marker)).Select(t=>t.Name).Distinct().OrderBy(n=>n).ToArray();
+foreach (var marker in new[] { "IHandTarget", "Pickupable", "Creature", "Plantable", "IObstacle", "Constructable", "Base" }) hierarchy[marker] = types.Where(t=>Has(t,marker)).Select(t=>t.Name).Distinct().OrderBy(n=>n).ToArray();
 File.WriteAllText(Path.Combine(output,"object-component-hierarchy.json"), JsonSerializer.Serialize(hierarchy));
 var settings = new DecompilerSettings { ThrowOnAssemblyResolveErrors = false };
 var decompiler = new CSharpDecompiler(input, settings);

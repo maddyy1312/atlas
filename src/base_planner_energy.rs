@@ -1,0 +1,672 @@
+//! Pure, game-data-driven integrity and steady-state power estimates.
+//!
+//! Imported numeric rules are extracted from the selected game. There are no
+//! fallback generation rates or storage capacities: unknown imports are surfaced
+//! in the summary. Power values use units per game second, not per rendered frame.
+use crate::base_planner_rules::{self, Attachment, Piece, Placement};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Default)]
+pub struct Network {
+    pub members: Vec<u64>,
+    pub integrity: f32,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    pub integrity: f32,
+    pub integrity_known: bool,
+    pub production: f32,
+    pub consumption: f32,
+    pub capacity: f32,
+    pub unknown: Vec<String>,
+    pub assumptions: Vec<String>,
+    pub networks: Vec<Network>,
+}
+fn number(value: &Value, field: &str) -> Option<f32> {
+    value
+        .get(field)?
+        .as_f64()
+        .map(|n| n as f32)
+        .filter(|n| n.is_finite())
+}
+fn integrity_value(rules: &Value, piece: &Piece) -> Option<f32> {
+    let table = &rules["integrity"];
+    if !piece.cell_type.is_empty() {
+        let mut value = table["cell"].get(&piece.cell_type)?.as_f64()? as f32;
+        // The game's glass flag changes the cell contribution, not the cost of
+        // separately fitted windows, hatches or other faces.
+        if piece.extra.get("glass").and_then(Value::as_bool) == Some(true) && value < 0.0 {
+            value *= 2.0;
+        }
+        return Some(value);
+    }
+    let face = piece
+        .extra
+        .get("face_type")
+        .and_then(Value::as_str)
+        .filter(|face| !face.is_empty())
+        .or_else(|| match piece.key() {
+            "BaseBulkhead" => Some("BulkheadClosed"),
+            "BasePartition" => Some("Partition"),
+            "BasePartitionDoor" => Some("PartitionDoor"),
+            "BaseWaterPark" => Some("WaterPark"),
+            _ => None,
+        });
+    if let Some(face) = face {
+        return table["face"].get(face)?.as_f64().map(|n| n as f32);
+    }
+    // Explicit per-piece values are extracted by the catalog importer. Interior
+    // decorations and ordinary generators do not alter hull strength.
+    Some(piece.integrity)
+}
+pub fn piece_integrity(rules: &Value, piece: &Piece) -> f32 {
+    integrity_value(rules, piece).unwrap_or(0.0)
+}
+pub fn is_charger(tech: &str) -> bool {
+    matches!(
+        tech,
+        "BatteryCharger" | "PowerCellCharger" | "BaseMoonpool" | "BaseMoonpoolRotated"
+    )
+}
+pub fn is_scanner(tech: &str) -> bool {
+    tech == "BaseMapRoom"
+}
+pub fn is_thermal(tech: &str) -> bool {
+    tech == "ThermalPlant"
+}
+fn depth_scaled(value: f32, depth: f32, rules: &Value) -> Option<f32> {
+    if depth <= 0.0 {
+        return Some(0.0);
+    }
+    if value >= 0.0 {
+        return Some(value);
+    }
+    let start = number(&rules["integrity"], "depth_start_m")?;
+    let scale = number(&rules["integrity"], "depth_scale_m")?;
+    (scale > 0.0).then_some(value * (1.0 + (depth - start) / scale).max(1.0))
+}
+fn curve(keys: &Value, t: f32) -> Option<f32> {
+    let keys = keys.as_array()?;
+    let first = keys.first()?;
+    let last = keys.last()?;
+    if keys
+        .iter()
+        .any(|k| number(k, "weightedMode").unwrap_or(0.0) != 0.0)
+    {
+        return None;
+    }
+    if t <= number(first, "time")? {
+        return number(first, "value");
+    }
+    if t >= number(last, "time")? {
+        return number(last, "value");
+    }
+    for pair in keys.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        let ta = number(a, "time")?;
+        let tb = number(b, "time")?;
+        if ta <= t && t <= tb && tb > ta {
+            let duration = tb - ta;
+            let u = (t - ta) / duration;
+            return Some(
+                (2.0 * u.powi(3) - 3.0 * u.powi(2) + 1.0) * number(a, "value")?
+                    + (u.powi(3) - 2.0 * u.powi(2) + u) * duration * number(a, "outSlope")?
+                    + (-2.0 * u.powi(3) + 3.0 * u.powi(2)) * number(b, "value")?
+                    + (u.powi(3) - u.powi(2)) * duration * number(b, "inSlope")?,
+            );
+        }
+    }
+    None
+}
+fn kind(piece: &Piece) -> &str {
+    if let Some(kind) = piece.power.get("kind").and_then(Value::as_str) {
+        return kind;
+    }
+    match piece.key() {
+        "SolarPanel" => "solar",
+        "ThermalPlant" => "thermal",
+        "BaseBioReactor" => "bioreactor",
+        "BaseNuclearReactor" => "nuclear",
+        "BaseFiltrationMachine" | "FiltrationMachine" => "filtration",
+        "BatteryCharger" => "battery_charger",
+        "PowerCellCharger" => "power_cell_charger",
+        "BaseMoonpool" | "BaseMoonpoolRotated" => "moonpool",
+        "BaseMapRoom" => "scanner",
+        "Spotlight" => "spotlight",
+        "Techlight" => "floodlight",
+        "Fabricator" | "Workbench" => "crafting",
+        _ => "",
+    }
+}
+fn power_piece(
+    summary: &mut Summary,
+    rules: &Value,
+    piece: &Piece,
+    depth: f32,
+    daylight: f32,
+    charging: bool,
+    temperature: f32,
+) {
+    let kind = kind(piece);
+    if kind.is_empty() {
+        return;
+    }
+    let global = if matches!(kind, "battery_charger" | "power_cell_charger") {
+        &rules["energy"]["chargers"][piece.key()]
+    } else {
+        &rules["energy"][kind]
+    };
+    let read = |field: &str| number(&piece.power, field).or_else(|| number(global, field));
+    if matches!(kind, "solar" | "thermal" | "bioreactor" | "nuclear") {
+        if let Some(value) = read("capacity") {
+            summary.capacity += value;
+        } else {
+            summary
+                .unknown
+                .push(format!("{} storage capacity was not imported", piece.name));
+        }
+    }
+    let amount = match kind {
+        "solar" => read("rate")
+            .zip(read("max_depth"))
+            .and_then(|(rate, max_depth)| {
+                if max_depth <= 0.0 {
+                    return None;
+                }
+                let keys = piece.power.get("curve").unwrap_or(&global["curve"]);
+                curve(keys, ((max_depth - depth) / max_depth).clamp(0.0, 1.0))
+                    .map(|light| rate * light * daylight.clamp(0.0, 1.0))
+            }),
+        "thermal" => read("rate")
+            .zip(read("min_temperature"))
+            .zip(read("max_temperature"))
+            .and_then(|((rate, min), max)| {
+                (max > min).then_some(rate * ((temperature - min) / (max - min)).clamp(0.0, 1.0))
+            }),
+        "bioreactor" | "nuclear" => {
+            summary.assumptions.push(
+                "Reactors are constructed, fuelled and have room to store generated power.".into(),
+            );
+            read("rate")
+        }
+        "filtration" | "spotlight" | "floodlight" => read("rate"),
+        "scanner" => read(if charging { "active_rate" } else { "rate" }),
+        "crafting" => {
+            if let Some(cost) = read("energy_per_action") {
+                summary.assumptions.push(format!(
+                    "{} uses {cost} energy per craft; action costs are not a continuous load.",
+                    piece.name
+                ));
+            } else {
+                summary
+                    .unknown
+                    .push(format!("{} per-craft energy rule is missing", piece.name));
+            }
+            return;
+        }
+        "battery_charger" | "power_cell_charger" => {
+            if !charging {
+                return;
+            }
+            summary.assumptions.push("Enabled chargers contain a full set of partially discharged standard batteries/cells.".into());
+            read("rate_fraction")
+                .zip(read("slots"))
+                .zip(read("standard_cell_capacity"))
+                .map(|((rate, slots), capacity)| rate * slots * capacity)
+        }
+        "moonpool" => {
+            if !charging {
+                return;
+            }
+            summary.assumptions.push("A charging Moonpool contains a standard Seamoth power cell; other vehicles/cells change the load.".into());
+            read("rate_fraction")
+                .zip(read("standard_vehicle_capacity"))
+                .map(|(rate, capacity)| rate * capacity)
+        }
+        _ => None,
+    };
+    if let Some(amount) = amount {
+        if matches!(kind, "solar" | "thermal" | "bioreactor" | "nuclear") {
+            summary.production += amount;
+        } else {
+            summary.consumption += amount;
+        }
+    } else {
+        summary
+            .unknown
+            .push(format!("{} power rules are incomplete", piece.name));
+    }
+}
+
+/// Disconnected bases have separate initial hull reserves. Their energy totals
+/// are still shown as an inventory-wide planning estimate, not a simulated relay
+/// network or a prediction of fuel endurance/day-night duty cycles.
+pub fn totals(
+    rules: &Value,
+    pieces: &[Piece],
+    placed: &[Placement],
+    attachments: &[Attachment],
+    depth: f32,
+    daylight: f32,
+) -> Summary {
+    let mut summary = Summary {
+        integrity_known: true,
+        ..Default::default()
+    };
+    let mut parent: BTreeMap<u64, u64> = placed
+        .iter()
+        .filter(|p| base_planner_rules::find_piece(pieces, &p.tech).is_some_and(Piece::is_cell))
+        .map(|p| (p.id, p.id))
+        .collect();
+    fn root(parent: &BTreeMap<u64, u64>, mut id: u64) -> u64 {
+        while let Some(next) = parent.get(&id) {
+            if *next == id {
+                break;
+            }
+            id = *next;
+        }
+        id
+    }
+    for (a, b) in base_planner_rules::connected_pairs(pieces, placed) {
+        if parent.contains_key(&a) && parent.contains_key(&b) {
+            let ar = root(&parent, a);
+            let br = root(&parent, b);
+            parent.insert(br, ar);
+        }
+    }
+    let mut network: BTreeMap<u64, usize> = BTreeMap::new();
+    for (&id, _) in &parent {
+        let root = root(&parent, id);
+        let index = *network.entry(root).or_insert_with(|| {
+            let initial = number(&rules["integrity"], "initial_strength").unwrap_or_else(|| {
+                summary.integrity_known = false;
+                0.0
+            });
+            summary.networks.push(Network {
+                integrity: initial,
+                ..Default::default()
+            });
+            summary.networks.len() - 1
+        });
+        summary.networks[index].members.push(id);
+    }
+    for placement in placed {
+        let Some(piece) = base_planner_rules::find_piece(pieces, &placement.tech) else {
+            summary
+                .unknown
+                .push(format!("Missing catalog entry {}", placement.tech));
+            continue;
+        };
+        let effective_depth = (depth - placement.position[1]).max(0.0);
+        if piece.is_cell() {
+            let value =
+                integrity_value(rules, piece).and_then(|v| depth_scaled(v, effective_depth, rules));
+            if let Some(value) = value {
+                if let Some(index) = network.get(&root(&parent, placement.id)) {
+                    summary.networks[*index].integrity += value;
+                }
+            } else {
+                summary.integrity_known = false;
+                summary
+                    .unknown
+                    .push(format!("{} hull rule is missing", piece.name));
+            }
+        }
+        power_piece(
+            &mut summary,
+            rules,
+            piece,
+            effective_depth,
+            daylight,
+            placement.charging,
+            placement.temperature,
+        );
+    }
+    // A linked bulkhead is one constructed face. The opposite connection
+    // must not add another allowance just because both parents expose a slot.
+    let mut counted_bulkheads = BTreeSet::new();
+    let mut counted_partition_faces = BTreeSet::new();
+    for attachment in attachments {
+        let Some(piece) = base_planner_rules::find_piece(pieces, &attachment.tech) else {
+            summary
+                .unknown
+                .push(format!("Missing catalog entry {}", attachment.tech));
+            continue;
+        };
+        let Some(placement) = placed.iter().find(|p| p.id == attachment.parent_id) else {
+            continue;
+        };
+        let special_face = matches!(
+            piece.key(),
+            "BaseBulkhead" | "BasePartition" | "BasePartitionDoor"
+        );
+        if special_face && attachment.wall_slot.is_none() {
+            summary.unknown.push(format!(
+                "{} has no chosen placement slot; place it again",
+                piece.name
+            ));
+            continue;
+        }
+        if piece.key() == "BaseBulkhead" || piece.occupancy == "bulkhead" {
+            if let Some((point, _)) = base_planner_rules::attachment_transform(
+                pieces,
+                placement,
+                piece,
+                attachment.wall_slot,
+            ) {
+                let position = point.map(|v| (v * 100.).round() as i32);
+                if !counted_bulkheads.insert((root(&parent, placement.id), position)) {
+                    continue;
+                }
+            }
+        }
+        if matches!(piece.key(), "BasePartition" | "BasePartitionDoor")
+            && !counted_partition_faces.insert((placement.id, attachment.wall_slot, piece.key()))
+        {
+            continue;
+        }
+        let effective_depth = (depth - placement.position[1]).max(0.0);
+        match integrity_value(rules, piece).and_then(|v| depth_scaled(v, effective_depth, rules)) {
+            Some(value) => {
+                if let Some(index) = network.get(&root(&parent, placement.id)) {
+                    summary.networks[*index].integrity += value;
+                }
+            }
+            None => {
+                summary.integrity_known = false;
+                summary
+                    .unknown
+                    .push(format!("{} hull rule is missing", piece.name));
+            }
+        }
+        power_piece(
+            &mut summary,
+            rules,
+            piece,
+            effective_depth,
+            daylight,
+            attachment.charging,
+            attachment.temperature,
+        );
+    }
+    summary.integrity = summary.networks.iter().map(|n| n.integrity).sum();
+    let dedup = |values: &mut Vec<String>| {
+        let unique: BTreeSet<_> = values.drain(..).collect();
+        values.extend(unique);
+    };
+    dedup(&mut summary.unknown);
+    dedup(&mut summary.assumptions);
+    summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base_planner_rules::Connector;
+    use serde_json::json;
+
+    // Deliberately synthetic numbers: these exercise arithmetic independently of
+    // the user's private game import and are not an embedded game-data fixture.
+    fn rules() -> Value {
+        json!({
+            "integrity":{"initial_strength":6.0,"depth_start_m":10.0,"depth_scale_m":20.0,"cell":{"Room":-2.0},"face":{"Reinforcement":3.0}},
+            "energy":{
+                "solar":{"rate":2.0,"capacity":4.0,"max_depth":100.0,"curve":[
+                    {"time":0.0,"value":0.0,"inSlope":1.0,"outSlope":1.0,"weightedMode":0},
+                    {"time":1.0,"value":1.0,"inSlope":1.0,"outSlope":1.0,"weightedMode":0}]},
+                "thermal":{"rate":2.0,"capacity":4.0,"min_temperature":0.0,"max_temperature":10.0},
+                "chargers":{"BatteryCharger":{"rate_fraction":0.1,"slots":2,"standard_cell_capacity":20.0}},
+                "moonpool":{"rate_fraction":0.1,"standard_vehicle_capacity":20.0}
+            }
+        })
+    }
+    fn piece(tech: &str) -> Piece {
+        Piece {
+            id: tech.into(),
+            tech: tech.into(),
+            name: tech.into(),
+            ..Default::default()
+        }
+    }
+    fn room() -> Piece {
+        Piece {
+            cell_type: "Room".into(),
+            kind: "base_cell".into(),
+            grid_cells: vec![[0, 0, 0]],
+            ..piece("Room")
+        }
+    }
+    fn placed(id: u64, tech: &str) -> Placement {
+        Placement {
+            id,
+            tech: tech.into(),
+            ..Default::default()
+        }
+    }
+    fn close(a: f32, b: f32) {
+        assert!((a - b).abs() < 0.0001, "{a} != {b}");
+    }
+
+    #[test]
+    fn depth_only_multiplies_negative_hull_and_glass_only_changes_cell() {
+        let r = rules();
+        let mut cell = room();
+        let reinforcement = Piece {
+            extra: BTreeMap::from([("face_type".into(), json!("Reinforcement"))]),
+            ..piece("Brace")
+        };
+        let p = vec![placed(1, "Room")];
+        let attachment = Attachment {
+            id: 2,
+            parent_id: 1,
+            tech: "Brace".into(),
+            ..Default::default()
+        };
+        let shallow = totals(
+            &r,
+            &[cell.clone(), reinforcement.clone()],
+            &p,
+            &[attachment.clone()],
+            5.0,
+            1.0,
+        );
+        let deep = totals(
+            &r,
+            &[cell.clone(), reinforcement.clone()],
+            &p,
+            &[attachment.clone()],
+            50.0,
+            1.0,
+        );
+        close(shallow.integrity, 7.0);
+        close(deep.integrity, 3.0);
+        cell.extra.insert("glass".into(), json!(true));
+        let glass = totals(&r, &[cell, reinforcement], &p, &[attachment], 50.0, 1.0);
+        close(glass.integrity, -3.0);
+    }
+    #[test]
+    fn above_water_cells_and_fitted_faces_do_not_change_reserve() {
+        let p = Placement {
+            position: [0.0, 5.0, 0.0],
+            ..placed(1, "Room")
+        };
+        let result = totals(&rules(), &[room()], &[p], &[], 2.0, 1.0);
+        close(result.integrity, 6.0);
+        assert!(result.integrity_known);
+    }
+    #[test]
+    fn solar_uses_imported_curve_depth_and_effective_daylight() {
+        let p = [placed(1, "SolarPanel")];
+        let pieces = [piece("SolarPanel")];
+        let r = rules();
+        let shallow = totals(&r, &pieces, &p, &[], 0.0, 1.0);
+        let middle = totals(&r, &pieces, &p, &[], 50.0, 1.0);
+        let dark = totals(&r, &pieces, &p, &[], 0.0, 0.0);
+        let limit = totals(&r, &pieces, &p, &[], 100.0, 1.0);
+        close(shallow.production, 2.0);
+        close(middle.production, 1.0);
+        close(dark.production, 0.0);
+        close(limit.production, 0.0);
+        close(shallow.capacity, 4.0);
+        assert!(shallow.unknown.is_empty());
+        let elevated = Placement {
+            position: [0.0, 25.0, 0.0],
+            ..placed(1, "SolarPanel")
+        };
+        close(
+            totals(&r, &pieces, &[elevated], &[], 50.0, 1.0).production,
+            1.5,
+        );
+    }
+    #[test]
+    fn thermal_temperatures_are_per_instance_and_clamped_to_generation_range() {
+        let a = Placement {
+            temperature: -5.0,
+            ..placed(1, "ThermalPlant")
+        };
+        let b = Placement {
+            temperature: 50.0,
+            ..placed(2, "ThermalPlant")
+        };
+        let c = Placement {
+            temperature: 5.0,
+            ..placed(3, "ThermalPlant")
+        };
+        let result = totals(
+            &rules(),
+            &[piece("ThermalPlant")],
+            &[a, b, c],
+            &[],
+            50.0,
+            1.0,
+        );
+        close(result.production, 3.0);
+        close(result.capacity, 12.0);
+    }
+    #[test]
+    fn chargers_draw_only_when_charging_and_use_slot_capacities() {
+        let mut device = placed(1, "BatteryCharger");
+        let catalog = [piece("BatteryCharger")];
+        close(
+            totals(&rules(), &catalog, &[device.clone()], &[], 5.0, 1.0).consumption,
+            0.0,
+        );
+        device.charging = true;
+        let active = totals(&rules(), &catalog, &[device], &[], 5.0, 1.0);
+        close(active.consumption, 4.0);
+        assert!(!active.assumptions.is_empty());
+    }
+    #[test]
+    fn fitted_chargers_inherit_parent_depth_and_off_state() {
+        let parent = placed(1, "Room");
+        let catalog = [room(), piece("BatteryCharger")];
+        let mut a = Attachment {
+            id: 2,
+            parent_id: 1,
+            tech: "BatteryCharger".into(),
+            ..Default::default()
+        };
+        close(
+            totals(
+                &rules(),
+                &catalog,
+                &[parent.clone()],
+                &[a.clone()],
+                5.0,
+                1.0,
+            )
+            .consumption,
+            0.0,
+        );
+        a.charging = true;
+        close(
+            totals(&rules(), &catalog, &[parent], &[a], 5.0, 1.0).consumption,
+            4.0,
+        );
+    }
+    #[test]
+    fn disconnected_bases_have_independent_hull_reserves() {
+        let mut cell = room();
+        cell.connectors = vec![
+            Connector {
+                position: [2.5, 0.0, 0.0],
+                normal: [1, 0, 0],
+                kind: "connection".into(),
+                ..Default::default()
+            },
+            Connector {
+                position: [-2.5, 0.0, 0.0],
+                normal: [-1, 0, 0],
+                kind: "connection".into(),
+                ..Default::default()
+            },
+        ];
+        let first = placed(1, "Room");
+        let mut second = Placement {
+            position: [50.0, 0.0, 0.0],
+            ..placed(2, "Room")
+        };
+        let distant = totals(
+            &rules(),
+            &[cell.clone()],
+            &[first.clone(), second.clone()],
+            &[],
+            5.0,
+            1.0,
+        );
+        assert_eq!(distant.networks.len(), 2);
+        close(distant.integrity, 8.0);
+        second.position[0] = 5.0;
+        let connected = totals(&rules(), &[cell], &[first, second], &[], 5.0, 1.0);
+        assert_eq!(connected.networks.len(), 1);
+        close(connected.integrity, 2.0);
+    }
+    #[test]
+    fn missing_power_imports_are_reported_instead_of_fabricated() {
+        let result = totals(
+            &json!({}),
+            &[piece("SolarPanel")],
+            &[placed(1, "SolarPanel")],
+            &[],
+            5.0,
+            1.0,
+        );
+        close(result.production, 0.0);
+        close(result.capacity, 0.0);
+        assert_eq!(result.unknown.len(), 2);
+    }
+    #[test]
+    fn lights_and_scanner_activity_are_continuous_but_crafting_is_per_action() {
+        let mut r = rules();
+        r["energy"]["spotlight"] = json!({"rate":3.0});
+        r["energy"]["floodlight"] = json!({"rate":4.0});
+        r["energy"]["scanner"] = json!({"rate":2.0,"active_rate":5.0});
+        r["energy"]["crafting"] = json!({"energy_per_action":7.0});
+        let pieces = [
+            piece("Spotlight"),
+            piece("Techlight"),
+            piece("BaseMapRoom"),
+            piece("Fabricator"),
+        ];
+        let mut placed = vec![
+            super::tests::placed(1, "Spotlight"),
+            super::tests::placed(2, "Techlight"),
+            super::tests::placed(3, "BaseMapRoom"),
+            super::tests::placed(4, "Fabricator"),
+        ];
+        let idle = totals(&r, &pieces, &placed, &[], 5.0, 1.0);
+        close(idle.consumption, 9.0);
+        assert!(
+            idle.assumptions
+                .iter()
+                .any(|a| a.contains("7 energy per craft"))
+        );
+        placed[2].charging = true;
+        close(
+            totals(&r, &pieces, &placed, &[], 5.0, 1.0).consumption,
+            12.0,
+        );
+    }
+}

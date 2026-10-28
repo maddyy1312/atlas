@@ -30,9 +30,10 @@ def rows(folder):
     return result
 
 class BundleCache:
-    def __init__(self,root,bundles,assetstudio,dotnet,managed,schema_probe):
+    def __init__(self,root,bundles,assetstudio,dotnet,managed,schema_probe,extra_dump_types=None):
         self.root=root;self.bundles=bundles;self.assetstudio=assetstudio;self.dotnet=dotnet;self.managed=managed;self.schema_probe=schema_probe
         self.entries={};self.groups=[];self.render_states={}
+        self.dump_types=DUMP_TYPES|set(extra_dump_types or [])
     def run(self,source,destination,options,log):
         from extract_encyclopedia_prefabs import stage_bundle
         stage=destination.parent/'bundles';stage.mkdir(parents=True,exist_ok=True)
@@ -54,11 +55,23 @@ class BundleCache:
                 if any(r[2]=='Mesh' for r in items):self.run(group,folder/'meshes',['-t','mesh'],log)
                 stage=folder/'bundles';mapping=folder/'sources.json'
                 with log.open('a') as stream:subprocess.run([str(self.dotnet),str(self.schema_probe),'--asset-references',str(self.assetstudio.parent/'AssetStudio.dll'),str(mapping),str(stage)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=stream,stderr=stream,check=True)
-                marker.write_text(json.dumps({'bundles':[p.name for p in group]})+'\n')
-            state_file=folder/'render-state-v1.json'
+                marker.write_text(json.dumps({'bundles':[p.name for p in group],'dump_types':sorted(DUMP_TYPES)})+'\n')
+            # Physics callers request native colliders in addition to the shared
+            # model export. Extend an existing batch in place: do not re-export
+            # meshes/textures or invalidate unrelated model caches.
+            manifest=json.loads(marker.read_text())
+            missing=self.dump_types-set(manifest.get('dump_types',DUMP_TYPES))
+            if missing:
+                items=rows(folder/'info')
+                ids=sorted({str(r[0]) for r in items if r[2] in missing})
+                for i in range(0,len(ids),700):
+                    self.run(group,folder/'dump',['-m','dump','--load-all','--filter-by-pathid',','.join(ids[i:i+700])],folder/'export.log')
+                manifest['dump_types']=sorted(self.dump_types)
+                marker.write_text(json.dumps(manifest)+'\n')
+            state_file=folder/('physics-state-v2.json' if self.dump_types-DUMP_TYPES else 'render-state-v1.json')
             if self.schema_probe and not state_file.is_file():
                 with (folder/'export.log').open('a') as stream:
-                    subprocess.run([str(self.dotnet),str(self.schema_probe),'--model-render-state',str(self.assetstudio.parent/'AssetStudio.dll'),str(state_file),str(folder/'bundles')],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=stream,stderr=stream,check=True)
+                    subprocess.run([str(self.dotnet),str(self.schema_probe),'--model-physics-state' if self.dump_types-DUMP_TYPES else '--model-render-state',str(self.assetstudio.parent/'AssetStudio.dll'),str(state_file),str(folder/'bundles')],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=stream,stderr=stream,check=True)
             items=rows(folder/'info');dump=folder/'dump';assets=[];meshes={}
             dumps={(p.parent.name,p.stem):p for p in dump.rglob('*.txt')}
             geometry={(p.parent.name,p.stem):p for p in (folder/'meshes').rglob('*.obj')}
@@ -70,8 +83,13 @@ class BundleCache:
             containers={a.findtext('Container','').lower():Path(a.findtext('Source')).name for a in ET.parse(folder/'info/assets.xml').getroot() if a.findtext('Container')}
             return group,folder,assets,meshes,containers,json.loads((folder/'sources.json').read_text())
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            for n,(group,folder,assets,meshes,containers,links) in enumerate(pool.map(export,groups),1):
-                if (folder/'render-state-v1.json').is_file():self.render_states.update(json.loads((folder/'render-state-v1.json').read_text()))
+            # Report finished batches immediately; a slow first submission
+            # must not hide completed work from the progress display.
+            futures=[pool.submit(export,group) for group in groups]
+            for n,future in enumerate(concurrent.futures.as_completed(futures),1):
+                group,folder,assets,meshes,containers,links=future.result()
+                state_file=folder/('physics-state-v2.json' if self.dump_types-DUMP_TYPES else 'render-state-v1.json')
+                if state_file.is_file():self.render_states.update(json.loads(state_file.read_text()))
                 data=(assets,meshes,links,containers)
                 for path in group:self.entries[path.name]=data
                 self.groups.append(folder)
@@ -111,7 +129,9 @@ class TextureCache:
             return list((folder/'textures').rglob('*.png'))
         groups=list(batches(paths))
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            for n,files in enumerate(pool.map(export,groups),1):
+            futures=[pool.submit(export,group) for group in groups]
+            for n,future in enumerate(concurrent.futures.as_completed(futures),1):
+                files=future.result()
                 for path in files:self.files.setdefault(path.stem,[]).append(path)
                 print(json.dumps({'event':'texture-batch','batch':n,'batches':len(groups)}),flush=True)
     def find(self,ident,source=None):

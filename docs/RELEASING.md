@@ -35,3 +35,16 @@ Each package must contain:
 Some crates omit license files from their published source. The exact upstream texts and attribution are retained under `distribution/licenses/rust-extra`, with their origin URLs/revisions. Update these when changing dependencies. Packaging refuses dependencies without notice files. Python build notices are retained under `distribution/licenses/Python` for the pinned runtime build; update these together with that runtime.
 
 The generated audit and included licenses describe the package contents; they are not a legal certification. Review new dependencies and their redistribution terms before shipping them. Native CI packaging alone does not verify interactive use or game imports on every platform.
+
+## Public download page
+
+The application repository remains private. The separate public
+`maddyy1312/atlas-downloads` repository contains only the user-facing README and
+release downloads. Keep its README synchronized with
+`distribution/PUBLIC_README.md`; binary packages use that same README.
+
+Publish platform ZIPs and `.zip.sha256` checksums from the completed audited
+private release. Do not upload `Atlas-source.zip`, developer documentation,
+imported game content, or private CI artifacts to the public release. Required
+third-party notices and upstream source copies remain inside application ZIPs.
+The source repository retains all platform build instructions.

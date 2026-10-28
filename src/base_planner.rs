@@ -1,0 +1,2437 @@
+//! Habitat planning UI and persisted user plans. Imported game rules/geometry
+//! are read-only; plans, checklists and operating assumptions are user data.
+#[path = "base_planner_edit.rs"]
+mod edit;
+#[path = "base_planner_saves.rs"]
+mod saves;
+
+use crate::base_planner_rules::{self as rules, Attachment, Piece, Placement};
+use crate::crafting_model::{Catalog, Node, Plan as MaterialPlan};
+use crate::map3d::planner::{Instance, View};
+use eframe::{egui, glow};
+use egui::{Color32, RichText};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Dataset {
+    schema_version: u32,
+    pieces: Vec<Piece>,
+    rules: serde_json::Value,
+    recipes: serde_json::Value,
+}
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Plan {
+    placements: Vec<Placement>,
+    attachments: Vec<Attachment>,
+    /// Retain unfinished partition plans without applying them to the base.
+    disabled_partitions: Vec<Attachment>,
+    charge_all: bool,
+    depth: f32,
+    daylight: f32,
+    selected: Option<u64>,
+    selected_ids: BTreeSet<u64>,
+    base_names: BTreeMap<u64, String>,
+    gathered: BTreeSet<String>,
+}
+#[derive(Default)]
+struct Branch {
+    children: Vec<(String, Branch)>,
+    pieces: Vec<usize>,
+}
+impl Branch {
+    fn insert(&mut self, path: &[String], index: usize) {
+        if path.is_empty() {
+            self.pieces.push(index);
+            return;
+        }
+        let i = if let Some(i) = self.children.iter().position(|(s, _)| s == &path[0]) {
+            i
+        } else {
+            self.children.push((path[0].clone(), Branch::default()));
+            self.children.len() - 1
+        };
+        self.children[i].1.insert(&path[1..], index);
+    }
+}
+#[derive(Default)]
+struct DerivedCache {
+    plan: Option<Plan>,
+    instances: Option<Vec<Instance>>,
+    groups: Option<Vec<(u64, Vec<u64>)>>,
+    summary: Option<crate::base_planner_energy::Summary>,
+}
+pub struct Planner {
+    root: PathBuf,
+    state: PathBuf,
+    data: Dataset,
+    catalog: Catalog,
+    plan: Plan,
+    error: Option<String>,
+    search: String,
+    selected_piece: Option<String>,
+    inspect: bool,
+    yaw: u8,
+    level: i32,
+    show_ghost: bool,
+    show_icons: bool,
+    material_steps: bool,
+    slot: usize,
+    auto_slot: bool,
+    message: Option<String>,
+    icons: BTreeMap<String, Option<egui::TextureHandle>>,
+    view: View,
+    next_id: u64,
+    dirty: bool,
+    invalidated: bool,
+    renaming_base: Option<(u64, String)>,
+    library: saves::Library,
+    history: edit::History,
+    derived: std::cell::RefCell<DerivedCache>,
+}
+impl Planner {
+    pub fn new(root: PathBuf, state_dir: PathBuf) -> Self {
+        let state = state_dir.join("base-plan.json");
+        let mut plan = std::fs::read(&state)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Plan>(&b).ok())
+            .unwrap_or(Plan {
+                daylight: 1.,
+                ..Default::default()
+            });
+        let mut suspended = Vec::new();
+        plan.attachments.retain(|attachment| {
+            if matches!(
+                attachment.tech.as_str(),
+                "BasePartition" | "BasePartitionDoor"
+            ) {
+                suspended.push(attachment.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let migrated = !suspended.is_empty();
+        plan.disabled_partitions.extend(suspended);
+        let next_id = plan
+            .placements
+            .iter()
+            .map(|p| p.id)
+            .chain(plan.attachments.iter().map(|p| p.id))
+            .chain(plan.disabled_partitions.iter().map(|p| p.id))
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut app = Self {
+            view: View::new(root.clone()),
+            root,
+            state,
+            data: Dataset::default(),
+            catalog: Catalog {
+                items: BTreeMap::new(),
+            },
+            plan,
+            error: None,
+            search: String::new(),
+            selected_piece: None,
+            inspect: false,
+            yaw: 0,
+            level: 0,
+            show_ghost: true,
+            show_icons: true,
+            material_steps: false,
+            slot: 0,
+            auto_slot: true,
+            message: None,
+            icons: BTreeMap::new(),
+            next_id,
+            dirty: migrated,
+            invalidated: false,
+            renaming_base: None,
+            library: saves::Library::new(state_dir.join("base-plans")),
+            history: edit::History::default(),
+            derived: Default::default(),
+        };
+        app.reload();
+        app
+    }
+    pub fn reload(&mut self) {
+        *self.derived.borrow_mut() = DerivedCache::default();
+        self.icons.clear();
+        self.invalidated = true;
+        let result = std::fs::read(self.root.join("base-planner.json"))
+            .map_err(|e| e.to_string())
+            .and_then(|b| {
+                if b.len() > 32 * 1024 * 1024 {
+                    return Err("Base planner catalog exceeds its supported size".into());
+                }
+                serde_json::from_slice::<Dataset>(&b).map_err(|e| e.to_string())
+            })
+            .and_then(|mut data| {
+                if data.schema_version != 1 || data.pieces.len() > 2000 {
+                    return Err("Unsupported base planner dataset".into());
+                }
+                for piece in &mut data.pieces {
+                    rules::normalize_piece(piece);
+                }
+                let mut seen = BTreeSet::new();
+                for p in &data.pieces {
+                    if p.key().is_empty()
+                        || !seen.insert(p.key().to_owned())
+                        || p.bounds.iter().any(|v| !v.is_finite())
+                    {
+                        return Err("Invalid base planner piece metadata".into());
+                    }
+                }
+                data.pieces.sort_by_key(|p| p.order);
+                let catalog = Catalog::parse(&data.recipes.to_string())?;
+                Ok((data, catalog))
+            });
+        match result {
+            Ok((data, catalog)) => {
+                self.data = data;
+                self.catalog = catalog;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+    pub fn save(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&self.plan)
+            && let Some(parent) = self.state.parent()
+            && std::fs::create_dir_all(parent).is_ok()
+        {
+            let tmp = self.state.with_extension("json.tmp");
+            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(tmp, &self.state).is_ok() {
+                self.dirty = false;
+            }
+        }
+    }
+    pub fn destroy(&mut self, gl: &glow::Context) {
+        self.view.destroy(gl);
+    }
+    fn rotate_selection(&mut self) {
+        let count = self
+            .selected_piece
+            .as_deref()
+            .and_then(|key| rules::find_piece(&self.data.pieces, key))
+            .map(rules::rotation_count)
+            .unwrap_or(4)
+            .max(1);
+        self.yaw = (self.yaw + 1) % count;
+        if !self.auto_slot
+            && self
+                .selected_piece
+                .as_deref()
+                .and_then(|key| rules::find_piece(&self.data.pieces, key))
+                .is_some_and(|piece| {
+                    matches!(piece.occupancy.as_str(), "partition" | "partition_door")
+                })
+        {
+            self.slot = self.slot / 4 * 4 + [0, 2, 1, 3][self.yaw as usize % 4];
+        }
+    }
+    fn id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+    fn icon(&mut self, ui: &mut egui::Ui, piece: &Piece) {
+        if !self.show_icons || piece.icon.is_empty() {
+            return;
+        }
+        if !self.icons.contains_key(&piece.icon) {
+            let result = load_icon(ui.ctx(), &self.root, &piece.icon);
+            self.icons.insert(piece.icon.clone(), result.ok());
+        }
+        if let Some(Some(icon)) = self.icons.get(&piece.icon) {
+            ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(36., 36.)));
+        }
+    }
+    fn compact_cost(&self, piece: &Piece) -> String {
+        self.catalog
+            .items
+            .get(&piece.recipe_id)
+            .map(|recipe| {
+                recipe
+                    .ingredients
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{} ×{}",
+                            self.catalog
+                                .items
+                                .get(&i.item)
+                                .map(|i| i.name.as_str())
+                                .unwrap_or(&i.item),
+                            i.quantity
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+            .unwrap_or_else(|| "No imported recipe".into())
+    }
+    fn row(&mut self, ui: &mut egui::Ui, index: usize, interior: bool) {
+        let piece = self.data.pieces[index].clone();
+        let active = self.selected_piece.as_deref() == Some(piece.key());
+        egui::Frame::new()
+            .fill(if active {
+                Color32::from_rgb(24, 62, 75)
+            } else {
+                Color32::TRANSPARENT
+            })
+            .inner_margin(5.)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    self.icon(ui, &piece);
+                    ui.vertical(|ui| {
+                        if ui.selectable_label(active, &piece.name).clicked() {
+                            if self.selected_piece.as_deref() != Some(piece.key()) {
+                                self.auto_slot = true;
+                                self.slot = 0;
+                            }
+                            self.selected_piece = Some(piece.key().into());
+                            self.yaw %= rules::rotation_count(&piece).max(1);
+                            self.inspect = false;
+                            self.message = None;
+                        }
+                        ui.weak(RichText::new(self.compact_cost(&piece)).small());
+                        if piece.mesh.is_empty() {
+                            ui.weak(RichText::new("No imported model available").small());
+                        }
+                        let integrity =
+                            crate::base_planner_energy::piece_integrity(&self.data.rules, &piece);
+                        if integrity != 0. {
+                            ui.weak(RichText::new(format!("Integrity {integrity:+.2}")).small());
+                        }
+                    });
+                });
+                if interior {
+                    let parent = self.plan.selected;
+                    let target_slot = self.component_slot(&piece, parent);
+                    let allowed = parent
+                        .ok_or_else(|| "Select a base piece".to_string())
+                        .and_then(|id| {
+                            rules::interior_allowed(
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                &self.plan.attachments,
+                                id,
+                                &piece,
+                                target_slot,
+                            )
+                        });
+                    let button = ui.add_enabled(allowed.is_ok(), egui::Button::new("Add"));
+                    if button.clicked() {
+                        if let Some(parent) = parent {
+                            self.add_attachment(parent, &piece, target_slot);
+                        }
+                    }
+                    if let Err(reason) = allowed {
+                        button.on_disabled_hover_text(reason);
+                    }
+                }
+            });
+    }
+    fn categories(&mut self, ui: &mut egui::Ui, branch: &Branch, path: &str, interior: bool) {
+        for (name, child) in &branch.children {
+            egui::CollapsingHeader::new(name)
+                .id_salt(format!("base/{path}/{name}/{interior}"))
+                .default_open(!self.search.is_empty())
+                .show(ui, |ui| {
+                    self.categories(ui, child, &format!("{path}/{name}"), interior)
+                });
+        }
+        for &index in &branch.pieces {
+            ui.push_id((index, interior), |ui| self.row(ui, index, interior));
+        }
+    }
+    fn component_slot(&self, piece: &Piece, parent: Option<u64>) -> Option<usize> {
+        let parent = parent?;
+        let owner = self
+            .plan
+            .placements
+            .iter()
+            .find(|p| p.id == parent)
+            .and_then(|p| rules::find_piece(&self.data.pieces, &p.tech))?;
+        let count = rules::slot_count(owner, piece);
+        if count == 0 {
+            return None;
+        }
+        let manual = !self.auto_slot
+            && (self.selected_piece.as_deref() == Some(piece.key())
+                || self.selected_piece.is_none()
+                    && matches!(piece.occupancy.as_str(), "wall" | "bulkhead" | "console"));
+        if manual {
+            return Some(self.slot);
+        }
+        (0..count).find(|slot| {
+            rules::interior_allowed(
+                &self.data.pieces,
+                &self.plan.placements,
+                &self.plan.attachments,
+                parent,
+                piece,
+                Some(*slot),
+            )
+            .is_ok()
+        })
+    }
+    fn add_attachment(&mut self, parent: u64, piece: &Piece, slot: Option<usize>) {
+        match rules::interior_allowed(
+            &self.data.pieces,
+            &self.plan.placements,
+            &self.plan.attachments,
+            parent,
+            piece,
+            slot,
+        ) {
+            Ok(()) => {
+                let id = self.id();
+                self.plan.attachments.push(Attachment {
+                    id,
+                    parent_id: parent,
+                    tech: piece.key().into(),
+                    wall_slot: slot,
+                    temperature: 80.,
+                    charging: self.plan.charge_all
+                        && crate::base_planner_energy::is_charger(piece.key()),
+                    ..Default::default()
+                });
+                self.select_components(std::iter::once(id).collect(), false, Some(parent));
+                self.dirty = true;
+                self.message = None;
+            }
+            Err(e) => self.message = Some(e),
+        }
+    }
+    fn descendants(&self, id: u64) -> BTreeSet<u64> {
+        std::iter::once(id)
+            .chain(
+                self.plan
+                    .attachments
+                    .iter()
+                    .filter(|a| a.parent_id == id)
+                    .map(|a| a.id),
+            )
+            .collect()
+    }
+    fn select_components(&mut self, ids: BTreeSet<u64>, extend: bool, context: Option<u64>) {
+        if !extend {
+            self.plan.selected_ids.clear();
+        }
+        if extend && ids.iter().all(|id| self.plan.selected_ids.contains(id)) {
+            self.plan.selected_ids.retain(|id| !ids.contains(id));
+        } else {
+            self.plan.selected_ids.extend(ids);
+        }
+        self.plan.selected = context;
+        self.dirty = true;
+    }
+    /// List entries toggle independently; new placements still select normally.
+    fn toggle_list_components(&mut self, ids: BTreeSet<u64>, extend: bool, context: Option<u64>) {
+        if !ids.is_empty() && ids.iter().all(|id| self.plan.selected_ids.contains(id)) {
+            self.plan.selected_ids.retain(|id| !ids.contains(id));
+            self.plan.selected = None;
+            self.dirty = true;
+        } else {
+            self.select_components(ids, extend, context);
+        }
+    }
+    fn remove_components(&mut self, ids: &BTreeSet<u64>) {
+        self.plan.placements.retain(|p| !ids.contains(&p.id));
+        self.plan
+            .attachments
+            .retain(|a| !ids.contains(&a.id) && !ids.contains(&a.parent_id));
+        self.plan
+            .disabled_partitions
+            .retain(|a| !ids.contains(&a.id) && !ids.contains(&a.parent_id));
+        self.plan.selected_ids.retain(|id| !ids.contains(id));
+        if self.plan.selected.is_some_and(|id| ids.contains(&id)) {
+            self.plan.selected = None;
+        }
+        self.dirty = true;
+    }
+    fn remove(&mut self, id: u64) {
+        self.remove_components(&self.descendants(id));
+    }
+    fn remove_selected(&mut self) {
+        self.remove_components(&self.plan.selected_ids.clone());
+    }
+    /// Derived geometry and totals depend on plan content, never on camera pose.
+    /// Comparing the small record vectors also catches edits made by any panel.
+    fn sync_derived(&self) {
+        let mut cache = self.derived.borrow_mut();
+        if cache.plan.as_ref() != Some(&self.plan) {
+            *cache = DerivedCache {
+                plan: Some(self.plan.clone()),
+                ..Default::default()
+            };
+        }
+    }
+    fn base_groups(&self) -> Vec<(u64, Vec<u64>)> {
+        self.sync_derived();
+        if let Some(groups) = &self.derived.borrow().groups {
+            return groups.clone();
+        }
+        let groups = saves::groups(&self.plan, &self.data.pieces);
+        self.derived.borrow_mut().groups = Some(groups.clone());
+        groups
+    }
+    fn summary(&self) -> crate::base_planner_energy::Summary {
+        self.sync_derived();
+        if let Some(summary) = &self.derived.borrow().summary {
+            return summary.clone();
+        }
+        let summary = crate::base_planner_energy::totals(
+            &self.data.rules,
+            &self.data.pieces,
+            &self.plan.placements,
+            &self.plan.attachments,
+            self.plan.depth,
+            self.plan.daylight,
+        );
+        self.derived.borrow_mut().summary = Some(summary.clone());
+        summary
+    }
+    fn component_tree(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Remove all").clicked() {
+            self.plan.placements.clear();
+            self.plan.attachments.clear();
+            self.plan.disabled_partitions.clear();
+            self.plan.selected_ids.clear();
+            self.plan.selected = None;
+            self.plan.base_names.clear();
+            self.dirty = true;
+        }
+        let groups = self.base_groups();
+        let mut remove = BTreeSet::new();
+        for (index, (base_id, members)) in groups.into_iter().enumerate() {
+            let name = self
+                .plan
+                .base_names
+                .get(&base_id)
+                .cloned()
+                .unwrap_or_else(|| format!("Base {}", index + 1));
+            let ids: BTreeSet<_> = members
+                .iter()
+                .flat_map(|id| self.descendants(*id))
+                .collect();
+            let selected =
+                !ids.is_empty() && ids.iter().all(|id| self.plan.selected_ids.contains(id));
+            egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                ui.make_persistent_id(("planned-base", base_id)),
+                true,
+            )
+            .show_header(ui, |ui| {
+                if ui.selectable_label(selected, &name).clicked() {
+                    self.selected_piece = None;
+                    self.inspect = true;
+                    self.toggle_list_components(
+                        ids.clone(),
+                        ui.input(|i| i.modifiers.shift),
+                        members.first().copied(),
+                    );
+                }
+                let response = ui.add_sized([20., 20.], egui::Button::new(""));
+                let center = response.rect.center();
+                let stroke = egui::Stroke::new(1.4_f32, ui.visuals().text_color());
+                ui.painter().line_segment(
+                    [center + egui::vec2(0., -6.), center + egui::vec2(0., 6.)],
+                    stroke,
+                );
+                for y in [-6., 6.] {
+                    ui.painter().line_segment(
+                        [center + egui::vec2(-3., y), center + egui::vec2(3., y)],
+                        stroke,
+                    );
+                }
+                if response.clicked() {
+                    self.renaming_base = Some((base_id, name.clone()));
+                }
+                response.on_hover_text("Rename base");
+                if ui.small_button("Save").clicked() {
+                    let snapshot = self.snapshot(Some(&members));
+                    self.library.begin_save(name.clone(), snapshot);
+                }
+                if ui.small_button("Remove").clicked() {
+                    remove.extend(ids.clone());
+                }
+            })
+            .body(|ui| {
+                for id in members {
+                    let Some(placement) = self.plan.placements.iter().find(|p| p.id == id).cloned()
+                    else {
+                        continue;
+                    };
+                    let name = rules::find_piece(&self.data.pieces, &placement.tech)
+                        .map(|p| p.name.clone())
+                        .unwrap_or(placement.tech);
+                    let children: Vec<_> = self
+                        .plan
+                        .attachments
+                        .iter()
+                        .filter(|a| a.parent_id == id)
+                        .map(|a| (a.id, a.tech.clone()))
+                        .collect();
+                    let ids = self.descendants(id);
+                    egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),
+                        ui.make_persistent_id(("planned-piece", id)),
+                        false,
+                    )
+                    .show_header(ui, |ui| {
+                        if ui
+                            .selectable_label(self.plan.selected_ids.contains(&id), name)
+                            .clicked()
+                        {
+                            self.selected_piece = None;
+                            self.inspect = true;
+                            self.toggle_list_components(
+                                ids.clone(),
+                                ui.input(|i| i.modifiers.shift),
+                                Some(id),
+                            );
+                        }
+                        if ui.small_button("Remove").clicked() {
+                            remove.extend(ids.clone());
+                        }
+                    })
+                    .body(|ui| {
+                        for (child, tech) in children {
+                            let name = rules::find_piece(&self.data.pieces, &tech)
+                                .map(|p| p.name.clone())
+                                .unwrap_or(tech);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_label(self.plan.selected_ids.contains(&child), name)
+                                    .clicked()
+                                {
+                                    self.selected_piece = None;
+                                    self.inspect = true;
+                                    self.toggle_list_components(
+                                        std::iter::once(child).collect(),
+                                        ui.input(|i| i.modifiers.shift),
+                                        Some(id),
+                                    );
+                                }
+                                if ui.small_button("Remove").clicked() {
+                                    remove.insert(child);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        if !remove.is_empty() {
+            self.remove_components(&remove);
+        }
+    }
+    fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some((id, mut name)) = self.renaming_base.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Rename base")
+            .id(egui::Id::new("planner-rename-base"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut name).char_limit(100));
+                ui.horizontal(|ui| {
+                    save = ui.button("Save").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if save && !name.trim().is_empty() {
+            self.plan.base_names.insert(id, name.trim().into());
+            self.dirty = true;
+        }
+        self.renaming_base = if !open || save || cancel {
+            None
+        } else {
+            Some((id, name))
+        };
+    }
+    fn materials(&mut self, ui: &mut egui::Ui) {
+        let mut plan = MaterialPlan {
+            gathered: self.plan.gathered.clone(),
+            ..Default::default()
+        };
+        for key in self
+            .plan
+            .placements
+            .iter()
+            .map(|p| &p.tech)
+            .chain(self.plan.attachments.iter().map(|p| &p.tech))
+        {
+            if let Some(piece) = rules::find_piece(&self.data.pieces, key)
+                && self.catalog.items.contains_key(&piece.recipe_id)
+            {
+                *plan.selected.entry(piece.recipe_id.clone()).or_default() += 1;
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.material_steps, false, "Hierarchy");
+            ui.selectable_value(&mut self.material_steps, true, "Steps");
+        });
+        let nodes: Vec<_> = plan
+            .selected
+            .iter()
+            .filter_map(|(id, count)| self.catalog.expand(id, *count).ok())
+            .collect();
+        if nodes.is_empty() {
+            ui.weak("No base pieces.");
+        }
+        if self.material_steps {
+            let levels = Catalog::levels(&nodes);
+            let highest = levels.keys().max().copied().unwrap_or(0);
+            for (level, items) in levels.iter().rev() {
+                for (id, count) in items {
+                    ui.horizontal(|ui| {
+                        ui.add_space((highest - level) as f32 * 12.);
+                        self.material_check(ui, &mut plan, id, *count);
+                    });
+                }
+            }
+        } else {
+            for (i, node) in nodes.iter().enumerate() {
+                self.material_tree(ui, &mut plan, node, &i.to_string());
+            }
+        }
+        if self.plan.gathered != plan.gathered {
+            self.plan.gathered = plan.gathered;
+            self.dirty = true;
+        }
+    }
+    fn material_check(&self, ui: &mut egui::Ui, plan: &mut MaterialPlan, id: &str, count: u64) {
+        let mut checked = self.catalog.checked_items(plan).contains(id);
+        let name = self
+            .catalog
+            .items
+            .get(id)
+            .map(|p| p.name.as_str())
+            .unwrap_or(id);
+        if ui
+            .checkbox(&mut checked, format!("{name} ×{count}"))
+            .changed()
+        {
+            self.catalog.set_checked(plan, id, checked);
+        }
+    }
+    fn material_tree(&self, ui: &mut egui::Ui, plan: &mut MaterialPlan, node: &Node, path: &str) {
+        if node.children.is_empty() {
+            self.material_check(ui, plan, &node.id, node.quantity);
+            return;
+        }
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id(("base-material", path)),
+            true,
+        );
+        state
+            .show_header(ui, |ui| {
+                self.material_check(ui, plan, &node.id, node.quantity)
+            })
+            .body(|ui| {
+                for (i, child) in node.children.iter().enumerate() {
+                    self.material_tree(ui, plan, child, &format!("{path}/{i}"));
+                }
+            });
+    }
+    fn operating_controls(
+        ui: &mut egui::Ui,
+        tech: &str,
+        charging: &mut bool,
+        temperature: &mut f32,
+        charge_all: bool,
+    ) -> bool {
+        let mut changed = false;
+        if crate::base_planner_energy::is_charger(tech) {
+            changed |= ui
+                .add_enabled(!charge_all, egui::Checkbox::new(charging, "Charging"))
+                .changed();
+        }
+        if crate::base_planner_energy::is_scanner(tech) {
+            changed |= ui.checkbox(charging, "Scanning").changed();
+        }
+        if crate::base_planner_energy::is_thermal(tech) {
+            changed |= ui
+                .add(
+                    egui::Slider::new(temperature, 0.0..=200.0)
+                        .text("Temperature")
+                        .suffix(" °C"),
+                )
+                .changed();
+        }
+        changed
+    }
+    fn interior_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(parent) = self
+            .plan
+            .selected
+            .and_then(|id| self.plan.placements.iter().find(|p| p.id == id))
+            .cloned()
+        else {
+            ui.weak("No base piece selected.");
+            return;
+        };
+        let Some(owner) = rules::find_piece(&self.data.pieces, &parent.tech).cloned() else {
+            return;
+        };
+        ui.strong(&owner.name);
+        if !owner.is_cell() || owner.cell_type == "Foundation" {
+            ui.weak("This piece has no interior.");
+            return;
+        }
+        let component = self
+            .selected_piece
+            .as_ref()
+            .and_then(|key| rules::find_piece(&self.data.pieces, key))
+            .filter(|p| p.is_interior())
+            .cloned();
+        let count = component
+            .as_ref()
+            .map(|p| rules::slot_count(&owner, p))
+            .unwrap_or_else(|| rules::wall_count(&owner));
+        if count > 0 {
+            self.slot = self.slot.min(count - 1);
+            let label = |slot| {
+                component
+                    .as_ref()
+                    .map(|p| rules::slot_label(&owner, p, slot))
+                    .unwrap_or_else(|| format!("Wall {}", slot + 1))
+            };
+            egui::ComboBox::from_id_salt("base-component-slot")
+                .selected_text(if self.auto_slot {
+                    "Placement · Automatic".into()
+                } else {
+                    label(self.slot)
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.auto_slot, true, "Automatic · first available");
+                    for slot in 0..count {
+                        let allowed = component.as_ref().map(|p| {
+                            rules::interior_allowed(
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                &self.plan.attachments,
+                                parent.id,
+                                p,
+                                Some(slot),
+                            )
+                        });
+                        let caption = if allowed.as_ref().is_some_and(|result| result.is_err()) {
+                            format!("{} · unavailable", label(slot))
+                        } else {
+                            label(slot)
+                        };
+                        let response =
+                            ui.selectable_label(!self.auto_slot && self.slot == slot, caption);
+                        if response.clicked() {
+                            self.slot = slot;
+                            self.auto_slot = false;
+                            if component.as_ref().is_some_and(|piece| {
+                                matches!(piece.occupancy.as_str(), "partition" | "partition_door")
+                            }) {
+                                self.yaw = [0, 2, 1, 3][slot % 4];
+                            }
+                        }
+                        if let Some(Err(reason)) = allowed {
+                            response.on_hover_text(reason);
+                        }
+                    }
+                });
+        }
+        let mut remove = None;
+        for attachment in self
+            .plan
+            .attachments
+            .iter()
+            .filter(|a| a.parent_id == parent.id)
+        {
+            ui.push_id(attachment.id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        rules::find_piece(&self.data.pieces, &attachment.tech)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or(&attachment.tech),
+                    );
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(attachment.id);
+                    }
+                });
+            });
+        }
+        if let Some(id) = remove {
+            self.plan.attachments.retain(|a| a.id != id);
+            self.dirty = true;
+        }
+        ui.separator();
+        let mut tree = Branch::default();
+        for (i, p) in self
+            .data
+            .pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.is_interior() && Self::catalog_piece_visible(p))
+        {
+            if p.allowed_on.is_empty()
+                || p.allowed_on
+                    .iter()
+                    .any(|v| v == owner.key() || v == &owner.cell_type)
+            {
+                tree.insert(&p.category, i);
+            }
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("base-interior-list")
+            .max_height(270.)
+            .show(ui, |ui| self.categories(ui, &tree, "interior", true));
+    }
+    fn right(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Base Components")
+            .default_open(true)
+            .show(ui, |ui| self.component_tree(ui));
+        ui.separator();
+        egui::CollapsingHeader::new("Interior")
+            .default_open(true)
+            .show(ui, |ui| self.interior_panel(ui));
+        ui.separator();
+        egui::CollapsingHeader::new("Materials")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("base-materials")
+                    .max_height(260.)
+                    .show(ui, |ui| self.materials(ui));
+            });
+        ui.separator();
+        egui::CollapsingHeader::new("Structural Integrity")
+            .default_open(true)
+            .show(ui, |ui| {
+                self.dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut self.plan.depth, 0.0..=2000.0)
+                            .text("Base depth")
+                            .suffix(" m"),
+                    )
+                    .changed();
+                let summary = self.summary();
+                ui.colored_label(
+                    if summary.integrity >= 0. {
+                        Color32::LIGHT_GREEN
+                    } else {
+                        Color32::LIGHT_RED
+                    },
+                    format!("Total integrity: {:.2}", summary.integrity + 0.0),
+                );
+                if summary.networks.len() > 1 {
+                    for (i, network) in summary.networks.iter().enumerate() {
+                        ui.colored_label(
+                            if network.integrity >= 0. {
+                                Color32::GRAY
+                            } else {
+                                Color32::LIGHT_RED
+                            },
+                            format!(
+                                "Base {} · {} pieces · {:.2} integrity",
+                                i + 1,
+                                network.members.len(),
+                                network.integrity
+                            ),
+                        );
+                    }
+                }
+                if !summary.integrity_known {
+                    ui.weak("Some pieces have no imported integrity rule.");
+                }
+            });
+        ui.separator();
+        egui::CollapsingHeader::new("Energy")
+            .default_open(true)
+            .show(ui, |ui| {
+                if ui
+                    .checkbox(&mut self.plan.charge_all, "Charge all components")
+                    .changed()
+                {
+                    for piece in &mut self.plan.placements {
+                        if crate::base_planner_energy::is_charger(&piece.tech) {
+                            piece.charging = self.plan.charge_all;
+                        }
+                    }
+                    for piece in &mut self.plan.attachments {
+                        if crate::base_planner_energy::is_charger(&piece.tech) {
+                            piece.charging = self.plan.charge_all;
+                        }
+                    }
+                    self.dirty = true;
+                }
+                self.dirty |= ui
+                    .add(egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"))
+                    .changed();
+                let controls = self
+                    .plan
+                    .placements
+                    .iter()
+                    .map(|p| (p.id, p.tech.clone()))
+                    .chain(self.plan.attachments.iter().map(|p| (p.id, p.tech.clone())))
+                    .filter(|(_, tech)| {
+                        crate::base_planner_energy::is_charger(tech)
+                            || crate::base_planner_energy::is_thermal(tech)
+                            || crate::base_planner_energy::is_scanner(tech)
+                    })
+                    .collect::<Vec<_>>();
+                if !controls.is_empty() {
+                    egui::CollapsingHeader::new("Operating settings")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("base-operating-settings")
+                                .max_height(180.)
+                                .show(ui, |ui| {
+                                    for (id, tech) in controls {
+                                        ui.push_id(id, |ui| {
+                                            let name = rules::find_piece(&self.data.pieces, &tech)
+                                                .map(|p| p.name.as_str())
+                                                .unwrap_or(&tech);
+                                            ui.label(format!("{name} #{id}"));
+                                            if let Some(piece) =
+                                                self.plan.placements.iter_mut().find(|p| p.id == id)
+                                            {
+                                                self.dirty |= Self::operating_controls(
+                                                    ui,
+                                                    &tech,
+                                                    &mut piece.charging,
+                                                    &mut piece.temperature,
+                                                    self.plan.charge_all,
+                                                );
+                                            } else if let Some(piece) = self
+                                                .plan
+                                                .attachments
+                                                .iter_mut()
+                                                .find(|p| p.id == id)
+                                            {
+                                                self.dirty |= Self::operating_controls(
+                                                    ui,
+                                                    &tech,
+                                                    &mut piece.charging,
+                                                    &mut piece.temperature,
+                                                    self.plan.charge_all,
+                                                );
+                                            }
+                                        });
+                                    }
+                                });
+                        });
+                }
+                let summary = self.summary();
+                ui.label(format!("Production: {:.2} power/s", summary.production));
+                ui.label(format!("Consumption: {:.2} power/s", summary.consumption));
+                ui.label(format!("Capacity: {:.0} power", summary.capacity));
+                ui.colored_label(
+                    if summary.production >= summary.consumption {
+                        Color32::LIGHT_GREEN
+                    } else {
+                        Color32::LIGHT_RED
+                    },
+                    format!(
+                        "Balance: {:+.2} power/s",
+                        summary.production - summary.consumption
+                    ),
+                );
+                for unknown in summary.unknown {
+                    ui.weak(unknown);
+                }
+            });
+    }
+    /// Use a face model authored for its parent room (underwater hatch by
+    /// default), including the short end wall of a moonpool or large room.
+    fn attachment_mesh<'a>(
+        piece: &'a Piece,
+        parent: Option<&Piece>,
+        slot: Option<usize>,
+    ) -> &'a str {
+        let Some(parent) = parent else {
+            return &piece.mesh;
+        };
+        let Some(variants) = piece.extra.get("mesh_variants") else {
+            return &piece.mesh;
+        };
+        let short = slot
+            .and_then(|slot| parent.walls.get(slot))
+            .is_some_and(|wall| wall.normal[0] != 0);
+        let key = if short && matches!(parent.cell_type.as_str(), "Moonpool" | "LargeRoom") {
+            format!("{}Short", parent.cell_type)
+        } else {
+            parent.cell_type.clone()
+        };
+        variants
+            .get(&key)
+            .or_else(|| variants.get(&parent.cell_type))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&piece.mesh)
+    }
+    fn partition_mesh(&self, key: &str) -> Option<&str> {
+        let piece = rules::find_piece(&self.data.pieces, "BasePartition")?;
+        piece
+            .extra
+            .get("partition_meshes")
+            .and_then(|v| v.get(key))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                (key == "PartitionCentralI" && !piece.mesh.is_empty())
+                    .then_some(piece.mesh.as_str())
+            })
+    }
+    fn instances(&self) -> Vec<Instance> {
+        self.sync_derived();
+        if let Some(instances) = &self.derived.borrow().instances {
+            return instances.clone();
+        }
+        let instances = self.build_instances();
+        self.derived.borrow_mut().instances = Some(instances.clone());
+        instances
+    }
+    fn build_instances(&self) -> Vec<Instance> {
+        // Only ladders and containment tanks can open floor/ceiling inserts.
+        let openings: Vec<_> = self
+            .plan
+            .attachments
+            .iter()
+            .filter(|a| {
+                rules::find_piece(&self.data.pieces, &a.tech)
+                    .is_some_and(|p| p.occupancy == "ladder" || p.key() == "BaseWaterPark")
+            })
+            .cloned()
+            .collect();
+        let mut result = Vec::new();
+        for p in &self.plan.placements {
+            let Some(piece) = rules::find_piece(&self.data.pieces, &p.tech) else {
+                continue;
+            };
+            let color = if self.plan.selected_ids.contains(&p.id) {
+                [0.6, 0.86, 1.]
+            } else {
+                [1.; 3]
+            };
+            let mut render_yaw = p.yaw as f32 * 90.;
+            if piece.cell_type == "Observatory" {
+                // The game rotates the observatory shell toward its sole
+                // connected face while its cell footprint stays unchanged.
+                if let Some(slot) =
+                    rules::blocked_walls(&self.data.pieces, &self.plan.placements, p.id)
+                        .into_iter()
+                        .next()
+                    && let Some((_, normal)) = rules::wall_transform(piece, p, slot)
+                {
+                    render_yaw = (-normal[2]).atan2(normal[0]).to_degrees();
+                }
+            }
+            let mut meshes = vec![piece.mesh.as_str()];
+            if let Some(body) = piece
+                .extra
+                .get("body_mesh")
+                .and_then(serde_json::Value::as_str)
+                .filter(|body| !body.is_empty())
+            {
+                meshes = vec![body];
+                let blocked = rules::blocked_walls(&self.data.pieces, &self.plan.placements, p.id);
+                let attachments: Vec<_> = self
+                    .plan
+                    .attachments
+                    .iter()
+                    .filter(|a| a.parent_id == p.id)
+                    .collect();
+                // Only the same room footprint replaces a stacked roof/floor;
+                // an unrelated piece one layer above must not open the room.
+                let stacked = |direction: f32| {
+                    self.plan.placements.iter().any(|other| {
+                        other.id != p.id
+                            && rules::find_piece(&self.data.pieces, &other.tech)
+                                .is_some_and(|other_piece| other_piece.cell_type == piece.cell_type)
+                            && matches!(piece.cell_type.as_str(), "Room" | "LargeRoom")
+                            && other.yaw % 2 == p.yaw % 2
+                            && (other.position[0] - p.position[0]).abs() < 0.1
+                            && (other.position[2] - p.position[2]).abs() < 0.1
+                            && (other.position[1] - p.position[1] - direction * rules::CELL_SIZE[1])
+                                .abs()
+                                < 0.1
+                    })
+                };
+                let above = stacked(1.);
+                let below = stacked(-1.);
+                let cells = rules::occupied_cells(piece, p);
+                let foundation_below = self
+                    .plan
+                    .placements
+                    .iter()
+                    .filter(|other| other.id != p.id)
+                    .any(|other| {
+                        rules::find_piece(&self.data.pieces, &other.tech)
+                            .filter(|piece| piece.cell_type == "Foundation")
+                            .is_some_and(|foundation| {
+                                rules::occupied_cells(foundation, other)
+                                    .iter()
+                                    .any(|c| cells.contains(&[c[0], c[1] + 1, c[2]]))
+                            })
+                    });
+                let roof = attachments.iter().any(|a| {
+                    rules::find_piece(&self.data.pieces, &a.tech)
+                        .is_some_and(|p| p.occupancy == "ceiling")
+                });
+                if let Some(parts) = piece
+                    .extra
+                    .get("mesh_parts")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for part in parts {
+                        let role = part["role"].as_str().unwrap_or("");
+                        let slot = part["wall_slot"].as_u64().map(|v| v as usize);
+                        let occupied = slot.is_some_and(|slot| {
+                            blocked.contains(&slot)
+                                || attachments.iter().any(|a| {
+                                    a.wall_slot == Some(slot)
+                                        && rules::find_piece(&self.data.pieces, &a.tech)
+                                            .is_some_and(|p| {
+                                                matches!(
+                                                    p.occupancy.as_str(),
+                                                    "wall" | "bulkhead" | "console"
+                                                ) && (p.key() != "BasePlanter"
+                                                    || p.extra
+                                                        .get("wall_replacement")
+                                                        .and_then(|v| v.as_bool())
+                                                        == Some(true))
+                                            })
+                                })
+                        });
+                        if matches!(role, "floor_cover" | "ceiling_cover") {
+                            if let Some(cell) = part
+                                .get("cell")
+                                .and_then(|v| serde_json::from_value::<[i32; 3]>(v.clone()).ok())
+                            {
+                                if rules::cover_is_open(
+                                    &self.data.pieces,
+                                    &self.plan.placements,
+                                    &openings,
+                                    p.id,
+                                    cell,
+                                    role == "ceiling_cover",
+                                ) {
+                                    if let Some(opened) = part["opened_mesh"].as_str() {
+                                        meshes.push(opened);
+                                        continue;
+                                    }
+                                    // Older corridor imports lack the opened
+                                    // insert; keep the surrounding panel until
+                                    // reimport rather than leaving a full hole.
+                                    if piece.cell_type != "Corridor" {
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        if role == "wall" && occupied {
+                            // A connection replaces a closed face with the
+                            // game's connector collar, rather than a bare hole.
+                            if slot.is_some_and(|slot| blocked.contains(&slot)) {
+                                if let Some(mesh) =
+                                    part["connection_mesh"].as_str().filter(|s| !s.is_empty())
+                                {
+                                    meshes.push(mesh);
+                                }
+                            }
+                            continue;
+                        }
+                        // Support legs are intentionally hidden in the planner.
+                        if role == "exterior_support" {
+                            continue;
+                        }
+                        if role == "exterior_floor" && foundation_below && !below {
+                            if let Some(mesh) = part["foundation_mesh"].as_str() {
+                                meshes.push(mesh);
+                                continue;
+                            }
+                        }
+                        if roof && matches!(role, "roof" | "interior_roof" | "ceiling_cover")
+                            || role == "roof" && above
+                            || matches!(role, "exterior_floor" | "exterior_support") && below
+                        {
+                            continue;
+                        }
+                        if let Some(mesh) = part["mesh"].as_str() {
+                            meshes.push(mesh);
+                        }
+                    }
+                }
+            }
+            if piece.cell_type == "Observatory" {
+                let connected =
+                    !rules::blocked_walls(&self.data.pieces, &self.plan.placements, p.id)
+                        .is_empty();
+                let key = if connected {
+                    "opening_connection_mesh"
+                } else {
+                    "opening_cover_mesh"
+                };
+                if let Some(mesh) = piece.extra.get(key).and_then(serde_json::Value::as_str) {
+                    meshes.push(mesh);
+                }
+            }
+            for mesh in meshes.into_iter().filter(|m| !m.is_empty()) {
+                result.push(Instance {
+                    id: p.id,
+                    mesh: mesh.into(),
+                    position: p.position,
+                    yaw: render_yaw,
+                    bounds: piece.bounds,
+                    color,
+                });
+            }
+        }
+        // Partition halves form one game junction per grid cell. Rendering a
+        // complete I-wall for every half duplicates walls and loses T/corners.
+        for parent in &self.plan.placements {
+            let Some(owner) = rules::find_piece(&self.data.pieces, &parent.tech) else {
+                continue;
+            };
+            for cell_index in 0..owner.grid_cells.len() {
+                let Some(visual) = rules::partition_visual(
+                    &self.data.pieces,
+                    &self.plan.placements,
+                    &self.plan.attachments,
+                    parent.id,
+                    cell_index,
+                ) else {
+                    continue;
+                };
+                let members: Vec<_> = self
+                    .plan
+                    .attachments
+                    .iter()
+                    .filter(|a| {
+                        a.parent_id == parent.id
+                            && a.wall_slot.is_some_and(|s| s / 4 == cell_index)
+                            && rules::find_piece(&self.data.pieces, &a.tech).is_some_and(|p| {
+                                matches!(p.occupancy.as_str(), "partition" | "partition_door")
+                            })
+                    })
+                    .collect();
+                let id = members.first().map(|a| a.id).unwrap_or(parent.id);
+                if let Some(mesh) = self.partition_mesh(&visual.piece_key) {
+                    result.push(Instance {
+                        id,
+                        mesh: mesh.into(),
+                        position: visual.position,
+                        yaw: visual.yaw,
+                        bounds: [-2.5, -1.75, -2.5, 2.5, 1.75, 2.5],
+                        color: [1.; 3],
+                    });
+                }
+                if visual.has_door
+                    && let Some(mesh) = self.partition_mesh("PartitionDoor")
+                {
+                    let id = members
+                        .iter()
+                        .find(|a| {
+                            rules::find_piece(&self.data.pieces, &a.tech)
+                                .is_some_and(|p| p.occupancy == "partition_door")
+                        })
+                        .map(|a| a.id)
+                        .unwrap_or(id);
+                    result.push(Instance {
+                        id,
+                        mesh: mesh.into(),
+                        position: visual.door_position,
+                        yaw: visual.door_yaw,
+                        bounds: [-2.5, -1.75, -2.5, 2.5, 1.75, 2.5],
+                        color: [1.; 3],
+                    });
+                }
+            }
+        }
+        // Structural wall pieces can be placed from outside. Free furniture is a
+        // list/count only: it has no fabricated position inside the room.
+        for a in &self.plan.attachments {
+            let Some(piece) = rules::find_piece(&self.data.pieces, &a.tech) else {
+                continue;
+            };
+            let Some(parent) = self.plan.placements.iter().find(|p| p.id == a.parent_id) else {
+                continue;
+            };
+            if matches!(piece.occupancy.as_str(), "partition" | "partition_door") {
+                continue;
+            }
+            if let Some((position, yaw)) =
+                rules::attachment_transform(&self.data.pieces, parent, piece, a.wall_slot)
+            {
+                result.push(Instance {
+                    id: a.id,
+                    mesh: Self::attachment_mesh(
+                        piece,
+                        rules::find_piece(&self.data.pieces, &parent.tech),
+                        a.wall_slot,
+                    )
+                    .to_owned(),
+                    position,
+                    yaw,
+                    bounds: piece.bounds,
+                    color: if self.plan.selected_ids.contains(&a.id) {
+                        [0.6, 0.86, 1.]
+                    } else {
+                        [1.; 3]
+                    },
+                });
+            }
+        }
+
+        result
+    }
+    /// Planner shortcuts remain active after catalog/control clicks. Text
+    /// fields keep their editing keys; Escape always cancels the current tool.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.selected_piece = None;
+            self.plan.selected = None;
+            self.plan.selected_ids.clear();
+            self.inspect = false;
+            self.message = None;
+            self.dirty = true;
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        let editing = ctx
+            .memory(|m| m.focused())
+            .and_then(|id| egui::TextEdit::load_state(ctx, id))
+            .is_some();
+        if !editing {
+            self.clipboard_shortcuts(ctx);
+            let delete = ctx.input_mut(|i| {
+                [egui::Modifiers::NONE, egui::Modifiers::SHIFT]
+                    .into_iter()
+                    .any(|m| {
+                        i.consume_key(m, egui::Key::Delete)
+                            || i.consume_key(m, egui::Key::Backspace)
+                    })
+            });
+            if delete && !self.plan.selected_ids.is_empty() {
+                self.remove_selected();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                self.level = (self.level + 1).min(100);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                self.level = (self.level - 1).max(-100);
+            }
+            // Left/right have no planner action and must not adjust a focused
+            // control or transfer focus to another GUI element.
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
+            });
+        }
+    }
+    fn catalog_piece_visible(piece: &Piece) -> bool {
+        !matches!(piece.key(), "BasePartition" | "BasePartitionDoor")
+    }
+    fn left(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut import = false;
+        egui::CollapsingHeader::new("Options")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.inspect, false, "Place");
+                    ui.selectable_value(&mut self.inspect, true, "Inspect");
+                });
+                ui.checkbox(&mut self.show_ghost, "Placement preview");
+                ui.checkbox(&mut self.show_icons, "Show icons");
+                ui.checkbox(&mut self.view.textures, "Base textures");
+                ui.checkbox(&mut self.view.transparency, "Transparency");
+                ui.horizontal(|ui| {
+                    ui.label("Layer");
+                    ui.add(egui::DragValue::new(&mut self.level).range(-100..=100));
+                    ui.weak(format!("{:.1} m", self.level as f32 * rules::CELL_SIZE[1]));
+                });
+                if ui
+                    .button(format!("Rotate · {}°", self.yaw as u16 * 90))
+                    .clicked()
+                {
+                    self.rotate_selection();
+                }
+                if ui.button("Deselect catalog piece").clicked() {
+                    self.selected_piece = None;
+                }
+                if ui
+                    .add_enabled(
+                        !self.plan.selected_ids.is_empty(),
+                        egui::Button::new("Remove selected"),
+                    )
+                    .clicked()
+                {
+                    self.remove_selected();
+                }
+                import = ui.button("Manage / replace planner data").clicked();
+            });
+        ui.separator();
+        self.saved_plans_panel(ui);
+        ui.separator();
+        egui::CollapsingHeader::new("Catalog")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search).hint_text("Search base pieces…"),
+                );
+                let query = self.search.to_lowercase();
+                let mut tree = Branch::default();
+                for (i, piece) in self.data.pieces.iter().enumerate() {
+                    if Self::catalog_piece_visible(piece)
+                        && (query.is_empty()
+                            || format!("{} {}", piece.name, piece.tech)
+                                .to_lowercase()
+                                .contains(&query))
+                    {
+                        tree.insert(&piece.category, i);
+                    }
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("base-catalog")
+                    .show(ui, |ui| self.categories(ui, &tree, "catalog", false));
+            });
+        import
+    }
+    pub fn ui(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+        // Undo runs before taking the frame snapshot, so it never records itself.
+        self.history_shortcuts(ctx);
+        let before = self.plan.clone();
+        // Consume planner keys before sliders/buttons can handle them.
+        self.shortcuts(ctx);
+        if self.invalidated {
+            self.view.invalidate(frame.gl().map(|g| g.as_ref()));
+            self.invalidated = false;
+        }
+        if self.error.is_some() {
+            let mut import = false;
+            egui::CentralPanel::default().show(ctx,|ui|{ui.heading("Base Planning");ui.label("Import Habitat Builder pieces, models and building rules from your installed game.");import=ui.button("Import base planning data").clicked();if self.root.join("base-planner.json").exists(){ui.weak(self.error.as_deref().unwrap_or_default());}});
+            return import;
+        }
+        let mut import = false;
+        egui::SidePanel::left("base-options")
+            .default_width(320.)
+            .width_range(240.0..=480.0)
+            .show(ctx, |ui| {
+                import = self.left(ui);
+            });
+        egui::SidePanel::right("base-requirements")
+            .default_width(360.)
+            .width_range(280.0..=580.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("base-right")
+                    .show(ui, |ui| self.right(ui));
+            });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.view.controls(ui);
+            let mut instances = self.instances();
+            let input = self
+                .view
+                .interact(ui, &instances, self.level as f32 * rules::CELL_SIZE[1]);
+            if input.rotate {
+                self.rotate_selection();
+            }
+            let hit_parent = input.hit.and_then(|id| {
+                self.plan
+                    .placements
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.id)
+                    .or_else(|| {
+                        self.plan
+                            .attachments
+                            .iter()
+                            .find(|a| a.id == id)
+                            .map(|a| a.parent_id)
+                    })
+            });
+            if input.inspect || (self.inspect || self.selected_piece.is_none()) && input.place {
+                if let Some(id) = input.hit {
+                    self.select_components(
+                        self.descendants(id),
+                        ctx.input(|i| i.modifiers.shift),
+                        hit_parent,
+                    );
+                } else if !ctx.input(|i| i.modifiers.shift) {
+                    self.plan.selected_ids.clear();
+                    self.plan.selected = None;
+                    self.dirty = true;
+                }
+            }
+            if input.remove
+                && let Some(id) = input.hit
+            {
+                let inside_room = self
+                    .plan
+                    .placements
+                    .iter()
+                    .find(|p| p.id == id)
+                    .and_then(|p| {
+                        rules::find_piece(&self.data.pieces, &p.tech).map(|piece| (p, piece))
+                    })
+                    .is_some_and(|(p, piece)| {
+                        piece.is_cell()
+                            && piece.cell_type != "Foundation"
+                            && input.ray.is_some_and(|(origin, _)| {
+                                let local = rules::rotate(
+                                    std::array::from_fn(|i| origin[i] - p.position[i]),
+                                    (4 - p.yaw % 4) % 4,
+                                );
+                                (0..3).all(|i| {
+                                    local[i] >= piece.bounds[i] && local[i] <= piece.bounds[i + 3]
+                                })
+                            })
+                    });
+                if inside_room {
+                    // Interior miss-clicks select the room, never erase it and
+                    // every installed component. The explicit remove button
+                    // remains available when the whole room is intended.
+                    self.plan.selected = Some(id);
+                } else {
+                    self.remove(id);
+                }
+            }
+            if !self.inspect
+                && !input.inspect
+                && let Some(piece) = self
+                    .selected_piece
+                    .as_ref()
+                    .and_then(|s| rules::find_piece(&self.data.pieces, s))
+                    .cloned()
+            {
+                if piece.is_interior() {
+                    if let Some(parent) = hit_parent
+                        .and_then(|id| self.plan.placements.iter().find(|p| p.id == id))
+                        .cloned()
+                        && let Some(owner) =
+                            rules::find_piece(&self.data.pieces, &parent.tech).cloned()
+                    {
+                        let point = input.surface.or(input.cursor).unwrap_or(parent.position);
+                        let floor_point = input
+                            .ray
+                            .and_then(|(origin, direction)| {
+                                if direction[1].abs() < 1e-6 {
+                                    return None;
+                                }
+                                let floor_height = parent.position[1] - rules::CELL_SIZE[1] * 0.5;
+                                let distance = (floor_height - origin[1]) / direction[1];
+                                (distance >= 0.).then(|| {
+                                    std::array::from_fn(|i| origin[i] + direction[i] * distance)
+                                })
+                            })
+                            .unwrap_or(point);
+                        let count = rules::slot_count(&owner, &piece);
+                        let slot = if !self.auto_slot {
+                            self.component_slot(&piece, Some(parent.id))
+                        } else if matches!(piece.occupancy.as_str(), "partition" | "partition_door")
+                        {
+                            // Pick a room cell under the cursor; R chooses the
+                            // face direction. Manual cell/face selection remains
+                            // available in the Interior placement menu.
+                            (0..count)
+                                .step_by(4)
+                                .min_by(|a, b| {
+                                    let distance = |slot| {
+                                        rules::attachment_transform(
+                                            &self.data.pieces,
+                                            &parent,
+                                            &piece,
+                                            Some(slot),
+                                        )
+                                        .map(|(p, _)| {
+                                            (p[0] - floor_point[0]).powi(2)
+                                                + (p[2] - floor_point[2]).powi(2)
+                                        })
+                                        .unwrap_or(f32::INFINITY)
+                                    };
+                                    distance(*a).total_cmp(&distance(*b))
+                                })
+                                .map(|slot| slot + [0, 2, 1, 3][self.yaw as usize % 4])
+                        } else if matches!(
+                            piece.occupancy.as_str(),
+                            "wall" | "bulkhead" | "console" | "center" | "ladder"
+                        ) {
+                            let target = if matches!(piece.occupancy.as_str(), "center" | "ladder")
+                            {
+                                floor_point
+                            } else {
+                                point
+                            };
+                            (0..count).min_by(|a, b| {
+                                let distance = |slot| {
+                                    rules::attachment_transform(
+                                        &self.data.pieces,
+                                        &parent,
+                                        &piece,
+                                        Some(slot),
+                                    )
+                                    .map(|(p, _)| {
+                                        (0..3).map(|k| (p[k] - target[k]).powi(2)).sum::<f32>()
+                                    })
+                                    .unwrap_or(f32::INFINITY)
+                                };
+                                distance(*a).total_cmp(&distance(*b))
+                            })
+                        } else {
+                            self.component_slot(&piece, Some(parent.id))
+                        };
+                        let valid = rules::interior_allowed(
+                            &self.data.pieces,
+                            &self.plan.placements,
+                            &self.plan.attachments,
+                            parent.id,
+                            &piece,
+                            slot,
+                        );
+                        if self.show_ghost {
+                            let (position, yaw) = rules::attachment_transform(
+                                &self.data.pieces,
+                                &parent,
+                                &piece,
+                                slot,
+                            )
+                            .unwrap_or((parent.position, parent.yaw as f32 * 90.));
+                            let mut ghost_mesh =
+                                Self::attachment_mesh(&piece, Some(&owner), slot).to_owned();
+                            let (mut position, mut yaw) = (position, yaw);
+                            if matches!(piece.occupancy.as_str(), "partition" | "partition_door")
+                                && let Some(slot) = slot
+                            {
+                                let mut attachments = self.plan.attachments.clone();
+                                attachments.push(Attachment {
+                                    id: 0,
+                                    parent_id: parent.id,
+                                    tech: piece.key().into(),
+                                    wall_slot: Some(slot),
+                                    ..Default::default()
+                                });
+                                if let Some(visual) = rules::partition_visual(
+                                    &self.data.pieces,
+                                    &self.plan.placements,
+                                    &attachments,
+                                    parent.id,
+                                    slot / 4,
+                                ) {
+                                    let key = if piece.occupancy == "partition_door" {
+                                        "PartitionDoor"
+                                    } else {
+                                        &visual.piece_key
+                                    };
+                                    if let Some(mesh) = self.partition_mesh(key) {
+                                        ghost_mesh = mesh.into();
+                                    }
+                                    if piece.occupancy == "partition_door" {
+                                        (position, yaw) = (visual.door_position, visual.door_yaw);
+                                    } else {
+                                        (position, yaw) = (visual.position, visual.yaw);
+                                    }
+                                }
+                            }
+                            instances.push(Instance {
+                                id: 0,
+                                mesh: ghost_mesh,
+                                position,
+                                yaw,
+                                bounds: piece.bounds,
+                                color: if valid.is_ok() {
+                                    [0.1, 1., 0.2]
+                                } else {
+                                    [1., 0.1, 0.1]
+                                },
+                            });
+                        }
+                        if input.place {
+                            if valid.is_ok() {
+                                self.add_attachment(parent.id, &piece, slot);
+                            } else {
+                                self.message = valid.err();
+                            }
+                        }
+                    }
+                } else if let Some(mut cursor) = input.cursor {
+                    // Use a hit ceiling/floor as the adjacent layer's anchor;
+                    // intersecting the active plane alone aims inside the room.
+                    if piece.is_cell()
+                        && let Some((origin, direction)) = input.ray
+                        && let Some(hit) = crate::base_planner_collision::raycast(
+                            &self.data.pieces,
+                            &self.plan.placements,
+                            origin,
+                            direction,
+                        )
+                        && hit.normal[1].abs() > 0.5
+                        && let Some(parent) = self
+                            .plan
+                            .placements
+                            .iter()
+                            .find(|p| p.id == hit.placement_id)
+                        && let Some(owner) = rules::find_piece(&self.data.pieces, &parent.tech)
+                        && owner.is_cell()
+                        && (cursor[1] - parent.position[1]).abs() <= rules::CELL_SIZE[1] + 0.1
+                    {
+                        let side = hit.normal[1].signum();
+                        cursor = [
+                            hit.position[0],
+                            parent.position[1] + side * rules::CELL_SIZE[1],
+                            hit.position[2],
+                        ];
+                        if matches!(piece.cell_type.as_str(), "Room" | "LargeRoom")
+                            && piece.cell_type == owner.cell_type
+                        {
+                            cursor[0] = parent.position[0];
+                            cursor[2] = parent.position[2];
+                        }
+                        if piece.cell_type == "Connector" || owner.cell_type == "Connector" {
+                            cursor[0] = parent.position[0];
+                            cursor[2] = parent.position[2];
+                        }
+                    }
+                    let mut candidate = rules::snap(
+                        &piece,
+                        &self.data.pieces,
+                        &self.plan.placements,
+                        cursor,
+                        self.yaw,
+                    );
+                    // Use the imported physical mounting surface, rather than
+                    // treating a room's visible bounding box as a solid object.
+                    let mut surface_error = None;
+                    if !piece.is_cell() {
+                        if let Some((origin, direction)) = input.ray {
+                            if let Some(hit) = crate::base_planner_collision::raycast(
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                origin,
+                                direction,
+                            ) {
+                                let construction = piece.extra.get("constructable");
+                                let field = if hit.normal[1] < -0.33 {
+                                    "allowedOnCeiling"
+                                } else if hit.normal[1] < 0.33 {
+                                    "allowedOnWall"
+                                } else {
+                                    "allowedOnGround"
+                                };
+                                if construction
+                                    .and_then(|c| c.get(field))
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(false)
+                                {
+                                    surface_error =
+                                        Some("This piece cannot mount on that surface".to_owned());
+                                }
+                                if hit.constructable == Some(true)
+                                    && construction
+                                        .and_then(|c| c.get("allowedOnConstructables"))
+                                        .and_then(serde_json::Value::as_bool)
+                                        == Some(false)
+                                {
+                                    surface_error = Some(
+                                        "This piece cannot mount on another constructable"
+                                            .to_owned(),
+                                    );
+                                }
+                                candidate.position = hit.position;
+                                candidate.surface_normal = Some(hit.normal);
+                                candidate.allowed_surface =
+                                    Some((hit.placement_id, hit.collider_id));
+                            }
+                        }
+                    }
+                    let valid = surface_error.map_or_else(
+                        || {
+                            rules::validate_with_attachments(
+                                &piece,
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                &self.plan.attachments,
+                                &candidate,
+                            )
+                        },
+                        Err,
+                    );
+                    if self.show_ghost {
+                        let body = piece
+                            .extra
+                            .get("body_mesh")
+                            .and_then(|v| v.as_str())
+                            .filter(|v| !v.is_empty());
+                        let mut preview_meshes = vec![body.unwrap_or(&piece.mesh)];
+                        if body.is_some()
+                            && let Some(parts) =
+                                piece.extra.get("mesh_parts").and_then(|v| v.as_array())
+                        {
+                            preview_meshes.extend(
+                                parts
+                                    .iter()
+                                    .filter(|p| p["role"].as_str() != Some("exterior_support"))
+                                    .filter_map(|p| p["mesh"].as_str()),
+                            );
+                        }
+                        for mesh in preview_meshes {
+                            instances.push(Instance {
+                                id: 0,
+                                mesh: mesh.to_owned(),
+                                position: candidate.position,
+                                yaw: candidate.yaw as f32 * 90.,
+                                bounds: piece.bounds,
+                                color: if valid.is_ok() {
+                                    [0.1, 1., 0.2]
+                                } else {
+                                    [1., 0.1, 0.1]
+                                },
+                            });
+                        }
+                    }
+                    if input.place {
+                        if valid.is_ok() && self.plan.placements.len() < 5000 {
+                            let id = self.id();
+                            self.plan.placements.push(Placement {
+                                id,
+                                base_id: candidate.base_id.unwrap_or(id),
+                                tech: piece.key().into(),
+                                position: candidate.position,
+                                yaw: candidate.yaw,
+                                temperature: 80.,
+                                charging: self.plan.charge_all
+                                    && crate::base_planner_energy::is_charger(piece.key()),
+                                ..Default::default()
+                            });
+                            if piece.is_cell() {
+                                self.level =
+                                    (candidate.position[1] / rules::CELL_SIZE[1]).round() as i32;
+                            }
+                            self.select_components(self.descendants(id), false, Some(id));
+                            self.dirty = true;
+                            self.message = None;
+                        } else {
+                            self.message = valid.err();
+                        }
+                    }
+                }
+            }
+            self.view.paint(ui, frame.gl(), &input, instances);
+            if let Some(message) = &self.message {
+                ui.painter().text(
+                    input.rect.left_bottom() + egui::vec2(12., -32.),
+                    egui::Align2::LEFT_BOTTOM,
+                    message,
+                    egui::FontId::proportional(16.),
+                    Color32::LIGHT_RED,
+                );
+            }
+        });
+        if self.dirty {
+            ctx.request_repaint();
+        }
+        self.rename_window(ctx);
+        self.saved_plan_windows(ctx);
+        self.record_edit(before);
+        self.save();
+        import
+    }
+}
+
+fn load_icon(ctx: &egui::Context, root: &Path, name: &str) -> Result<egui::TextureHandle, String> {
+    let relative = Path::new(name);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        || !(relative.starts_with("base-planner-models") || relative.starts_with("crafting-icons"))
+    {
+        return Err("Invalid icon path".into());
+    }
+    let base = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = base
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !path.starts_with(&base)
+        || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024
+    {
+        return Err("Invalid icon file".into());
+    }
+    let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|e| e.to_string())?
+        .thumbnail(64, 64)
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Ok(ctx.load_texture(
+        format!("base-icon/{name}"),
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+    #[test]
+    fn layer_shortcuts_work_after_a_catalog_button_has_focus() {
+        let root = std::env::temp_dir().join("atlas-planner-shortcut-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        let ctx = egui::Context::default();
+        let button = egui::Id::new("catalog-button");
+        ctx.memory_mut(|m| m.request_focus(button));
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::ArrowUp)],
+                ..Default::default()
+            },
+            |ctx| app.shortcuts(ctx),
+        );
+        assert_eq!(app.level, 1);
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::ArrowDown)],
+                ..Default::default()
+            },
+            |ctx| app.shortcuts(ctx),
+        );
+        assert_eq!(app.level, 0);
+    }
+    #[test]
+    fn layer_shortcuts_do_not_intercept_search_editing() {
+        let root = std::env::temp_dir().join("atlas-planner-text-shortcut-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("planner-search-test");
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::ArrowUp)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TextEdit::store_state(ctx, id, egui::text_edit::TextEditState::default());
+                ctx.memory_mut(|m| m.request_focus(id));
+                app.shortcuts(ctx);
+            },
+        );
+        assert_eq!(app.level, 0);
+    }
+    #[test]
+    fn escape_cancels_tool_and_selection() {
+        let root = std::env::temp_dir().join("atlas-planner-escape-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        app.selected_piece = Some("BaseRoom".into());
+        app.plan.selected = Some(1);
+        app.inspect = true;
+        let ctx = egui::Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::Escape)],
+                ..Default::default()
+            },
+            |ctx| app.shortcuts(ctx),
+        );
+        assert!(app.selected_piece.is_none());
+        assert!(app.plan.selected.is_none());
+        assert!(!app.inspect);
+    }
+    #[test]
+    fn interior_groups_are_available_in_catalog() {
+        for group in ["InteriorModules", "Miscellaneous"] {
+            let mut piece = Piece::default();
+            piece
+                .extra
+                .insert("builder_group".into(), serde_json::json!(group));
+            assert!(Planner::catalog_piece_visible(&piece));
+        }
+        let piece = Piece {
+            category: vec!["Base Pieces".into()],
+            ..Default::default()
+        };
+        assert!(Planner::catalog_piece_visible(&piece));
+    }
+    #[test]
+    fn empty_optional_body_does_not_hide_a_placed_model() {
+        let root = std::env::temp_dir().join("atlas-planner-no-import-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        let mut piece = Piece {
+            tech: "TestFoundation".into(),
+            mesh: "base-planner-models/foundation.bin".into(),
+            cell_type: "Foundation".into(),
+            grid_cells: vec![[0, 0, 0]],
+            ..Default::default()
+        };
+        piece
+            .extra
+            .insert("body_mesh".into(), serde_json::json!(""));
+        app.data.pieces = vec![piece];
+        app.plan.placements = vec![Placement {
+            id: 1,
+            tech: "TestFoundation".into(),
+            ..Default::default()
+        }];
+        let scene = app.instances();
+        assert_eq!(scene.len(), 1);
+        assert_eq!(scene[0].mesh, "base-planner-models/foundation.bin");
+    }
+
+    #[test]
+    fn a_fitted_wall_replaces_only_its_own_closed_panel() {
+        let root = std::env::temp_dir().join("atlas-planner-no-import-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        let mut room = Piece {
+            tech: "TestRoom".into(),
+            mesh: "base-planner-models/full.bin".into(),
+            cell_type: "Room".into(),
+            grid_cells: vec![[0, 0, 0]],
+            ..Default::default()
+        };
+        room.extra.insert(
+            "body_mesh".into(),
+            serde_json::json!("base-planner-models/body.bin"),
+        );
+        room.extra.insert(
+            "mesh_parts".into(),
+            serde_json::json!([
+                {"mesh":"base-planner-models/wall0.bin","role":"wall","wall_slot":0},
+                {"mesh":"base-planner-models/wall1.bin","role":"wall","wall_slot":1},
+                {"mesh":"base-planner-models/roof.bin","role":"roof"}
+            ]),
+        );
+        let window = Piece {
+            tech: "TestWindow".into(),
+            kind: "face".into(),
+            occupancy: "wall".into(),
+            ..Default::default()
+        };
+        app.data.pieces = vec![room, window];
+        app.plan.placements = vec![Placement {
+            id: 1,
+            tech: "TestRoom".into(),
+            ..Default::default()
+        }];
+        app.plan.attachments = vec![Attachment {
+            id: 2,
+            parent_id: 1,
+            tech: "TestWindow".into(),
+            wall_slot: Some(0),
+            ..Default::default()
+        }];
+        let scene = app.instances();
+        let names: BTreeSet<_> = scene.iter().map(|i| i.mesh.as_str()).collect();
+        assert!(names.contains("base-planner-models/body.bin"));
+        assert!(names.contains("base-planner-models/wall1.bin"));
+        assert!(names.contains("base-planner-models/roof.bin"));
+        assert!(!names.contains("base-planner-models/wall0.bin"));
+        assert!(!names.contains("base-planner-models/full.bin"));
+    }
+    #[test]
+    fn stacked_rooms_keep_interiors_and_hide_only_joining_outer_shells() {
+        let root = std::env::temp_dir().join("atlas-planner-stack-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        let mut room = Piece {
+            tech: "Room".into(),
+            cell_type: "Room".into(),
+            grid_cells: vec![[0, 0, 0]],
+            ..Default::default()
+        };
+        room.extra
+            .insert("body_mesh".into(), serde_json::json!("body"));
+        room.extra.insert(
+            "mesh_parts".into(),
+            serde_json::json!([
+                {"mesh":"outer-top","role":"roof"},
+                {"mesh":"outer-bottom","role":"exterior_floor"},
+                {"mesh":"inside-top","role":"interior_roof"},
+                {"mesh":"inside-bottom","role":"floor"}
+            ]),
+        );
+        app.data.pieces = vec![room];
+        app.plan.placements = vec![
+            Placement {
+                id: 1,
+                tech: "Room".into(),
+                ..Default::default()
+            },
+            Placement {
+                id: 2,
+                tech: "Room".into(),
+                position: [0., 3.5, 0.],
+                ..Default::default()
+            },
+        ];
+        let scene = app.instances();
+        let count = |name| scene.iter().filter(|i| i.mesh == name).count();
+        assert_eq!(count("body"), 2);
+        assert_eq!(count("outer-top"), 1);
+        assert_eq!(count("outer-bottom"), 1);
+        assert_eq!(count("inside-top"), 2);
+        assert_eq!(count("inside-bottom"), 2);
+    }
+    #[test]
+    fn underwater_face_variant_matches_parent_and_short_wall() {
+        let mut hatch = Piece {
+            mesh: "fallback".into(),
+            ..Default::default()
+        };
+        hatch.extra.insert("mesh_variants".into(), serde_json::json!({"Room":"room-wet","Moonpool":"moon-wet","MoonpoolShort":"moon-short-wet"}));
+        let room = Piece {
+            cell_type: "Room".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            Planner::attachment_mesh(&hatch, Some(&room), None),
+            "room-wet"
+        );
+        let moon = Piece {
+            cell_type: "Moonpool".into(),
+            walls: vec![rules::Connector {
+                normal: [1, 0, 0],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            Planner::attachment_mesh(&hatch, Some(&moon), Some(0)),
+            "moon-short-wet"
+        );
+    }
+    #[test]
+    fn connecting_faces_use_the_authored_collar_instead_of_closed_wall() {
+        let root = std::env::temp_dir().join("atlas-planner-connection-fixture");
+        let mut app = Planner::new(root.clone(), root);
+        let mut room = Piece {
+            tech: "Room".into(),
+            cell_type: "Room".into(),
+            grid_cells: vec![[0, 0, 0]],
+            walls: vec![rules::Connector {
+                cell: Some([0, 0, 0]),
+                normal: [1, 0, 0],
+                kind: "connection".into(),
+                ..Default::default()
+            }],
+            connectors: vec![rules::Connector {
+                cell: Some([0, 0, 0]),
+                position: [2.5, 0., 0.],
+                normal: [1, 0, 0],
+                kind: "connection".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        room.extra
+            .insert("body_mesh".into(), serde_json::json!("body"));
+        room.extra.insert("mesh_parts".into(),serde_json::json!([{"mesh":"wall","connection_mesh":"collar","role":"wall","wall_slot":0}]));
+        let neighbor = Piece {
+            tech: "Corridor".into(),
+            cell_type: "Corridor".into(),
+            grid_cells: vec![[0, 0, 0]],
+            connectors: vec![rules::Connector {
+                position: [-2.5, 0., 0.],
+                normal: [-1, 0, 0],
+                kind: "connection".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.data.pieces = vec![room, neighbor];
+        app.plan.placements = vec![
+            Placement {
+                id: 1,
+                tech: "Room".into(),
+                ..Default::default()
+            },
+            Placement {
+                id: 2,
+                tech: "Corridor".into(),
+                position: [5., 0., 0.],
+                ..Default::default()
+            },
+        ];
+        let scene = app.instances();
+        assert!(scene.iter().any(|i| i.mesh == "collar"));
+        assert!(!scene.iter().any(|i| i.mesh == "wall"));
+    }
+    #[test]
+    fn imported_planner_catalog_and_operating_rules_when_fixture_is_supplied() {
+        let Some(root) = std::env::var_os("ATLAS_TEST_BASE_PLANNER") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let mut app = Planner::new(
+            root.clone(),
+            std::env::temp_dir().join("atlas-planner-fixture-no-state"),
+        );
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.data.pieces.len() > 20);
+        let room = rules::find_piece(&app.data.pieces, "BaseRoom")
+            .unwrap()
+            .clone();
+        assert_eq!(rules::wall_count(&room), 8);
+        assert!(!room.mesh.is_empty());
+        assert!(root.join(&room.mesh).is_file());
+        let reactor = rules::find_piece(&app.data.pieces, "BaseBioReactor")
+            .unwrap()
+            .clone();
+        app.plan = Plan {
+            daylight: 1.,
+            depth: 150.,
+            placements: vec![Placement {
+                id: 1,
+                tech: room.key().into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.add_attachment(1, &reactor, Some(0));
+        assert_eq!(app.plan.attachments.len(), 1);
+        assert!(
+            rules::interior_allowed(
+                &app.data.pieces,
+                &app.plan.placements,
+                &app.plan.attachments,
+                1,
+                &reactor,
+                Some(0)
+            )
+            .is_err()
+        );
+        let power = crate::base_planner_energy::totals(
+            &app.data.rules,
+            &app.data.pieces,
+            &app.plan.placements,
+            &app.plan.attachments,
+            app.plan.depth,
+            1.,
+        );
+        assert!(power.production > 0.0);
+        assert!(power.capacity > 0.0);
+        assert!(power.integrity_known);
+        assert!(power.unknown.is_empty(), "{:?}", power.unknown);
+    }
+}
+
+/// Private rendering fixture entry point; never compiled into the distributed
+/// application and never changes the user plan or imported data.
+#[cfg(test)]
+pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Vec<Instance> {
+    let planner = Planner::new(root, state);
+    assert!(planner.error.is_none(), "{:?}", planner.error);
+    planner.instances()
+}
+
+/// Reproducible CPU benchmark using a private plan; no user workspace is changed.
+pub(crate) fn benchmark_cpu(args: Vec<PathBuf>) -> Result<(), String> {
+    if args.len() != 3 {
+        return Err("Expected DATA PLAN OUTPUT paths".into());
+    }
+    let mut app = Planner::new(
+        args[0].clone(),
+        args[2]
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("benchmark-state"),
+    );
+    if let Some(error) = &app.error {
+        return Err(error.clone());
+    }
+    let full: Plan = serde_json::from_slice(&std::fs::read(&args[1]).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut cases = Vec::new();
+    for limit in [
+        100usize,
+        400,
+        full.placements.len() + full.attachments.len(),
+    ] {
+        app.plan = full.clone();
+        if limit < full.placements.len() + full.attachments.len() {
+            let room_count = (limit / 8).max(1);
+            let members: Vec<_> = full
+                .placements
+                .iter()
+                .take(room_count)
+                .map(|p| p.id)
+                .collect();
+            app.plan = app.snapshot(Some(&members));
+        }
+        let context = egui::Context::default();
+        let mut scenes = Vec::new();
+        let mut panels = Vec::new();
+        for frame in 0..8 {
+            let start = std::time::Instant::now();
+            let count = std::hint::black_box(app.instances()).len();
+            let scene_ms = start.elapsed().as_secs_f64() * 1000.;
+            let start = std::time::Instant::now();
+            let output = context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1450., 930.),
+                    )),
+                    time: Some(frame as f64 / 60.),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("bench-left")
+                        .exact_width(320.)
+                        .show(ctx, |ui| {
+                            app.left(ui);
+                        });
+                    egui::SidePanel::right("bench-right")
+                        .exact_width(360.)
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| app.right(ui));
+                        });
+                },
+            );
+            std::hint::black_box(output);
+            if frame > 0 {
+                scenes.push(scene_ms);
+                panels.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            if frame == 7 {
+                cases.push(serde_json::json!({"components":app.plan.placements.len()+app.plan.attachments.len(),"instances":count,"scene_ms":scenes,"panels_ms":panels}));
+            }
+        }
+    }
+    std::fs::write(&args[2],serde_json::to_vec_pretty(&serde_json::json!({"scope":"Native release CPU scene preparation and egui side panels; excludes GPU draw and disk model loading", "cases":cases})).unwrap()).map_err(|e|e.to_string())?;
+    println!("Wrote {}", args[2].display());
+    Ok(())
+}

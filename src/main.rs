@@ -4,6 +4,10 @@
 //! navigation and passes shared state (such as a save snapshot) to those screens.
 mod audio;
 mod aurora;
+mod base_planner;
+mod base_planner_collision;
+mod base_planner_energy;
+mod base_planner_rules;
 mod crafting;
 mod crafting_model;
 mod data_manager;
@@ -710,11 +714,19 @@ impl Atlas {
     /// Locate the southwest landmass from imported terrain, rather than clipping
     /// the Mountain Island or the seafloor beneath the Floating Island.
     fn update_floating_island_depth(&mut self, ctx: &egui::Context) {
-        if self.surface_has_island == self.render_floating_island { return; }
+        if self.surface_has_island == self.render_floating_island {
+            return;
+        }
         self.update_floating_island_bounds();
         if self.alternate_surface.is_none() {
             if let Some(bounds) = self.floating_island_bounds {
-                self.alternate_surface = Some(maps::without_floating_island(ctx, &self.meta, &self.maps[1], &self.cave_intervals, bounds));
+                self.alternate_surface = Some(maps::without_floating_island(
+                    ctx,
+                    &self.meta,
+                    &self.maps[1],
+                    &self.cave_intervals,
+                    bounds,
+                ));
             }
         }
         if let Some(alternate) = &mut self.alternate_surface {
@@ -724,13 +736,23 @@ impl Atlas {
     }
 
     fn update_floating_island_bounds(&mut self) {
-        if self.floating_island_bounds.is_some() { return; }
+        if self.floating_island_bounds.is_some() {
+            return;
+        }
         let step = self.meta.world_size / self.meta.width as f32;
-        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
         for (i, height) in self.maps[0].heights.iter().enumerate() {
-            if !height.is_finite() || *height < 0.0 { continue; }
+            if !height.is_finite() || *height < 0.0 {
+                continue;
+            }
             let x = self.meta.origin[0] + (i % self.meta.width) as f32 * step;
-            let z = self.meta.origin[2] + (i / self.meta.width) as f32 * self.meta.world_size / self.meta.height as f32;
+            let z = self.meta.origin[2]
+                + (i / self.meta.width) as f32 * self.meta.world_size / self.meta.height as f32;
             if x < 0.0 && z < 0.0 {
                 bounds[0] = bounds[0].min(x - 32.0);
                 bounds[1] = bounds[1].min(z - 32.0);
@@ -2563,6 +2585,7 @@ impl Atlas {
 #[derive(Clone, Copy, PartialEq, Eq)]
 /// The selected top-level view. Keep screen state in its owning module when switching tabs.
 enum AppScreen {
+    BasePlanning,
     Map,
     Map3d,
     Encyclopedia,
@@ -2588,6 +2611,7 @@ struct DistributionApp {
     map3d: map3d::Viewer,
     encyclopedia: encyclopedia::Encyclopedia,
     crafting: crafting::Crafting,
+    base_planner: base_planner::Planner,
     events: events::Events,
     text_size: f32,
     marker_scale: f32,
@@ -2635,7 +2659,9 @@ impl DistributionApp {
         };
         if let Some(atlas) = &mut atlas {
             atlas.terrain_lod = preferences["terrain_lod"].as_bool().unwrap_or(true);
-            atlas.render_floating_island = preferences["render_floating_island"].as_bool().unwrap_or(true);
+            atlas.render_floating_island = preferences["render_floating_island"]
+                .as_bool()
+                .unwrap_or(true);
         }
         let available = map_imports::available(&data);
         let selected_map_profile = preferences["selected_map_profile"]
@@ -2665,6 +2691,7 @@ impl DistributionApp {
             map3d: map3d::Viewer::new(selected_root),
             encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
             crafting: crafting::Crafting::new(data.clone(), setup::app_dir()),
+            base_planner: base_planner::Planner::new(data.clone(), setup::app_dir()),
             events: events::Events::new(data),
             text_size,
             marker_scale,
@@ -2816,6 +2843,7 @@ impl DistributionApp {
         }
         self.encyclopedia.reload();
         self.crafting.reload();
+        self.base_planner.reload();
         self.events.reload();
         if let Some(atlas) = &mut self.atlas
             && let Ok(bytes) = std::fs::read(storage::data_dir().join("tech-info.json"))
@@ -2957,6 +2985,7 @@ impl DistributionApp {
             egui::CollapsingHeader::new("Unfinished")
                 .default_open(true)
                 .show(ui, |ui| {
+                    ui.label("Base Planning: large-room partitions are currently disabled.");
                     ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
                     ui.checkbox(&mut self.unfinished.object_renders, "Object Renders");
                     ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
@@ -2980,6 +3009,22 @@ impl DistributionApp {
         }
     }
     fn tabs(&mut self, ctx: &egui::Context) {
+        // egui chooses directional focus before widgets are drawn. The planner
+        // owns arrow keys, so cancel that navigation before even drawing tabs.
+        if matches!(self.screen, AppScreen::BasePlanning)
+            && ctx.input(|i| {
+                [
+                    egui::Key::ArrowUp,
+                    egui::Key::ArrowDown,
+                    egui::Key::ArrowLeft,
+                    egui::Key::ArrowRight,
+                ]
+                .iter()
+                .any(|key| i.key_pressed(*key))
+            })
+        {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         let previous = self.screen;
         egui::TopBottomPanel::top("application_tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -2994,6 +3039,7 @@ impl DistributionApp {
                         }
                         self.navigation_tab(ui, AppScreen::Encyclopedia, "Encyclopedia");
                         self.navigation_tab(ui, AppScreen::Crafting, "Crafting");
+                        self.navigation_tab(ui, AppScreen::BasePlanning, "Base Planning");
                         self.navigation_tab(ui, AppScreen::Events, "Events");
                     });
                 });
@@ -3076,6 +3122,11 @@ impl eframe::App for DistributionApp {
         self.encyclopedia.display = self.display;
         self.events.display = self.display;
         match self.screen {
+            AppScreen::BasePlanning => {
+                if self.base_planner.ui(ctx, frame) {
+                    self.open_setup(setup::Setup::section_import("base-planner".into()));
+                }
+            }
             AppScreen::Settings => self.settings(ctx),
             AppScreen::Map3d => {
                 if self.saves.map_toolbar(ctx) {
@@ -3173,12 +3224,14 @@ impl eframe::App for DistributionApp {
         if let Some(gl) = context {
             self.map3d.destroy(gl);
             self.encyclopedia.destroy(gl);
+            self.base_planner.destroy(gl);
         }
         self.setup.cancel();
         for setup in &self.background_imports {
             setup.cancel();
         }
         self.crafting.save();
+        self.base_planner.save();
         let _ = std::fs::create_dir_all(setup::app_dir());
         if let Ok(bytes) = serde_json::to_vec_pretty(
             &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
@@ -3208,6 +3261,18 @@ fn configure_reading_text(ctx: &egui::Context, size: f32) {
     });
 }
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--atlas-base-benchmark") {
+        if let Err(error) = base_planner::benchmark_cpu(
+            std::env::args_os()
+                .skip(2)
+                .map(std::path::PathBuf::from)
+                .collect(),
+        ) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--atlas-export-worker") {
         return map3d::run_export_worker(std::env::args_os().nth(2).map(std::path::PathBuf::from));
     }
@@ -3511,6 +3576,10 @@ mod interface_tests {
             crafting: crafting::Crafting::new(
                 std::env::temp_dir().join("atlas-no-crafting"),
                 std::env::temp_dir().join("atlas-crafting-test-state"),
+            ),
+            base_planner: base_planner::Planner::new(
+                std::env::temp_dir().join("atlas-no-planner"),
+                std::env::temp_dir().join("atlas-planner-test-state"),
             ),
             events: events::Events::new(std::env::temp_dir().join("atlas-no-events")),
             text_size: 18.0,

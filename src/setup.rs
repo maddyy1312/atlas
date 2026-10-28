@@ -93,6 +93,7 @@ enum Message {
     Started,
     Log(String),
     Progress(f32),
+    ProgressUnknown,
     Folder(Option<String>),
     Finished(Result<(), String>),
 }
@@ -407,10 +408,14 @@ impl Setup {
                     self.started = Some(std::time::Instant::now());
                     self.progress = 0.;
                 }
+                Message::ProgressUnknown => {
+                    self.progress = f32::NAN;
+                    self.started = Some(std::time::Instant::now());
+                }
                 Message::Progress(value) => {
                     // Sub-imports can restart their own progress counter. Re-estimate
                     // the current phase instead of carrying a stale rate across phases.
-                    if value + 0.01 < self.progress {
+                    if self.progress.is_finite() && value + 0.01 < self.progress {
                         self.started = Some(std::time::Instant::now());
                     }
                     self.progress = value.clamp(0., 1.);
@@ -517,7 +522,7 @@ impl Setup {
         } else {
             "Complete"
         };
-        let eta = if self.running && !self.queued {
+        let eta = if self.running && !self.queued && self.progress.is_finite() {
             self.started
                 .map(|t| format!(" · {}", crate::estimates::remaining(t, self.progress)))
                 .unwrap_or_default()
@@ -546,9 +551,13 @@ impl Setup {
             info
         };
         let remaining = if self.running && !self.queued {
-            self.started
-                .map(|t| crate::estimates::remaining(t, self.progress))
-                .unwrap_or_default()
+            if self.progress.is_finite() {
+                self.started
+                    .map(|t| format!("Step: {}", crate::estimates::remaining(t, self.progress)))
+                    .unwrap_or_default()
+            } else {
+                "Estimating…".into()
+            }
         } else {
             String::new()
         };
@@ -670,7 +679,14 @@ impl Setup {
 
                 });
                 if self.running {
-                    if let Some(started) = self.started { ui.label(crate::estimates::remaining(started, self.progress)); ui.add(egui::ProgressBar::new(self.progress).show_percentage()); }
+                    if let Some(started) = self.started {
+                        if self.progress.is_finite() {
+                            ui.label(format!("Current step: {}",crate::estimates::remaining(started, self.progress)));
+                            ui.add(egui::ProgressBar::new(self.progress).show_percentage());
+                        } else {
+                            ui.add(egui::ProgressBar::new(0.).animate(true).text("Working…"));
+                        }
+                    }
                     if let Some(message) = self.logs.back() { ui.label(message); }
                     ui.horizontal(|ui| {ui.spinner();ui.label(if self.cancelling {"Cancelling after the current tool step…"} else if self.queued {"Queued — waiting for the current import."} else {"Preparing local data. First import can take several minutes."});});
                     if ui.add_enabled(!self.cancelling,egui::Button::new("Cancel import")).clicked() {
@@ -721,6 +737,11 @@ fn run_command(
                 .filter(|v| v.is_finite())
             {
                 let _ = tx.send(Message::Progress(progress as f32));
+            } else if event
+                .get("progress")
+                .is_some_and(serde_json::Value::is_null)
+            {
+                let _ = tx.send(Message::ProgressUnknown);
             }
             events.push(event);
         } else {

@@ -343,7 +343,7 @@ impl Manager {
                 if let Some(a) = self.row(ui, root, "all", "All game data", &[]) {
                     action = Some(a)
                 }
-                for group in ["Map", "Encyclopedia", "Crafting", "Events"] {
+                for group in ["Map", "Encyclopedia", "Crafting", "Events", "Base Planning"] {
                     ui.separator();
                     egui::CollapsingHeader::new(group)
                         .default_open(true)

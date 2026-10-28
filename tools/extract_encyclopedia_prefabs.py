@@ -162,7 +162,7 @@ def lod_identity(tid,transforms,names,parents,root):
         tid=parents.get(tid,0)
     return tuple(reversed(chain)),max(levels,default=0)
 
-def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,root_override=None):
+def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,root_override=None,surface_filter=None,active_overrides=None,posed_vertices=None):
     """Resolve renderer -> mesh and transform links; reject ambiguous serialized identities."""
     assets=index(folder);byid={};components=[];root=None;source=None
     for ident,name,kind,src,path in assets:byid.setdefault(ident,[]).append((name,kind,src,path))
@@ -203,14 +203,15 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,roo
             target=source if not key[0] else (links or {}).get((source,key[0]))
             docs=[a for a in byid.get(key[1],[]) if a[1]=='Material' and a[2]==target and a[3]]
             doc=json.loads(docs[0][3].read_text()) if len(docs)==1 else {}
-            material_visibility[key]=not technical_surface(doc.get('m_Name',pointer.get('Name','')),doc.get('m_Shader',{}).get('Name',''))
+            material_visibility[key]=not technical_surface(doc.get('m_Name',pointer.get('Name','')),doc.get('m_Shader',{}).get('Name','')) and (surface_filter is None or surface_filter(doc))
         return material_visibility[key]
     def renderer_active(component):
         go=int(component['m_GameObject']['m_PathID']);renderer=renderers.get(go,{})
         if state.get(str(renderer.get('m_PathID')),{}).get('enabled') is False:return False
         tid=go_transform.get(go)
         while tid and tid!=root_transform:
-            if state.get(str(transforms[tid]['m_GameObject']['m_PathID']),{}).get('active') is False:return False
+            object_id=str(transforms[tid]['m_GameObject']['m_PathID'])
+            if (active_overrides or {}).get(object_id,state.get(object_id,{}).get('active')) is False:return False
             tid=parents.get(tid,0)
         return True
     best_lod={}
@@ -232,6 +233,9 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,roo
         if len(choices)!=1:continue
         source_mesh=Path(mesh_index.get(str(mesh_source)+'|'+str(meshid),'/nonexistent-model-mesh')) if mesh_index is not None else meshes/(str(meshid)+'.obj')
         if not source_mesh.is_file():continue
+        # Optional static skin baking supplies root-local positions from the
+        # selected game's Avatar; rigid import paths retain their old behavior.
+        posed=(posed_vertices or {}).get(str(d.get('m_PathID')))
         points=[];uvs=[];base=len(vertices);submesh=0;groups=[]
         renderer=renderers.get(go,{})
         materials=renderer.get('m_Materials',[])
@@ -240,7 +244,10 @@ def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,roo
         for line in source_mesh.read_text().splitlines():
             if line.startswith('v '):
                 q=[float(x) for x in line.split()[1:4]];q[0]*=-1 # AssetStudio OBJ mirrors Unity X.
-                p=[sum(transform[r][c]*[*q,1][c] for c in range(4)) for r in range(3)]
+                if posed is not None:
+                    if len(points)>=len(posed):raise ValueError('Static skin vertex count mismatch')
+                    p=posed[len(points)]
+                else:p=[sum(transform[r][c]*[*q,1][c] for c in range(4)) for r in range(3)]
                 if any(not math.isfinite(v) or abs(v)>10000 for v in p):raise ValueError('Invalid model vertex')
                 points.append(p)
             elif line.startswith('vt '):uvs.append([float(x) for x in line.split()[1:3]])
@@ -405,9 +412,9 @@ def extract(game,enttech,enum_path,assetstudio,dotnet,work,output,models=False,e
         return tech,data
     result={'schema_version':1,'by_tech':{}}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for tech,data in pool.map(export,sorted(mapping.items())):
+        for completed,(tech,data) in enumerate(pool.map(export,sorted(mapping.items())),1):
             result['by_tech'][tech]=data
-            print(json.dumps({'event':'prefab','techtype':tech,'models':models}),flush=True)
+            print(json.dumps({'event':'prefab','techtype':tech,'models':models,'completed':completed,'total':len(mapping)}),flush=True)
     if models:
         media=output/'encyclopedia-models';media.mkdir(exist_ok=True)
         if tech_types is None:

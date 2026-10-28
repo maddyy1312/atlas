@@ -1,0 +1,563 @@
+//! User-owned plan library. Saves contain placement records, never game assets.
+//! Merging remaps every object/base ID and offsets the incoming footprint, so
+//! attachments cannot bind to existing rooms or silently overlap the old base.
+use super::{Plan, Planner, rules};
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const BENCHMARK: &str = include_str!("../assets/base-plan-benchmark.json");
+const MAX_SAVE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct SavedPlan {
+    format: String,
+    version: u32,
+    name: String,
+    plan: Plan,
+}
+struct SaveDraft {
+    name: String,
+    plan: Plan,
+}
+struct LoadDraft {
+    name: String,
+    plan: Plan,
+    base: Option<u64>,
+}
+pub(super) struct Library {
+    folder: PathBuf,
+    files: Vec<PathBuf>,
+    save: Option<SaveDraft>,
+    load: Option<LoadDraft>,
+    status: Option<String>,
+}
+impl Library {
+    pub(super) fn new(folder: PathBuf) -> Self {
+        let mut library = Self {
+            folder,
+            files: Vec::new(),
+            save: None,
+            load: None,
+            status: None,
+        };
+        // Seed only on first use. Never replace a user's copy of the example.
+        let seed = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(&library.folder)?;
+            let path = library
+                .folder
+                .join("Performance Benchmark - 972 components.json");
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(mut file) => file.write_all(BENCHMARK.as_bytes()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            }
+        })();
+        if let Err(error) = seed {
+            library.status = Some(format!("Cannot prepare plan saves: {error}"));
+        }
+        library.refresh();
+        library
+    }
+    fn refresh(&mut self) {
+        match std::fs::read_dir(&self.folder) {
+            Ok(entries) => {
+                self.files = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "json"))
+                    .collect();
+                self.files.sort();
+            }
+            Err(error) => self.status = Some(format!("Cannot list saved plans: {error}")),
+        }
+    }
+    pub(super) fn begin_save(&mut self, name: String, plan: Plan) {
+        self.save = Some(SaveDraft { name, plan });
+    }
+    fn write_save(&mut self, name: &str, plan: &Plan) -> Result<PathBuf, String> {
+        let stem: String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(100)
+            .collect();
+        if stem.trim().is_empty() {
+            return Err("Enter a name for the plan.".into());
+        }
+        let data = serde_json::to_vec_pretty(&SavedPlan {
+            format: "atlas-base-plan".into(),
+            version: 1,
+            name: name.trim().into(),
+            plan: plan.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
+        for suffix in 0..10000 {
+            let file_name = if suffix == 0 {
+                format!("{stem}.json")
+            } else {
+                format!("{stem} ({suffix}).json")
+            };
+            let path = self.folder.join(file_name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    if let Err(error) = file.write_all(&data).and_then(|_| file.sync_all()) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(error.to_string());
+                    }
+                    return Ok(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err("Too many saved plans with that name.".into())
+    }
+    fn open(&mut self, path: &Path) -> Result<(), String> {
+        let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        if metadata.len() > MAX_SAVE_BYTES {
+            return Err("This plan exceeds the 64 MB limit.".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read plan: {e}"))?;
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let (name, plan) = if value.get("format").is_some() {
+            let saved: SavedPlan = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            if saved.format != "atlas-base-plan" || saved.version != 1 {
+                return Err("Unsupported base plan format.".into());
+            }
+            (saved.name, saved.plan)
+        } else {
+            if !value.get("placements").is_some_and(|v| v.is_array()) {
+                return Err("This file is not a base plan.".into());
+            }
+            (
+                name,
+                serde_json::from_value(value).map_err(|e| e.to_string())?,
+            )
+        };
+        validate(&plan)?;
+        self.load = Some(LoadDraft {
+            name,
+            plan,
+            base: None,
+        });
+        Ok(())
+    }
+}
+
+fn validate(plan: &Plan) -> Result<(), String> {
+    let mut ids = BTreeSet::new();
+    let mut parents = BTreeSet::new();
+    for piece in &plan.placements {
+        if piece.id == 0
+            || piece.id > u64::MAX / 2
+            || piece.base_id > u64::MAX / 2
+            || !ids.insert(piece.id)
+            || piece.tech.is_empty()
+            || piece.yaw > 3
+            || !piece
+                .position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() < 1_000_000.)
+        {
+            return Err("Invalid or duplicate base component record.".into());
+        }
+        parents.insert(piece.id);
+    }
+    for item in plan.attachments.iter().chain(&plan.disabled_partitions) {
+        if item.id == 0
+            || item.id > u64::MAX / 2
+            || !ids.insert(item.id)
+            || !parents.contains(&item.parent_id)
+            || item.tech.is_empty()
+        {
+            return Err("Invalid interior component or missing parent room.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Resolve both new saves with membership IDs and older plans containing only
+/// socket-connected rooms. This keeps individual-base loading backward compatible.
+pub(super) fn groups(plan: &Plan, pieces: &[rules::Piece]) -> Vec<(u64, Vec<u64>)> {
+    let mut edges = rules::connected_pairs(pieces, &plan.placements);
+    let mut roots = BTreeMap::new();
+    for p in &plan.placements {
+        if p.base_id != 0 {
+            if let Some(&first) = roots.get(&p.base_id) {
+                edges.push((first, p.id));
+            } else {
+                roots.insert(p.base_id, p.id);
+            }
+        }
+    }
+    let mut remaining: BTreeSet<_> = plan.placements.iter().map(|p| p.id).collect();
+    let mut result = Vec::new();
+    while let Some(&first) = remaining.first() {
+        let mut todo = vec![first];
+        let mut members = Vec::new();
+        while let Some(id) = todo.pop() {
+            if !remaining.remove(&id) {
+                continue;
+            }
+            members.push(id);
+            for &(a, b) in &edges {
+                if a == id {
+                    todo.push(b);
+                } else if b == id {
+                    todo.push(a);
+                }
+            }
+        }
+        members.sort_unstable();
+        let key = plan
+            .placements
+            .iter()
+            .find(|p| p.id == first)
+            .map(|p| if p.base_id == 0 { first } else { p.base_id })
+            .unwrap_or(first);
+        result.push((key, members));
+    }
+    result
+}
+
+fn subset(plan: &Plan, members: Option<&[u64]>, pieces: &[rules::Piece]) -> Plan {
+    let mut copy = plan.clone();
+    if let Some(members) = members {
+        let ids: BTreeSet<_> = members.iter().copied().collect();
+        copy.placements.retain(|p| ids.contains(&p.id));
+        copy.attachments.retain(|p| ids.contains(&p.parent_id));
+        copy.disabled_partitions
+            .retain(|p| ids.contains(&p.parent_id));
+        copy.gathered.clear();
+    }
+    let mut names = BTreeMap::new();
+    for (index, (base, ids)) in groups(&copy, pieces).into_iter().enumerate() {
+        names.insert(
+            base,
+            plan.base_names
+                .get(&base)
+                .cloned()
+                .unwrap_or_else(|| format!("Base {}", index + 1)),
+        );
+        for p in &mut copy.placements {
+            if ids.contains(&p.id) {
+                p.base_id = base;
+            }
+        }
+    }
+    copy.base_names = names;
+    copy.selected = None;
+    copy.selected_ids.clear();
+    copy
+}
+
+impl Planner {
+    pub(super) fn snapshot(&self, members: Option<&[u64]>) -> Plan {
+        subset(&self.plan, members, &self.data.pieces)
+    }
+
+    pub(super) fn saved_plans_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Base Plans")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Save whole plan…").clicked() {
+                        self.library
+                            .begin_save("My base plan".into(), self.snapshot(None));
+                    }
+                    if ui.button("Refresh").clicked() {
+                        self.library.refresh();
+                    }
+                });
+                ui.weak(self.library.folder.display().to_string());
+                egui::ScrollArea::vertical()
+                    .id_salt("saved-base-plans")
+                    .max_height(180.)
+                    .show(ui, |ui| {
+                        for path in self.library.files.clone() {
+                            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                            if ui.selectable_label(false, name).clicked() {
+                                if let Err(error) = self.library.open(&path) {
+                                    self.library.status = Some(error);
+                                }
+                            }
+                        }
+                    });
+                if let Some(status) = &self.library.status {
+                    ui.label(status);
+                }
+            });
+    }
+
+    pub(super) fn apply_saved_plan(
+        &mut self,
+        mut incoming: Plan,
+        replace: bool,
+    ) -> Result<(), String> {
+        validate(&incoming)?;
+        let mut suspended = Vec::new();
+        incoming.attachments.retain(|a| {
+            if matches!(a.tech.as_str(), "BasePartition" | "BasePartitionDoor") {
+                suspended.push(a.clone());
+                false
+            } else {
+                true
+            }
+        });
+        incoming.disabled_partitions.extend(suspended);
+        if replace {
+            // Preserve the replaced workspace as a recoverable library save.
+            if !self.plan.placements.is_empty() {
+                self.library
+                    .write_save("Before replacement", &self.snapshot(None))?;
+            }
+            self.plan = incoming;
+        } else {
+            let mut remap = BTreeMap::new();
+            let mut next = self.next_id;
+            for id in incoming
+                .placements
+                .iter()
+                .map(|p| p.id)
+                .chain(
+                    incoming
+                        .attachments
+                        .iter()
+                        .chain(&incoming.disabled_partitions)
+                        .map(|a| a.id),
+                )
+                .chain(incoming.placements.iter().map(|p| p.base_id))
+                .filter(|id| *id != 0)
+            {
+                if let std::collections::btree_map::Entry::Vacant(entry) = remap.entry(id) {
+                    entry.insert(next);
+                    next = next
+                        .checked_add(1)
+                        .ok_or("Plan contains too many components.")?;
+                }
+            }
+            // Place beside the current footprint, on the same five-metre grid.
+            let offset = if self.plan.placements.is_empty() || incoming.placements.is_empty() {
+                0.
+            } else {
+                let right = self
+                    .plan
+                    .placements
+                    .iter()
+                    .map(|p| {
+                        let extra = rules::find_piece(&self.data.pieces, &p.tech)
+                            .map(|piece| piece.bounds[3].abs().max(piece.bounds[5].abs()))
+                            .unwrap_or(30.);
+                        p.position[0] + extra
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let left = incoming
+                    .placements
+                    .iter()
+                    .map(|p| p.position[0])
+                    .fold(f32::INFINITY, f32::min);
+                ((right + 20. - left) / rules::CELL_SIZE[0]).ceil() * rules::CELL_SIZE[0]
+            };
+            for p in &mut incoming.placements {
+                p.id = remap[&p.id];
+                p.base_id = if p.base_id == 0 { 0 } else { remap[&p.base_id] };
+                p.position[0] += offset;
+                if self.plan.charge_all
+                    && rules::find_piece(&self.data.pieces, &p.tech)
+                        .is_some_and(|p| crate::base_planner_energy::is_charger(p.key()))
+                {
+                    p.charging = true;
+                }
+            }
+            for a in incoming
+                .attachments
+                .iter_mut()
+                .chain(&mut incoming.disabled_partitions)
+            {
+                a.id = remap[&a.id];
+                a.parent_id = remap[&a.parent_id];
+                if self.plan.charge_all && crate::base_planner_energy::is_charger(&a.tech) {
+                    a.charging = true;
+                }
+            }
+            for (id, name) in incoming.base_names {
+                if let Some(&new) = remap.get(&id) {
+                    self.plan.base_names.insert(new, name);
+                }
+            }
+            self.plan.placements.extend(incoming.placements);
+            self.plan.attachments.extend(incoming.attachments);
+            self.plan
+                .disabled_partitions
+                .extend(incoming.disabled_partitions);
+        }
+        self.next_id = self
+            .plan
+            .placements
+            .iter()
+            .map(|p| p.id)
+            .chain(
+                self.plan
+                    .attachments
+                    .iter()
+                    .chain(&self.plan.disabled_partitions)
+                    .map(|a| a.id),
+            )
+            .chain(self.plan.placements.iter().map(|p| p.base_id))
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.plan.selected = None;
+        self.plan.selected_ids.clear();
+        self.selected_piece = None;
+        self.renaming_base = None;
+        self.inspect = true;
+        self.dirty = true;
+        self.view
+            .frame_plan(self.plan.placements.iter().map(|p| p.position));
+        self.library.refresh();
+        Ok(())
+    }
+
+    pub(super) fn saved_plan_windows(&mut self, ctx: &egui::Context) {
+        if let Some(mut draft) = self.library.save.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Save base plan")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "{} components",
+                        draft.plan.placements.len() + draft.plan.attachments.len()
+                    ));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.name)
+                            .hint_text("Name")
+                            .char_limit(100),
+                    );
+                    ui.horizontal(|ui| {
+                        save = ui
+                            .add_enabled(!draft.name.trim().is_empty(), egui::Button::new("Save"))
+                            .clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+            if save {
+                match self.library.write_save(&draft.name, &draft.plan) {
+                    Ok(path) => {
+                        self.library.status = Some(format!(
+                            "Saved {}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                        self.library.refresh();
+                    }
+                    Err(error) => {
+                        self.library.status = Some(error);
+                        self.library.save = Some(draft);
+                    }
+                }
+            } else if open && !cancel {
+                self.library.save = Some(draft);
+            }
+        }
+        if let Some(mut draft) = self.library.load.take() {
+            let mut open = true;
+            let mut action = None;
+            let mut cancel = false;
+            egui::Window::new("Load base plan")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.strong(&draft.name);
+                    let groups = groups(&draft.plan, &self.data.pieces);
+                    let selected = draft
+                        .base
+                        .and_then(|b| draft.plan.base_names.get(&b).cloned())
+                        .unwrap_or_else(|| "Whole plan".into());
+                    egui::ComboBox::from_id_salt("saved-base-selection")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut draft.base, None, "Whole plan");
+                            for (index, (id, _)) in groups.iter().enumerate() {
+                                let name = draft
+                                    .plan
+                                    .base_names
+                                    .get(id)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("Base {}", index + 1));
+                                ui.selectable_value(&mut draft.base, Some(*id), name);
+                            }
+                        });
+                    ui.weak("Adding places the loaded bases beside the current plan.");
+                    ui.weak("Replacing saves a backup of the current plan first.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Add to current plan").clicked() {
+                            action = Some(false);
+                        }
+                        if ui.button("Replace current plan").clicked() {
+                            action = Some(true);
+                        }
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+            if let Some(replace) = action {
+                let groups = groups(&draft.plan, &self.data.pieces);
+                let members = draft.base.and_then(|id| {
+                    groups
+                        .iter()
+                        .find(|(b, _)| *b == id)
+                        .map(|(_, ids)| ids.as_slice())
+                });
+                let incoming = subset(&draft.plan, members, &self.data.pieces);
+                match self.apply_saved_plan(incoming, replace) {
+                    Ok(()) => {
+                        self.library.status = Some(
+                            if replace {
+                                "Loaded plan."
+                            } else {
+                                "Added saved bases to the plan."
+                            }
+                            .into(),
+                        )
+                    }
+                    Err(error) => {
+                        self.library.status = Some(error);
+                        self.library.load = Some(draft);
+                    }
+                }
+            } else if open && !cancel {
+                self.library.load = Some(draft);
+            }
+        }
+    }
+}

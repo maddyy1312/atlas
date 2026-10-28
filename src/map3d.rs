@@ -13,6 +13,7 @@ use subnautica_atlas::*;
 
 use crate::terrain_colours;
 mod export;
+pub(crate) mod planner;
 mod seams;
 pub use export::run_export_worker;
 
@@ -2281,6 +2282,8 @@ struct MaterialPolicy {
     blend_src: u32,
     blend_dst: u32,
     depth_write: bool,
+    /// Unity CullMode: 0 off, 1 front, 2 back. Old imports remain two-sided.
+    cull_mode: u8,
     premultiply: bool,
     hidden: bool,
 }
@@ -2292,6 +2295,7 @@ impl Default for MaterialPolicy {
             blend_src: 1,
             blend_dst: 0,
             depth_write: true,
+            cull_mode: 0,
             premultiply: false,
             hidden: false,
         }
@@ -2756,8 +2760,11 @@ impl ViewKey {
 fn terrain_in_view(a: &Atlas, p: V3) -> bool {
     // Restrict the cut to the isolated landmass and its shallow underside;
     // retain the Grand Reef terrain below it and all other islands.
-    if !a.render_floating_island && p[1] > -100.0
-        && a.floating_island_bounds.is_some_and(|b| p[0] >= b[0] && p[2] >= b[1] && p[0] <= b[2] && p[2] <= b[3]) {
+    if !a.render_floating_island
+        && p[1] > -100.0
+        && a.floating_island_bounds
+            .is_some_and(|b| p[0] >= b[0] && p[2] >= b[1] && p[0] <= b[2] && p[2] <= b[3])
+    {
         return false;
     }
     let x = ((p[0] - a.meta.origin[0]) / a.meta.world_size * a.meta.width as f32).floor();

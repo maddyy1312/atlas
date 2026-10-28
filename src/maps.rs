@@ -353,18 +353,36 @@ pub fn contour_world(meta: &Metadata, point: [f32; 2]) -> [f32; 2] {
 // Bake biome color and terrain shading into one texture rather than stacking opaque maps.
 /// Rebuild surface relief from the imported water-space floor beneath the island.
 /// Keep the original raster cached by the caller so toggling is reversible.
-pub fn without_floating_island(ctx: &egui::Context, meta: &Metadata, surface: &MapView, caves: &CaveIntervals, bounds: [f32; 4]) -> MapView {
+pub fn without_floating_island(
+    ctx: &egui::Context,
+    meta: &Metadata,
+    surface: &MapView,
+    caves: &CaveIntervals,
+    bounds: [f32; 4],
+) -> MapView {
     let mut heights = surface.heights.clone();
     for (i, height) in heights.iter_mut().enumerate() {
         let x = meta.origin[0] + (i % meta.width) as f32 * meta.world_size / meta.width as f32;
         let z = meta.origin[2] + (i / meta.width) as f32 * meta.world_size / meta.height as f32;
-        if x >= bounds[0] && x <= bounds[2] && z >= bounds[1] && z <= bounds[3] && *height > -100.0 {
-            *height = caves.column(i).iter().map(|pair| pair[0])
+        if x >= bounds[0] && x <= bounds[2] && z >= bounds[1] && z <= bounds[3] && *height > -100.0
+        {
+            *height = caves
+                .column(i)
+                .iter()
+                .map(|pair| pair[0])
                 .filter(|floor| floor.is_finite() && *floor <= -100.0)
-                .max_by(f32::total_cmp).unwrap_or(f32::NAN);
+                .max_by(f32::total_cmp)
+                .unwrap_or(f32::NAN);
         }
     }
-    render(ctx, meta, 1, surface.names.clone(), surface.regions.clone(), heights)
+    render(
+        ctx,
+        meta,
+        1,
+        surface.names.clone(),
+        surface.regions.clone(),
+        heights,
+    )
 }
 
 fn render(

@@ -6,13 +6,13 @@ Atlas is a Subnautica companion with an interactive map, PDA encyclopedia, craft
 
 ## Download and set up
 
-1. Download the ZIP for your computer from [Releases](https://github.com/maddyy1312/atlas/releases): macOS Apple Silicon, macOS Intel, Windows x64, or Linux x64.
+1. Download the ZIP for your computer from [Releases](https://github.com/maddyy1312/atlas-downloads/releases): macOS Apple Silicon, macOS Intel, Windows x64, or Linux x64.
 2. Extract the entire ZIP. Open **Atlas.app** on macOS, **Atlas.exe** on Windows, or **Atlas** on Linux. Keep the application and its accompanying files together.
 3. Select your installed Subnautica folder. On macOS, select the complete **Subnautica.app**, especially if you want to import audio.
 4. Choose what to import and allow setup to download any required tools. Start with a lower-detail map for a quicker import.
 5. Start the import. You can return to the other tabs while it runs; progress appears at the bottom of the window.
 
-Initial setup needs an internet connection, free disk space, and time to process your game files. More detailed maps take longer and use more storage. After importing, Atlas can be used offline. The repository is private, so downloads require access.
+Initial setup needs an internet connection, free disk space, and time to process your game files. More detailed maps take longer and use more storage. After importing, Atlas can be used offline.
 
 ### Opening Atlas on macOS
 
@@ -57,6 +57,13 @@ These features are experimental and disabled by default. Enable them individuall
 - **Alien Arches:** show arches and their links under **Map layer → Overlays**, after importing the relevant world data.
 
 Rendering, textures and cave cutaways may be incomplete or incorrect, and these features can use substantial memory. The regular filled Aurora overlay does not require them. All models and textures must still come from your own game installation.
+
+
+### Base Planning preview
+
+The **Base Planning** tab is available directly. Import its data from **Game data → Base Planning**, then choose a piece from the catalog. Left-click to place, right-click to remove, and use **R** to rotate, **↑/↓** to change layer, and **Escape** to cancel placement and deselect. Base textures and transparency can be toggled in Options. Use Inspect mode or double-click a piece to manage its interior. The right panel tracks materials, depth-dependent integrity, and energy; adjust sunlight, individual thermal-plant temperatures, and charging/scanning switches there. Use **Base Components** to rename bases, select components (Shift-click for several), or remove them and their contents. **Charge all components** enables charging throughout the plan. Large-room partitions are currently disabled. Use **Base Plans** to save the whole plan, or **Save** beside a base in Base Components to save only that base. Saved plans can be added to your workspace or replace it, and you can choose an individual base from a saved plan. A 972-component performance example is included in the saves folder. Use **Cmd** on macOS or **Ctrl** on Windows/Linux with **Z / Shift+Z** for undo/redo and **C / X / V** for copy/cut/paste. Plans are saved automatically. Reimport Base Planning data after updating to obtain the new connection models and textures.
+
+This is an early preview. It uses imported building rules and models, ignores terrain, and does not reproduce every live-game placement or power-network behavior. Free-standing furniture is counted in the interior list rather than packed into the room. See the [building-rule findings](docs/BASE_BUILDING_RULES.md) and [placement notes](docs/BASE_PLACEMENT_RULES.md) for the detailed analysis and remaining limits. Like all Atlas game content, the planner's models and data must be imported locally.
 
 ## Troubleshooting
 

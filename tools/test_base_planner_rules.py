@@ -1,0 +1,43 @@
+"""Synthetic source/prefab fixtures; no actual game content is distributed."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from base_planner_rules import apply_rules, numeric, depth_curve
+
+class BaseRuleExtractionTests(unittest.TestCase):
+    def test_numeric_constant_grammar_rejects_code(self):
+        self.assertEqual(numeric('9f / 3f * -2f'), -6)
+        with self.assertRaises(ValueError): numeric('__import__("os").system("echo invalid")')
+
+    def test_prefab_values_override_class_initializers_and_unknown_caps_stay_null(self):
+        with tempfile.TemporaryDirectory() as d:
+            evidence=Path(d)
+            (evidence/'BaseHullStrength.cs').write_text('private const float InitialStrength = 6f;')
+            (evidence/'SolarPanel.cs').write_text('public float maxDepth = 999f; float amount = GetRechargeScalar() * DayNightCycle.main.deltaTime * 2f * 3f;')
+            (evidence/'BaseBioReactor.cs').write_text('private const float powerPerSecond = 9f / 3f;')
+            base='''enum CellType : byte { Empty, Room } enum FaceType : byte { None, Window }
+            float[] CellHullStrength = new float[2] {0f, -2f};
+            float[] FaceHullStrength = new float[2] {0f, -3f};
+            float x = Mathf.Max(1f, 1f + (num - 10f) / 20f) * str;'''
+            prefabs={'SolarPanel':{'scalars':{'SolarPanel':{'maxDepth':123},'PowerSource':{'maxPower':8}}},
+                     'BatteryCharger':{'scalars':{'BatteryCharger':{'chargeSpeed':0.25}},'documents':{'BatteryCharger':['List`1 slotDefinitions\n\tArray Array\n\tint size = 3']}},
+                     'Battery':{'scalars':{'Battery':{'_capacity':8}}}}
+            pieces=[{'tech':'Room','cell_type':'Room','glass':True},{'tech':'Window','face_type':1},{'tech':'SolarPanel'}]
+            rules=apply_rules(pieces,base,prefabs,evidence)
+            self.assertEqual(pieces[0]['integrity'],-4)
+            self.assertEqual(pieces[1]['integrity'],-3)
+            self.assertEqual(rules['energy']['solar']['rate'],6)
+            self.assertEqual(rules['energy']['solar']['max_depth'],123)
+            self.assertIsNone(rules['energy']['bioreactor']['capacity'])
+            self.assertEqual(rules['energy']['chargers']['BatteryCharger']['slots'],3)
+            self.assertEqual(rules['integrity']['depth_start_m'],10)
+            self.assertEqual(rules['integrity']['depth_scale_m'],20)
+            rules=apply_rules([],base,prefabs,evidence,built_components={'BaseBioReactor':{'PowerSource':{'maxPower':12}}})
+            self.assertEqual(rules['energy']['bioreactor']['capacity'],12)
+
+    def test_weighted_curve_is_explicitly_unsupported(self):
+        doc='AnimationCurve depthCurve\n\t\t[0]\n\t\tfloat time = 0\n\t\tfloat value = 0\n\t\tfloat inSlope = 1\n\t\tfloat outSlope = 1\n\t\tint weightedMode = 1'
+        with self.assertRaises(ValueError): depth_curve([doc])
+
+if __name__=='__main__': unittest.main()

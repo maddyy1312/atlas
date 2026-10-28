@@ -26,11 +26,13 @@ pub fn row(
                         ui.label("•");
                     }
                     ui.label(status);
-                    ui.add(
-                        egui::ProgressBar::new(progress.clamp(0., 1.))
-                            .desired_width(110.)
-                            .show_percentage(),
-                    );
+                    let bar = if progress.is_finite() {
+                        egui::ProgressBar::new(progress.clamp(0., 1.)).show_percentage()
+                    } else {
+                        // Unknown work is active, not a stalled numeric estimate.
+                        egui::ProgressBar::new(0.).animate(running).text("Working…")
+                    };
+                    ui.add(bar.desired_width(110.));
                     let eta_width = if remaining.is_empty() { 0. } else { 180. };
                     ui.add_sized(
                         [(ui.available_width() - eta_width).max(0.), height],

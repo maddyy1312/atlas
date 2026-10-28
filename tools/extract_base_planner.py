@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""Import the selected game's Habitat Builder catalog and untextured model geometry.
+
+No game assets or decompiled source are distributed. Code evidence and AssetStudio
+exports live only in private import work. Dynamic base cells are assembled from
+Base.LoadPieces' generator prefabs, rather than the rendererless builder ghosts.
+"""
+import argparse, hashlib, json, math, os, re, shutil, struct, subprocess
+from pathlib import Path
+import numpy as np
+from extract_recipes import jsonc, extract as recipes_from_game
+from extract_encyclopedia_prefabs import (database, prefab_map, dependency_index,
+    prefab_dependencies, index, build_model, source_links, prefab_root, read_components)
+from model_bundle_cache import BundleCache
+from game_layout import bundle_dir
+from base_planner_textures import write_bindings, combine_materials, export_textures
+from base_planner_skin import prepare_skin
+
+GROUPS={'BasePieces','ExteriorModules','InteriorPieces','InteriorModules','Miscellaneous'}
+NORMALS={'East':[1,0,0],'West':[-1,0,0],'North':[0,0,1],'South':[0,0,-1],'Above':[0,1,0],'Below':[0,-1,0]}
+
+def block(text, pattern):
+    match=re.search(pattern,text)
+    if not match:raise ValueError('Required game definition missing: '+pattern)
+    start=text.index('{',match.end());depth=1;i=start+1
+    while depth and i<len(text):
+        depth += (text[i]=='{')-(text[i]=='}');i+=1
+    if depth:raise ValueError('Unbalanced game definition')
+    return text[start+1:i-1]
+
+def enumeration(text,name):
+    body=block(text,r'\benum '+name+r'\b');result={};n=0
+    for token in body.split(','):
+        found=re.search(r'(\w+)\s*(?:=\s*(\d+))?\s*$',token.strip())
+        if found:
+            if found[2]:n=int(found[2])
+            result[found[1]]=n;n+=1
+    return result
+
+def number(text):
+    text=re.sub(r'(?<=\d)f\b','',text.strip())
+    if not re.fullmatch(r'[\d. +*/()\-]+',text):raise ValueError('Unsupported numeric expression '+text)
+    return float(eval(text,{'__builtins__':{}},{}))
+
+def catalog_order(craft):
+    """Preserve authored group/category and TechType order, including furniture."""
+    source=craft.split('private static readonly HashSet')[0];group=category=None;rows=[]
+    for line in source.splitlines():
+        m=re.search(r'TechGroup\.(\w+)',line)
+        if m:group=m[1]
+        m=re.search(r'TechCategory\.(\w+)',line)
+        if m:category=m[1]
+        m=re.search(r'TechType\.(\w+)',line)
+        if m and group in GROUPS:rows.append((m[1],group,category))
+    match=re.search(r'HashSet<TechType> blacklist\b(.*?);',craft,re.S)
+    blacklist=set(re.findall(r'TechType\.(\w+)',match[1])) if match else set()
+    return [(t,g,c) for t,g,c in rows if t not in blacklist]
+
+def cell_dimensions(base):
+    body=block(base,r'\bCellSize\s*=');result=[]
+    for token in re.findall(r'Int3\.zero|new Int3\(([^)]*)\)',body):
+        values=[int(v.strip()) for v in token.split(',')] if token else [0,0,0]
+        result.append(values*3 if len(values)==1 else values)
+    enums=enumeration(base,'CellType')
+    return {key:result[n] for key,n in enums.items() if n<len(result)}
+
+def face_records(base,name,size):
+    body=block(base,r'\b'+name+r'\s*=');rows=[]
+    cx=float(re.search(r'kRoomDiagonalOffsetX = cellSize.x \* ([\d.]+)f',base)[1])*size[0]
+    cz=float(re.search(r'kRoomDiagonalOffsetZ = cellSize.z \* ([\d.]+)f',base)[1])*size[2]
+    for line in body.splitlines():
+        m=re.search(r'new RoomFace\((\d+), (\d+), Direction\.(\w+), ([\d.]+)f',line)
+        if not m or m[3] not in ('East','West','North','South'):continue
+        cell=[int(m[1]),0,int(m[2])];offset=[0.,0.,0.]
+        v=re.search(r'new Vector3\(([^)]*)\)',line)
+        if v:
+            expressions=v[1].replace('kRoomDiagonalOffsetX',str(cx)).replace('kRoomDiagonalOffsetZ',str(cz))
+            offset=[number(t) for t in expressions.split(',')]
+        # Central module faces follow the outer faces; omit these from wall slots.
+        if name=='roomFaces' and len(rows)>=8:break
+        if name=='largeRoomFaces' and len(rows)>=10:break
+        rows.append(dict(cell=cell,position=[cell[i]*size[i]+offset[i] for i in range(3)],normal=NORMALS[m[3]],kind='connection',rotation=float(m[4])))
+    return rows
+
+def corridor_definitions(base):
+    """Read each authored shape's face inserts instead of guessing its openings.
+
+    Base.RegisterCorridors supplies the closed side/top/bottom panels separately
+    from the shell. BuildCorridorGeometry also spawns matching interior covers.
+    """
+    body=block(base,r'private static void RegisterCorridors\(')
+    declarations=list(re.finditer(r'CorridorDef (\w+) = new CorridorDef\(Piece\.(\w+), Piece\.(\w+), Piece\.(\w+), TechType\.(\w+)\);',body))
+    result={}
+    for index,match in enumerate(declarations):
+        text=body[match.end():declarations[index+1].start() if index+1<len(declarations) else len(body)]
+        faces=[]
+        for face in re.finditer(re.escape(match[1])+r'\.SetFace\(Direction\.(\w+), FaceType\.(\w+), Piece\.(\w+), (Vector3\.zero|new Vector3\([^)]*\))\);',text):
+            angle=0. if face[4]=='Vector3.zero' else number(face[4][len('new Vector3('):-1].split(',')[1])
+            faces.append(dict(direction=face[1],face=face[2],piece=face[3],yaw=angle))
+        result[match[5]]=dict(shell=match[2],support=match[3],adjustable_support=match[4],faces=faces)
+    if not result:raise ValueError('No authored corridor definitions found')
+    return result
+
+def horizontal_faces(base, name, size):
+    """Solid covers fill the authored ladder/module holes in room floors."""
+    rows=[]
+    for line in block(base,r'\b'+name+r'\s*=').splitlines():
+        m=re.search(r'new RoomFace\((\d+), (\d+), Direction\.(Above|Below), ([\d.]+)f',line)
+        if not m or (m[1]=='0' and m[2]=='0' and m[3]=='Above'):continue
+        cell=[int(m[1]),0,int(m[2])];offset=[0.,0.,0.]
+        v=re.search(r'new Vector3\(([^)]*)\)',line)
+        if v:offset=[number(t) for t in v[1].split(',')]
+        rows.append(dict(cell=cell,position=[cell[i]*size[i]+offset[i] for i in range(3)],direction=m[3],rotation=float(m[4])))
+    return rows
+
+
+def construction_root(folder, tech, numeric, hierarchy):
+    """Derived Constructable components take precedence over duplicate child names.
+
+    A Spotlight has a disabled child also named Spotlight; selecting that child
+    loses the actual stand/head meshes. The serialized BaseSpotLight component
+    on the prefab root is the authoritative construction identity.
+    """
+    assets=index(folder);source=(folder/'primary-source').read_text()
+    primary=[row for row in assets if row[3]==source]
+    from extract_encyclopedia_prefabs import scalar
+    for _,name,kind,_,path in primary:
+        if kind=='MonoBehaviour' and path and name in hierarchy.get('Constructable',[]):
+            text=path.read_text()
+            if scalar(text,'techType')==numeric:
+                m=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
+                if m:return int(m[1]),source
+    return prefab_root(primary,tech,numeric)
+
+
+def read_mesh(path):
+    data=path.read_bytes()
+    if data[:8]!=b'ATLAS3D1':raise ValueError('Unexpected model format')
+    n,c=struct.unpack_from('<II',data,8)
+    return np.frombuffer(data,dtype='<f4',count=n*6,offset=40).reshape(-1,6).copy(),np.frombuffer(data,dtype='<u4',count=c,offset=40+n*24).copy()
+
+def combine(parts,path):
+    vertices=[];indices=[];offset=0
+    for file,position,yaw in parts:
+        if not file or not file.is_file():continue
+        points,faces=read_mesh(file);angle=math.radians(yaw);c,s=math.cos(angle),math.sin(angle)
+        rotation=np.array([[c,0,s],[0,1,0],[-s,0,c]],dtype=np.float32)
+        points[:,:3]=points[:,:3]@rotation.T+np.array(position);points[:,3:]=points[:,3:]@rotation.T
+        vertices.append(points);indices.append(faces+offset);offset+=len(points)
+    if not vertices:return None
+    v=np.concatenate(vertices);i=np.concatenate(indices);bounds=[*v[:,:3].min(axis=0).tolist(),*v[:,:3].max(axis=0).tolist()]
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_bytes(b'ATLAS3D1'+struct.pack('<II6f',len(v),len(i),*bounds)+v.astype('<f4').tobytes()+i.astype('<u4').tobytes())
+    combine_materials(parts,path)
+    return bounds
+
+def planner_surface(doc):
+    """Flood/fog volumes have shaders, not visible building surfaces."""
+    name=doc.get('m_Name','').casefold();shader=doc.get('m_Shader',{}).get('Name','').casefold()
+    return not (name.startswith(('x_basewaterfog','x_waterplane','waterspray','underflood','waterrunonwall','x_cyclopsleak','x_baseleak','x_techlight_cone','x_spotlight','flare_')) or any(v in shader for v in ('fogvolume','waterplane','waterclip','glassexteriorwaterfix')))
+
+def underwater_models(folder,source,hide_supports=False):
+    """Use BaseSurfaceModel's actual serialized wet/dry references."""
+    overrides={}
+    for ident,name,kind,src,path in index(folder):
+        if src==source and hide_supports and kind=='GameObject':
+            lower=name.casefold()
+            if lower in ('leg','foot','pillar','pillars','adjustablesupport') or lower.startswith(('basefoundationpillar','baseroommoonpoolsupport')):
+                overrides[str(ident)]=False
+        if src!=source or name!='BaseSurfaceModel' or not path:continue
+        text=path.read_text()
+        for field,active in [('aboveWaterModel',False),('underWaterModel',True)]:
+            m=re.search(r'PPtr<GameObject> '+field+r'\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
+            if m:overrides[m[1]]=active
+    return overrides
+
+def bounds_from_document(doc):
+    """Only explicit ConstructableBounds count as collision bounds, not render extents."""
+    points=[]
+    for text in doc.get('documents',{}).get('ConstructableBounds',[]):
+        values={}
+        for name in ['position','extents']:
+            m=re.search(r'Vector3 '+name+r'\s+float x = ([^\n]+)\s+float y = ([^\n]+)\s+float z = ([^\n]+)',text)
+            if m:values[name]=[float(m[i]) for i in range(1,4)]
+        if len(values)==2:
+            p,e=values['position'],values['extents'];points.append([p[i]-e[i] for i in range(3)]+[p[i]+e[i] for i in range(3)])
+    return points
+
+def classify(tech,group,doc):
+    scalars=doc.get('scalars',{});kind='interior' if group in ('InteriorPieces','InteriorModules','Miscellaneous') else 'exterior';occupancy='free' if kind=='interior' else ''
+    if any(k in scalars for k in ['BaseAddCellGhost','BaseAddCorridorGhost']):kind='base_cell';occupancy=''
+    if 'BaseAddFaceGhost' in scalars:kind='face';occupancy='wall'
+    if 'BaseAddModuleGhost' in scalars:
+        kind='module';face=scalars['BaseAddModuleGhost'].get('faceType');occupancy={10:'console',11:'wall',12:'wall',13:'center',14:'center',15:'center',16:'wall',17:'wall'}.get(face,'wall')
+    if 'BaseAddBulkheadGhost' in scalars:kind='face';occupancy='bulkhead'
+    if 'BaseAddLadderGhost' in scalars:kind='face';occupancy='ladder'
+    if 'BaseAddWaterPark' in ''.join(scalars):kind='module';occupancy='center'
+    return kind,occupancy
+
+
+def extract(args):
+    game=args.game;work=args.work;output=args.output;work.mkdir(parents=True,exist_ok=True);output.mkdir(parents=True,exist_ok=True)
+    evidence=work/'evidence';evidence.mkdir(exist_ok=True)
+    def run(command):
+        with (work/'import.log').open('a') as log:subprocess.run([str(v) for v in command],check=True,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=subprocess.STDOUT)
+    for name in ['uGUI_BuilderMenu','KnownTech','BaseSpotLight','TechLight','GhostCrafter','CoffeeVendingMachine','VendingMachine','MedicalCabinet','Radio','Base','CraftData','BaseHullStrength','SolarPanel','ThermalPlant','BaseBioReactor','BaseNuclearReactor','FiltrationMachine','Charger','Vehicle','MapRoomFunctionality']:
+        run([args.dotnet,args.schema_probe,'--decompile-type',game/'Managed/Assembly-CSharp.dll',name,evidence/(name+'.cs')])
+    enum=evidence/'TechType.cs'
+    run([args.dotnet,args.schema_probe,game/'Managed/Assembly-CSharp.dll',evidence])
+    craft=(evidence/'CraftData.cs').read_text();base=(evidence/'Base.cs').read_text();order=catalog_order(craft)
+    # The menu displays KnownTech Available/Locked entries, not every legacy
+    # entry still listed in CraftData. Retain every normal unlock route (without
+    # applying any particular player's progress), excluding unreachable leftovers.
+    pda=work/'pda'
+    if not (pda/'PDAData.txt').is_file() or 'defaultTech' not in (pda/'PDAData.txt').read_text():
+        bundle=next(bundle_dir(game).glob('main.unity_*.bundle'))
+        run([args.dotnet,args.assetstudio,bundle,'-m','dump','-t','monoBehaviour','--filter-by-name','PDAData','--assembly-folder',game/'Managed','-g','none','-o',pda,'-r'])
+    from extract_encyclopedia_details import acquisition_routes
+    numeric_names={int(n):name for name,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum.read_text(),re.M)}
+    unlocks=acquisition_routes((pda/'PDAData.txt').read_text(),numeric_names)
+    order=[row for row in order if row[0] in unlocks]
+    if not order:raise ValueError('No normally obtainable Habitat Builder entries were found')
+    resources=work/'resources';resources.mkdir(exist_ok=True)
+    def asset(mode,kind,names):
+        run([args.dotnet,args.assetstudio,game/'resources.assets','-m',mode,'-t',kind,'--filter-by-name',names,'--assembly-folder',game/'Managed','-g','none','-o',resources,'-r'])
+    if not (resources/'TechData.txt').is_file():asset('export','textAsset','TechData')
+    if not (resources/'EntTechData.txt').is_file() or 'prefabName' not in (resources/'EntTechData.txt').read_text():asset('dump','monoBehaviour','EntTechData')
+    language=game/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json';lang=jsonc(language)
+    recipes=recipes_from_game(resources/'TechData.txt',enum,evidence/'CraftData.cs',language);by_tech={i['tech_type']:i for i in recipes}
+    existing=args.data
+    source_hash=hashlib.sha256((game/'Managed/Assembly-CSharp.dll').read_bytes()).hexdigest()
+    reusable=existing and (existing/'manifest.json').is_file() and json.loads((existing/'manifest.json').read_text()).get('source_assembly_sha256')==source_hash
+    prefabs=json.loads((existing/'encyclopedia-prefab-data.json').read_text())['by_tech'] if reusable and (existing/'encyclopedia-prefab-data.json').is_file() else {}
+    wanted={t for t,_,_ in order}
+    # Import independently-owned icons: no dependency on the crafting tab's media.
+    icon_index={}
+    if reusable and (existing/'crafting-icons.json').is_file():icon_index=json.loads((existing/'crafting-icons.json').read_text())
+    icons=output/'base-planner-models/icons';icons.mkdir(parents=True,exist_ok=True)
+    if not icon_index:
+        recipes_file=work/'builder-recipes.json';recipes_file.write_text(json.dumps([i for i in recipes if i['tech_type'] in wanted]))
+        config=work/'tools.json';config.write_text(json.dumps(dict(assetstudio=str(args.assetstudio),dotnet=str(args.dotnet))))
+        run([__import__('sys').executable,Path(__file__).with_name('extract_crafting_icons.py'),'--game',game,'--tool-config',config,'--recipes',recipes_file,'--output',work/'icons','--work',work/'icon-work'])
+        icon_index={i['tech_type']:i['icon'] for i in json.loads(recipes_file.read_text()) if i.get('icon')}
+        icon_root=work/'icons'
+    else:icon_root=existing
+    dimensions=cell_dimensions(base);size=[number(v) for v in re.search(r'cellSize = new Vector3\(([^)]*)\)',base)[1].split(',')]
+    room_faces=face_records(base,'roomFaces',size);moon_faces=face_records(base,'moonpoolFaces',size);large_faces=face_records(base,'largeRoomFaces',size)
+    generators=dict(re.findall(r'new PieceData\(Piece\.(\w+), "([^"]+)"',base))
+    # Relationships are Base.Build*Geometry's main Piece choices. Names resolve
+    # through this installation's actual LoadPieces table before opening bundles.
+    main_piece={'BasePlanter':'RoomPlanterSide','BaseRoom':'Room','BaseFoundation':'Foundation','BaseMoonpool':'Moonpool','BaseLargeRoom':'LargeRoom','BaseMapRoom':'MapRoom','BaseObservatory':'Observatory','BaseConnector':'ConnectorTube','BaseCorridorI':'CorridorIShape','BaseCorridorL':'CorridorLShape','BaseCorridorT':'CorridorTShape','BaseCorridorX':'CorridorXShape','BaseCorridorGlassI':'CorridorIShapeGlass','BaseCorridorGlassL':'CorridorLShapeGlass','BaseHatch':'RoomHatch','BaseWindow':'RoomWindowSide','BaseReinforcement':'RoomReinforcementSide','BaseFiltrationMachine':'RoomFiltrationMachine','BaseBioReactor':'RoomBioReactor','BaseNuclearReactor':'RoomNuclearReactor','BaseGlassDome':'RoomExteriorTopGlass','BaseLargeGlassDome':'LargeRoomExteriorTopGlass','BaseBulkhead':'CorridorBulkhead','BasePartition':'PartitionCentralI','BasePartitionDoor':'PartitionDoor','BaseUpgradeConsole':'MoonpoolUpgradeConsole'}
+    cells={'BaseRoom':'Room','BaseFoundation':'Foundation','BaseMoonpool':'Moonpool','BaseLargeRoom':'LargeRoom','BaseMapRoom':'MapRoom','BaseObservatory':'Observatory','BaseConnector':'Connector'}
+    for t in main_piece:
+        if 'Corridor' in t:cells[t]='Corridor'
+    variant_templates={
+        'BasePlanter':{'Room':'RoomPlanterSide','Moonpool':'MoonpoolPlanterSide','MoonpoolShort':'MoonpoolPlanterSideShort','LargeRoom':'LargeRoomPlanterSide','LargeRoomShort':'LargeRoomPlanterSideShort','MapRoom':'MapRoomPlanterSide'},
+        'BaseUpgradeConsole':{'Moonpool':'MoonpoolUpgradeConsole','MoonpoolShort':'MoonpoolUpgradeConsoleShort'},
+        'BaseHatch':{'Room':'RoomHatch','Corridor':'CorridorHatch','Moonpool':'MoonpoolHatch','MoonpoolShort':'MoonpoolHatchShort','LargeRoom':'LargeRoomHatch','LargeRoomShort':'LargeRoomHatchShort','Observatory':'ObservatoryHatch','MapRoom':'MapRoomHatch'},
+        'BaseWindow':{'Room':'RoomWindowSide','Corridor':'CorridorWindow','Moonpool':'MoonpoolWindowSide','MoonpoolShort':'MoonpoolWindowSideShort','LargeRoom':'LargeRoomWindowSide','LargeRoomShort':'LargeRoomWindowSideShort','MapRoom':'MapRoomWindowSide'},
+        'BaseReinforcement':{'Room':'RoomReinforcementSide','Moonpool':'MoonpoolReinforcementSide','MoonpoolShort':'MoonpoolReinforcementSideShort','LargeRoom':'LargeRoomReinforcementSide','LargeRoomShort':'LargeRoomReinforcementSideShort'},
+    }
+    templates={key for variants in variant_templates.values() for key in variants.values()}|set(main_piece.values())|{'RoomCoverSide','RoomCoverSideVariant','RoomExteriorTop','RoomExteriorBottom','RoomInteriorTop','RoomInteriorBottom','RoomCorridorConnector','MoonpoolCorridorConnector','MoonpoolCorridorConnectorShort','LargeRoomCorridorConnector','LargeRoomCorridorConnectorShort','ObservatoryCoverSide','ObservatoryCorridorConnector','MapRoomCorridorConnector','CorridorCap','CorridorHatch','ObservatoryHatch','MoonpoolHatch','MoonpoolHatchShort','LargeRoomHatch','LargeRoomHatchShort','MapRoomHatch','MapRoomCoverSide','MoonpoolCoverSide','MoonpoolCoverSideShort','LargeRoomCoverSide','LargeRoomCoverSideShort','LargeRoomExteriorTop','LargeRoomExteriorBottom','LargeRoomInteriorTop','LargeRoomInteriorBottom'}
+    templates |= {'RoomAdjustableSupport','LargeRoomAdjustableSupport','RoomExteriorFoundationBottom','LargeRoomExteriorFoundationBottom'}
+    templates |= {key for key in generators if key.startswith('Partition')} | {'RoomCoverTop','RoomCoverBottom','LargeRoomCoverTop','LargeRoomCoverBottom','RoomWaterParkTop','RoomWaterParkBottom','RoomWaterParkSide','RoomWaterParkCeilingTop','RoomWaterParkFloorBottom','LargeRoomWaterParkWalls','LargeRoomWaterParkCeilingTop','LargeRoomWaterParkFloorBottom'}
+    corridor_defs=corridor_definitions(base)
+    templates |= {face['piece'] for definition in corridor_defs.values() for face in definition['faces'] if face['face'] in ('Solid','Hole')}
+    templates |= {definition[key] for definition in corridor_defs.values() for key in ('support','adjustable_support') if definition[key]!='Invalid'}
+    templates |= {key.replace('ExtClosed','IntClosed').replace('ExtOpened','IntOpened') for key in list(templates) if 'ExtClosed' in key or 'ExtOpened' in key}
+    model_paths={};generator_physics={};prefab_physics={};built_components={};catalog=json.loads((game/'StreamingAssets/aa/catalog.json').read_text());deps=dependency_index(catalog)
+    if not args.catalog_only:
+        paths={key:'Base/GeneratorPieces/'+generators[key]+'.prefab' for key in templates if key in generators}
+        names={key:prefab_dependencies(catalog,path,deps) for key,path in paths.items()}
+        from base_planner_physics import physics, transform_physics, merge_physics, COLLIDER_TYPES
+        hierarchy=json.loads((evidence/'object-component-hierarchy.json').read_text())
+        mapping=prefab_map(resources/'EntTechData.txt',enum,database(game/'StreamingAssets/SNUnmanagedData/prefabs.db'))
+        constructors={tech:records for tech,records in mapping.items() if tech in wanted|{'Battery','PowerCell'}}
+        construction_names={record['prefab']:prefab_dependencies(catalog,record['prefab'],deps) for records in constructors.values() for record in records}
+        cache=BundleCache(work/'bundle-cache',bundle_dir(game),args.assetstudio,args.dotnet,game/'Managed',args.schema_probe,extra_dump_types=COLLIDER_TYPES)
+        cache.prepare([name for values in [*names.values(),*construction_names.values()] for name in values])
+        for completed,(key,path) in enumerate(paths.items(),1):
+            folder=work/'views'/key;refs=cache.view(names[key],folder,path);links=source_links(folder,refs);primary=(folder/'primary-source').read_text() if (folder/'primary-source').is_file() else None
+            roots=[(i,src) for i,n,k,src,p in index(folder) if k=='GameObject' and src==primary and n.casefold()==generators[key].casefold()]
+            target=work/'generator-models'/(key+'.bin')
+            if key in ('RoomBioReactor','RoomNuclearReactor'):
+                from extract_encyclopedia_prefabs import scalar
+                components={}
+                for _,name,kind,src,p in index(folder):
+                    if kind=='MonoBehaviour' and src==primary and p and name in ('PowerSource','BaseBioReactor','BaseNuclearReactor'):
+                        text=p.read_text();components[name]={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
+                built_components['BaseBioReactor' if key=='RoomBioReactor' else 'BaseNuclearReactor']=components
+            if roots:
+                appearance={}
+                result=build_model(folder,folder,generators[key],-1,target,links,appearance=appearance,root_override=roots[0],surface_filter=planner_surface,active_overrides=underwater_models(folder,primary,hide_supports=key in set(main_piece.values()) and key not in ('RoomHatch','RoomWindowSide','RoomReinforcementSide','RoomFiltrationMachine','RoomBioReactor','RoomNuclearReactor','RoomPlanterSide','MoonpoolUpgradeConsole')),posed_vertices=prepare_skin(args,folder,roots[0],links))
+                if result:
+                    model_paths[key]=target
+                    write_bindings(target,appearance,names[key])
+                generator_physics[str(target)]=physics(folder,root_override=roots[0],links=links,hierarchy=hierarchy)
+            print(json.dumps(dict(event='base-planner-model',piece=key,available=key in model_paths,completed=completed,total=len(paths))),flush=True)
+        for completed,(tech,records) in enumerate(constructors.items(),1):
+            for record in records:
+                folder=work/'constructable-views'/tech/record['stem'];refs=cache.view(construction_names[record['prefab']],folder,record['prefab']);links=source_links(folder,refs)
+                root=construction_root(folder,tech,next((n for n,name in numeric_names.items() if name==tech),-1),hierarchy)
+                if root[0] is None:continue
+                sections,scalars,documents=read_components(folder,tech,next((n for n,name in numeric_names.items() if name==tech),-1),links)
+                previous=prefabs.get(tech,{})
+                doc=dict(previous,sections=sections,scalars=scalars,documents=documents)
+                # Rebuild from cached source so old preview meshes cannot retain
+                # flood volumes or lose the new per-index material bindings.
+                target=work/'prefab-models'/(tech+'.bin');appearance={}
+                if build_model(folder,folder,tech,next((n for n,name in numeric_names.items() if name==tech),-1),target,links,appearance=appearance,root_override=root,surface_filter=planner_surface,active_overrides=underwater_models(folder,root[1]),posed_vertices=prepare_skin(args,folder,root,links)):
+                    doc['model_file']=str(target)
+                    write_bindings(target,appearance,construction_names[record['prefab']])
+                prefabs[tech]=doc;prefab_physics[tech]=physics(folder,root_override=root,links=links,hierarchy=hierarchy)
+                break
+            print(json.dumps(dict(event='base-planner-prefab',tech=tech,completed=completed,total=len(constructors))),flush=True)
+    # Runtime reactor storage lives on module prefabs, not their visible
+    # generator geometry or their Habitat Builder ghosts.
+    module_paths={tech:'Submarine/Build/'+tech+'Module.prefab' for tech in ('BaseBioReactor','BaseNuclearReactor')}
+    module_names={tech:prefab_dependencies(catalog,path,deps) for tech,path in module_paths.items()}
+    module_cache=BundleCache(work/'power-module-cache',bundle_dir(game),args.assetstudio,args.dotnet,game/'Managed',args.schema_probe)
+    module_cache.prepare([name for values in module_names.values() for name in values])
+    from extract_encyclopedia_prefabs import scalar
+    for tech,path in module_paths.items():
+        folder=work/'power-module-views'/tech;module_cache.view(module_names[tech],folder,path)
+        primary=(folder/'primary-source').read_text();components={}
+        for _,name,kind,src,p in index(folder):
+            if kind=='MonoBehaviour' and src==primary and p and name=='PowerSource':
+                text=p.read_text();components[name]={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
+        built_components[tech]=components
+    pieces=[];cell_physics={}
+    for completed,(tech,group,category) in enumerate(order,1):
+        print(json.dumps(dict(event="base-planner-assembly",tech=tech,completed=completed-1,total=len(order))),flush=True)
+        recipe=by_tech.get(tech)
+        if not recipe:continue
+        doc=prefabs.get(tech,{});kind,occupancy=classify(tech,group,doc)
+        face_id=next((v.get('faceType') for k,v in doc.get('scalars',{}).items() if k in ('BaseAddFaceGhost','BaseAddModuleGhost')),None)
+        face_name=next((key for key,value in enumeration(base,'FaceType').items() if value==face_id),'')
+        if face_name in ('GlassDome','LargeGlassDome'):occupancy='ceiling';kind='face'
+        elif face_name=='UpgradeConsole':occupancy='console';kind='module'
+        elif face_name in ('Partition','PartitionDoor'):occupancy='partition_door' if face_name=='PartitionDoor' else 'partition';kind='module'
+        elif face_name in ('WaterPark','BioReactor','NuclearReactor'):occupancy='center';kind='module'
+        elif face_name=='Ladder':occupancy='ladder';kind='face'
+        elif face_name.startswith('Bulkhead'):occupancy='bulkhead';kind='face'
+        cell=cells.get(tech,'');dims=dimensions.get(cell,[1,1,1]);center=[(dims[i]-1)*size[i]*.5 for i in range(3)]
+        if cell:kind='base_cell';occupancy=''
+        walls=room_faces if cell=='Room' else moon_faces if cell=='Moonpool' else large_faces if cell=='LargeRoom' else []
+        if 'Corridor' in tech or cell in ('Connector','Observatory','MapRoom'):
+            directions=['North','South'] if tech.endswith(('I','GlassI')) else ['North','East'] if tech.endswith(('L','GlassL')) else ['North','East','South'] if tech.endswith('T') else ['North','East','South','West']
+            if cell=='Corridor' and tech in corridor_defs:
+                directions=sorted([f['direction'] for f in corridor_defs[tech]['faces'] if f['face']=='Solid' and f['piece']=='CorridorCap'],key=['North','East','South','West'].index)
+            if cell=='Connector':directions=['Above','Below']
+            walls=[dict(position=[center[i]+NORMALS[d][i]*size[i]*dims[i]*.5 for i in range(3)],normal=NORMALS[d],kind='connection') for d in directions]
+        if cell=='MapRoom':
+            walls=[dict(cell=[0,0,1],position=[0,0,size[2]],normal=NORMALS['West'],kind='connection',rotation=180),dict(cell=[2,0,1],position=[2*size[0],0,size[2]],normal=NORMALS['East'],kind='connection',rotation=0)]
+        connections=[dict(w,position=[w['position'][i]+w['normal'][i]*size[i]*.5 for i in range(3)]) if w.get('cell') is not None else dict(w) for w in walls if cell!='Room' or w.get('rotation',0)%90==0]
+        if tech in ('BaseCorridorI','BaseCorridorT','BaseCorridorX'):
+            connections += [dict(position=[0,sign*size[1]*.5,0],normal=[0,sign,0],kind='connection') for sign in (-1,1)]
+        geometry=[];main=main_piece.get(tech)
+        if main in model_paths:geometry.append((model_paths[main],[0,0,-size[2]*.5] if tech=='BaseBulkhead' else center,90 if cell=='Connector' else 0))
+        elif not args.catalog_only:
+            path=doc.get('model');source=Path(doc['model_file']) if doc.get('model_file') else (existing/path if reusable and path else None)
+            if source and source.is_file():geometry.append((source,[0,0,0],0))
+        corridor_panels=[]
+        if cell=='Corridor' and tech in corridor_defs:
+            definition=corridor_defs[tech]
+            for face in definition['faces']:
+                if face['face']!='Solid' or face['piece']=='CorridorCap':continue
+                keys=[face['piece']]
+                if 'ExtClosed' in face['piece']:keys.append(face['piece'].replace('ExtClosed','IntClosed'))
+                for key in keys:
+                    corridor_panels.append((model_paths.get(key),center,face['yaw'],face['direction']))
+            support=model_paths.get(definition['adjustable_support'])
+            if support:corridor_panels.append((support,center,0,'Support'))
+        if cell=='Corridor':
+            # Closed connection caps are per-face replaceable parts.
+            geometry.extend((model_paths.get('CorridorCap'),[0,0,0],{(0,0,1):0,(1,0,0):90,(0,0,-1):180,(-1,0,0):270}[tuple(w['normal'])]) for w in walls)
+        if cell=='MapRoom':
+            geometry.extend((model_paths.get('MapRoomCoverSide'),w['position'],w['rotation']) for w in walls)
+        if cell=='Room':
+            geometry.extend((model_paths.get(k),center,0) for k in ['RoomExteriorTop','RoomExteriorBottom','RoomInteriorTop','RoomInteriorBottom'])
+            geometry.extend((model_paths.get('RoomCoverSideVariant' if i%2 else 'RoomCoverSide'),w['position'],w['rotation']) for i,w in enumerate(walls))
+        elif cell=='Moonpool':geometry.extend((model_paths.get('MoonpoolCoverSideShort' if w['normal'][0] else 'MoonpoolCoverSide'),w['position'],w['rotation']) for w in walls)
+        elif cell=='LargeRoom':
+            geometry.extend((model_paths.get(k),center,0) for k in ['LargeRoomExteriorTop','LargeRoomExteriorBottom','LargeRoomInteriorTop','LargeRoomInteriorBottom'])
+            geometry.extend((model_paths.get('LargeRoomCoverSideShort' if w['normal'][0] else 'LargeRoomCoverSide'),w['position'],w['rotation']) for w in walls)
+        wall_start=len(geometry)-len(walls)
+        cover_metadata={}
+        for file,position,yaw,direction in corridor_panels:
+            cover_metadata[len(geometry)]=dict(role='ceiling_cover' if direction=='Above' else 'floor_cover' if direction=='Below' else 'exterior_support' if direction=='Support' else 'fixed_wall',cell=[0,0,0])
+            geometry.append((file,position,yaw))
+        if cell in ('Room','LargeRoom'):
+            for face in horizontal_faces(base,'roomFaces' if cell=='Room' else 'largeRoomFaces',size):
+                key=cell+'Cover'+('Top' if face['direction']=='Above' else 'Bottom')
+                file=model_paths.get(key)
+                if file:
+                    cover_metadata[len(geometry)]=dict(role='ceiling_cover' if face['direction']=='Above' else 'floor_cover',cell=face['cell'])
+                    geometry.append((file,face['position'],face['rotation']))
+        if tech=='BaseWaterPark':
+            geometry=[(model_paths[k],[0,0,0],0) for k in ['RoomWaterParkTop','RoomWaterParkBottom','RoomWaterParkCeilingTop','RoomWaterParkFloorBottom'] if k in model_paths]
+            geometry += [(model_paths['RoomWaterParkSide'],[0,0,0],yaw) for yaw in (0,90,180,270)] if 'RoomWaterParkSide' in model_paths else []
+        if cell and not args.catalog_only:
+            cell_physics[tech]=merge_physics([transform_physics(generator_physics.get(str(path),{}),position,yaw) for path,position,yaw in geometry if path])
+        relative='base-planner-models/'+tech+'.bin';bounds=combine([part for i,part in enumerate(geometry) if cover_metadata.get(i,{}).get('role')!='exterior_support'],output/relative) if geometry else None
+        body_mesh='';mesh_parts=[]
+        if cell in ('Room','LargeRoom','Moonpool','Corridor','MapRoom') and geometry:
+            # Keep a complete fallback mesh, but expose authored replaceable wall,
+            # ceiling and floor pieces so fitting windows/doors never leaves a
+            # closed white panel behind them in the planner.
+            body_mesh='base-planner-models/'+tech+'-body.bin'
+            if not combine(geometry[:1],output/body_mesh):body_mesh=''
+            for part_index,(file,position,yaw) in enumerate(geometry[1:],1):
+                role='wall' if wall_start<=part_index<wall_start+len(walls) else ('roof' if 'ExteriorTop' in file.stem else 'exterior_floor' if 'ExteriorBottom' in file.stem else 'interior_roof' if 'InteriorTop' in file.stem else 'floor') if file else 'other'
+                part_path='base-planner-models/'+tech+'-part-'+str(part_index)+'.bin'
+                if file and combine([(file,position,yaw)],output/part_path):
+                    part=dict(mesh=part_path,role=role,wall_slot=part_index-wall_start if role=='wall' else None)
+                    part.update(cover_metadata.get(part_index,{}))
+                    if cell=='Corridor' and part['role'] in ('ceiling_cover','floor_cover'):
+                        # The native opened insert retains the surround/frame;
+                        # dropping the complete square leaves a visible gap.
+                        opened=model_paths.get(file.stem.replace('Closed','Opened'))
+                        if opened:
+                            opened_path='base-planner-models/'+tech+'-opened-'+str(part_index)+'.bin'
+                            if combine([(opened,position,yaw)],output/opened_path):part['opened_mesh']=opened_path
+
+                    if role=='wall' and cell!='Corridor':
+                        key=cell+'CorridorConnector'+('Short' if cell in ('Moonpool','LargeRoom') and walls[part['wall_slot']]['normal'][0] else '')
+                        if key in model_paths:
+                            connection_path='base-planner-models/'+tech+'-connection-'+str(part['wall_slot'])+'.bin'
+                            if combine([(model_paths[key],position,yaw)],output/connection_path):part['connection_mesh']=connection_path
+                    mesh_parts.append(part)
+        if cell=='Corridor' and tech in corridor_defs:
+            support=model_paths.get(corridor_defs[tech]['support'])
+            if support:
+                part_path='base-planner-models/'+tech+'-foundation-support.bin'
+                if combine([(support,center,0)],output/part_path):
+                    for part in mesh_parts:
+                        if part['role']=='exterior_support':part['foundation_mesh']=part_path
+        if cell in ('Room','LargeRoom'):
+            # The normal exterior bottom has mounting openings. The game's
+            # matching support assembly closes them; foundations use a separate
+            # authored bottom rather than leaving those openings exposed.
+            support=model_paths.get(cell+'AdjustableSupport')
+            if support:
+                part_path='base-planner-models/'+tech+'-support.bin'
+                if combine([(support,center,0)],output/part_path):
+                    mesh_parts.append(dict(mesh=part_path,role='exterior_support'))
+            foundation=model_paths.get(cell+'ExteriorFoundationBottom')
+            if foundation:
+                part_path='base-planner-models/'+tech+'-foundation-bottom.bin'
+                if combine([(foundation,center,0)],output/part_path):
+                    for part in mesh_parts:
+                        if part['role']=='exterior_floor':part['foundation_mesh']=part_path
+        mesh_variants={}
+        for owner,key in variant_templates.get(tech,{}).items():
+            if key not in model_paths:continue
+            variant_path='base-planner-models/'+tech+'-'+owner+'.bin'
+            position=[0,0,-size[2]*.5] if owner=='Corridor' else [0,0,0]
+            # Observatory/map-room side geometry uses FaceRotation (East=0),
+            # while the planner's boundary-facing anchors use North=0.
+            variant_yaw=90 if owner=='Observatory' else 0
+            if combine([(model_paths[key],position,variant_yaw)],output/variant_path):mesh_variants[owner]=variant_path
+        if tech=='BaseWaterPark':
+            for owner,keys in {'Room':['RoomWaterParkTop','RoomWaterParkBottom','RoomWaterParkCeilingTop','RoomWaterParkFloorBottom'],'LargeRoom':['LargeRoomWaterParkWalls','LargeRoomWaterParkCeilingTop','LargeRoomWaterParkFloorBottom']}.items():
+                parts=[(model_paths[key],[0,0,0],0) for key in keys if key in model_paths]
+                if owner=='Room' and 'RoomWaterParkSide' in model_paths:parts += [(model_paths['RoomWaterParkSide'],[0,0,0],yaw) for yaw in (0,90,180,270)]
+                variant_path='base-planner-models/'+tech+'-'+owner+'.bin'
+                if combine(parts,output/variant_path):mesh_variants[owner]=variant_path
+        partition_meshes={}
+        if tech in ('BasePartition','BasePartitionDoor'):
+            for key in sorted(k for k in model_paths if k.startswith('Partition')):
+                part_path='base-planner-models/partition-'+key+'.bin'
+                if combine([(model_paths[key],[0,0,0],0)],output/part_path):partition_meshes[key]=part_path
+        opening_meshes={}
+        if cell=='Observatory':
+            for role,key in [('opening_cover_mesh','ObservatoryCoverSide'),('opening_connection_mesh','ObservatoryCorridorConnector')]:
+                if key not in model_paths:continue
+                part_path='base-planner-models/'+tech+'-'+role+'.bin'
+                if combine([(model_paths[key],[0,0,0],0)],output/part_path):opening_meshes[role]=part_path
+        icon=icon_index.get(tech);icon_path=''
+        if icon and (icon_root/icon).is_file():
+            icon_path='base-planner-models/icons/'+tech+'.png';shutil.copy2(icon_root/icon,output/icon_path)
+        allowed=[]
+        if occupancy=='center':allowed=['Room','LargeRoom']
+        elif occupancy=='console':allowed=['Moonpool']
+        elif occupancy=='wall':allowed=['Room','LargeRoom','Moonpool','Corridor','MapRoom']
+        elif occupancy=='ceiling':allowed=['Room'] if face_name=='GlassDome' else ['LargeRoom']
+        elif occupancy in ('partition','partition_door'):allowed=['LargeRoom']
+        if face_name=='FiltrationMachine':allowed=['Room','LargeRoom']
+        pieces.append(dict(**opening_meshes,wall_replacement=(tech=='BasePlanter' and main in model_paths),id=recipe['id'],tech=tech,name=recipe['name'],builder_group=group,category=[lang.get('Group'+group,re.sub(r'(?<=[a-z])(?=[A-Z])',' ',group))],order=len(pieces),recipe_id=recipe['id'],icon=icon_path,mesh=relative if bounds else '',body_mesh=body_mesh,mesh_parts=mesh_parts,mesh_variants=mesh_variants,partition_meshes=partition_meshes,bounds=bounds or [0]*6,grid_cells=[[x,y,z] for x in range(dims[0]) for y in range(dims[1]) for z in range(dims[2])] if cell else [],connectors=connections,walls=walls,wall_slots=len(walls),center_slots=4 if cell=='LargeRoom' else 1,cell_type=cell,kind=kind,occupancy=occupancy,glass='Glass' in tech,face_type=face_name,allowed_on=allowed,collision_bounds=bounds_from_document(doc),integrity=0,power={},constructable=doc.get('scalars',{}).get('Constructable',doc.get('scalars',{}).get('ConstructableBase',{})),model_status='Imported game generator/prefab meshes' if bounds else 'No supported visible model was resolved from this game prefab'))
+    for piece in pieces:
+        tech=piece['tech'];data=prefab_physics.get(tech)
+        if piece['kind']=='base_cell':
+            # Placement queries come from the builder prefab; obstacles come from
+            # the actual generated surfaces at their authored offsets.
+            assembled=cell_physics.get(tech,{})
+            data=dict(data or {},physical_colliders=assembled.get('physical_colliders',[]),physics_complete=(not (data or {}).get('collision_queries') or (data or {}).get('physics_complete',False)) and assembled.get('physics_complete',False),physics_unsupported=sorted(set((data or {}).get('physics_unsupported',[])+assembled.get('physics_unsupported',[]))))
+        if data:
+            piece.update(data)
+            # Exact OBB queries replace the old document-only AABB fallback.
+            piece['collision_bounds']=[]
+    rules={}
+    try:
+        import base_planner_rules
+        if hasattr(base_planner_rules,'apply_rules'):rules=base_planner_rules.apply_rules(pieces,base,prefabs,evidence,args,built_components)
+    except ImportError:pass
+    if not args.catalog_only:export_textures(args,output,work)
+    result=dict(schema_version=1,cell_size=size,pieces=pieces,recipes=recipes,rules=rules,source_assembly_sha256=source_hash,geometry_note='Static default cell assemblies; dynamic doors/openings follow planner placement state separately.')
+    (output/'base-planner.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+    print(json.dumps(dict(event='base-planner',pieces=len(pieces),models=sum(bool(p['mesh']) for p in pieces))),flush=True)
+    return result
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ['game','output','work','assetstudio','schema-probe']:p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--data',type=Path);p.add_argument('--dotnet',default='dotnet');p.add_argument('--catalog-only',action='store_true')
+    extract(p.parse_args())
+if __name__=='__main__':main()

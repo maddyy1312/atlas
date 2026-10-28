@@ -1,0 +1,2051 @@
+//! Offline, deterministic Habitat Builder placement constraints.
+//!
+//! Rule provenance and limits are recorded in docs/BASE_PLACEMENT_RULES.md.
+//! Geometry, recipes and component metadata are imported locally. This module
+//! never runs Unity or assumes that a render mesh is a physics collider.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const CELL_SIZE: [f32; 3] = [5.0, 3.5, 5.0];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Connector {
+    pub position: [f32; 3],
+    pub normal: [i32; 3],
+    pub kind: String,
+    pub cell: Option<[i32; 3]>,
+    pub rotation: f32,
+}
+
+/// Imported record shared with the catalog and rendering layer. Unknown fields
+/// remain available in `extra` so a new importer does not discard rule evidence.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Piece {
+    pub id: String,
+    pub tech: String,
+    pub name: String,
+    pub category: Vec<String>,
+    pub order: usize,
+    pub recipe_id: String,
+    pub icon: String,
+    pub mesh: String,
+    pub kind: String,
+    pub cell_type: String,
+    pub grid_cells: Vec<[i32; 3]>,
+    pub bounds: [f32; 6],
+    pub collision_bounds: Vec<[f32; 6]>,
+    pub connectors: Vec<Connector>,
+    pub walls: Vec<Connector>,
+    pub wall_slots: usize,
+    pub center_slots: usize,
+    pub center_span: usize,
+    /// wall, center, ceiling, ladder, bulkhead, console, or free.
+    pub occupancy: String,
+    pub allowed_on: Vec<String>,
+    pub integrity: f32,
+    pub power: serde_json::Value,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+impl Piece {
+    pub fn key(&self) -> &str {
+        if self.tech.is_empty() {
+            &self.id
+        } else {
+            &self.tech
+        }
+    }
+    pub fn is_cell(&self) -> bool {
+        !self.grid_cells.is_empty() || self.kind == "base_cell"
+    }
+    pub fn is_interior(&self) -> bool {
+        matches!(self.kind.as_str(), "face" | "interior" | "module") || !self.occupancy.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placement {
+    pub id: u64,
+    /// Game Base instance membership. Zero means a legacy plan without this field.
+    pub base_id: u64,
+    pub tech: String,
+    /// Local world metres, relative to the plan's chosen depth datum.
+    pub position: [f32; 3],
+    /// Clockwise quarter turns. Whole-base arbitrary yaw is a view concern.
+    pub yaw: u8,
+    pub charging: bool,
+    pub temperature: f32,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    pub id: u64,
+    pub parent_id: u64,
+    pub tech: String,
+    pub wall_slot: Option<usize>,
+    pub charging: bool,
+    pub temperature: f32,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Candidate {
+    pub position: [f32; 3],
+    pub yaw: u8,
+    pub snap_to: Option<u64>,
+    pub base_id: Option<u64>,
+    /// Exact hit collider exempted by the game's allowedCollider parameter.
+    pub allowed_surface: Option<(u64, String)>,
+    pub surface_normal: Option<[f32; 3]>,
+}
+
+/// Older catalogs inferred these components from generic ghost flags, which
+/// are not their final Base face/module types. Normalize the authored TechType
+/// identities before UI/rules consume them; numeric hull values still come from
+/// the imported Base.FaceHullStrength table.
+pub fn normalize_piece(piece: &mut Piece) {
+    // These authored corridor shapes have removable top/bottom inserts. Earlier
+    // imports exposed only horizontal sockets, making vertical tubes impossible.
+    if matches!(
+        piece.key(),
+        "BaseCorridorI" | "BaseCorridorT" | "BaseCorridorX"
+    ) {
+        for sign in [-1, 1] {
+            let normal = [0, sign, 0];
+            if !piece.connectors.iter().any(|c| c.normal == normal) {
+                piece.connectors.push(Connector {
+                    position: [0., sign as f32 * CELL_SIZE[1] * 0.5, 0.],
+                    normal,
+                    kind: "connection".into(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    let spec = match piece.key() {
+        "BasePartition" => Some(("module", "partition", "Partition")),
+        "BasePartitionDoor" => Some(("module", "partition_door", "PartitionDoor")),
+        "BaseBulkhead" => Some(("face", "bulkhead", "BulkheadClosed")),
+        "BaseWaterPark" => Some(("module", "center", "WaterPark")),
+        _ => None,
+    };
+    if let Some((kind, occupancy, face)) = spec {
+        piece.kind = kind.into();
+        piece.occupancy = occupancy.into();
+        piece
+            .extra
+            .insert("face_type".into(), serde_json::Value::String(face.into()));
+        if matches!(occupancy, "partition" | "partition_door") {
+            piece.allowed_on = vec!["LargeRoom".into(), "LargeRoomRotated".into()];
+            // The planner's rotation chooses a partition face; the construction
+            // ghost's rotationEnabled flag does not govern this cell tool.
+            piece
+                .extra
+                .insert("rotation_count".into(), serde_json::json!(4));
+        } else if piece.key() == "BaseWaterPark" {
+            piece.allowed_on = vec!["Room".into(), "LargeRoom".into(), "LargeRoomRotated".into()];
+        }
+    }
+}
+
+pub fn find_piece<'a>(pieces: &'a [Piece], key: &str) -> Option<&'a Piece> {
+    pieces.iter().find(|p| p.key() == key || p.id == key)
+}
+pub fn rotate(p: [f32; 3], yaw: u8) -> [f32; 3] {
+    match yaw % 4 {
+        0 => p,
+        1 => [p[2], p[1], -p[0]],
+        2 => [-p[0], p[1], -p[2]],
+        _ => [-p[2], p[1], p[0]],
+    }
+}
+pub fn world(local: [f32; 3], placement: &Placement) -> [f32; 3] {
+    let p = rotate(local, placement.yaw);
+    std::array::from_fn(|i| p[i] + placement.position[i])
+}
+fn grid(p: [f32; 3]) -> [i32; 3] {
+    std::array::from_fn(|i| (p[i] / CELL_SIZE[i]).round_ties_even() as i32)
+}
+fn local_cell(c: [i32; 3], yaw: u8) -> [i32; 3] {
+    let p = rotate(c.map(|v| v as f32), yaw);
+    p.map(|v| v as i32)
+}
+pub fn occupied_cells(piece: &Piece, placement: &Placement) -> BTreeSet<[i32; 3]> {
+    let origin = grid(placement.position);
+    piece
+        .grid_cells
+        .iter()
+        .map(|c| {
+            let c = local_cell(*c, placement.yaw);
+            std::array::from_fn(|i| origin[i] + c[i])
+        })
+        .collect()
+}
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+}
+fn socket_pair(a: &Connector, b: &Connector, pa: &Placement, pb: &Placement) -> bool {
+    if a.kind != "connection" || b.kind != "connection" {
+        return false;
+    }
+    let na = rotate(a.normal.map(|v| v as f32), pa.yaw);
+    let nb = rotate(b.normal.map(|v| v as f32), pb.yaw);
+    let opposite = (0..3).all(|i| (na[i] + nb[i]).abs() < 0.01);
+    opposite && distance(world(a.position, pa), world(b.position, pb)) < 0.06
+}
+
+/// Round onto the game's cell grid, then prefer a compatible authored connector
+/// within one cell. The game's separate terrain/ground-distance test is omitted.
+pub fn snap(
+    piece: &Piece,
+    pieces: &[Piece],
+    placed: &[Placement],
+    cursor: [f32; 3],
+    yaw: u8,
+) -> Candidate {
+    let yaw = yaw % rotation_count(piece);
+    let mut result = Candidate {
+        position: if piece.is_cell() {
+            let c = grid(cursor);
+            std::array::from_fn(|i| c[i] as f32 * CELL_SIZE[i])
+        } else {
+            cursor
+        },
+        yaw: yaw % 4,
+        ..Default::default()
+    };
+    // The game owns cells through a target Base even when a foundation has no
+    // corridor sockets. Preserve that ownership independently of the connection
+    // graph. The planner uses cursor proximity in place of a Unity spherecast.
+    let search = match piece.cell_type.as_str() {
+        "Moonpool" | "MoonpoolRotated" => 30.0,
+        "LargeRoom" | "LargeRoomRotated" => 50.0,
+        _ => 20.0,
+    };
+    if piece.is_cell() {
+        if let Some((target, _)) = placed
+            .iter()
+            .filter_map(|p| {
+                find_piece(pieces, &p.tech)
+                    .filter(|pc| pc.is_cell())
+                    .map(|pc| {
+                        let nearest = occupied_cells(pc, p)
+                            .iter()
+                            .map(|c| {
+                                distance(
+                                    std::array::from_fn(|i| c[i] as f32 * CELL_SIZE[i]),
+                                    cursor,
+                                )
+                            })
+                            .min_by(f32::total_cmp)
+                            .unwrap_or(f32::INFINITY);
+                        (p, nearest)
+                    })
+            })
+            .filter(|(_, d)| *d <= search)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            result.base_id = Some(if target.base_id == 0 {
+                target.id
+            } else {
+                target.base_id
+            });
+        }
+    }
+    let mut best = 7.5f32;
+    for other in placed {
+        let Some(other_piece) = find_piece(pieces, &other.tech) else {
+            continue;
+        };
+        for target in other_piece
+            .connectors
+            .iter()
+            .filter(|c| c.kind == "connection")
+        {
+            for source in piece.connectors.iter().filter(|c| c.kind == "connection") {
+                let a = rotate(source.normal.map(|v| v as f32), yaw);
+                let b = rotate(target.normal.map(|v| v as f32), other.yaw);
+                if !(0..3).all(|i| (a[i] + b[i]).abs() < 0.01) {
+                    continue;
+                }
+                let dst = world(target.position, other);
+                let src = rotate(source.position, yaw);
+                let position = std::array::from_fn(|i| dst[i] - src[i]);
+                // A nearby side socket must not pull an above/below placement
+                // back into the compartment the cursor is pointing at.
+                let requested_y = (cursor[1] / CELL_SIZE[1]).round_ties_even() * CELL_SIZE[1];
+                if piece.is_cell() && (position[1] - requested_y).abs() > 0.1 {
+                    continue;
+                }
+                let d = distance(position, cursor);
+                if d < best {
+                    best = d;
+                    result.position = position;
+                    result.snap_to = Some(other.id);
+                    result.base_id = Some(if other.base_id == 0 {
+                        other.id
+                    } else {
+                        other.base_id
+                    });
+                }
+            }
+        }
+    }
+    // BaseAddCellGhost.Snap aligns the footprint of same-type stacked rooms.
+    if matches!(
+        piece.cell_type.as_str(),
+        "Room" | "LargeRoom" | "LargeRoomRotated"
+    ) {
+        for other in placed {
+            if other.tech == piece.key()
+                && (other.position[1] - result.position[1])
+                    .abs()
+                    .mul_add(1.0, -CELL_SIZE[1])
+                    .abs()
+                    < 0.05
+                && (0..=2)
+                    .filter(|i| *i != 1)
+                    .all(|i| (other.position[i] - result.position[i]).abs() <= CELL_SIZE[i])
+            {
+                result.position[0] = other.position[0];
+                result.position[2] = other.position[2];
+                result.snap_to = Some(other.id);
+                result.base_id = Some(if other.base_id == 0 {
+                    other.id
+                } else {
+                    other.base_id
+                });
+                result.yaw = other.yaw % rotation_count(piece);
+                break;
+            }
+        }
+    }
+    result
+}
+
+fn box_world(bounds: [f32; 6], at: &Placement) -> [f32; 6] {
+    let mut out = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for x in [bounds[0], bounds[3]] {
+        for y in [bounds[1], bounds[4]] {
+            for z in [bounds[2], bounds[5]] {
+                let p = world([x, y, z], at);
+                for i in 0..3 {
+                    out[i] = out[i].min(p[i]);
+                    out[i + 3] = out[i + 3].max(p[i]);
+                }
+            }
+        }
+    }
+    out
+}
+fn overlaps(a: [f32; 6], b: [f32; 6]) -> bool {
+    (0..3).all(|i| a[i] < b[i + 3] - 0.015 && a[i + 3] > b[i] + 0.015)
+}
+
+/// Validate cell occupancy and explicit imported construction bounds. Render
+/// bounds are deliberately not promoted to colliders: roofs and connection
+/// collars legitimately overlap in the game.
+pub fn validate(
+    piece: &Piece,
+    pieces: &[Piece],
+    placed: &[Placement],
+    candidate: &Candidate,
+) -> Result<(), String> {
+    if candidate.position.iter().any(|p| !p.is_finite()) {
+        return Err("Invalid coordinates".into());
+    }
+    if piece.is_interior() {
+        return Err("Select a base piece to add this component".into());
+    }
+    let at = Placement {
+        position: candidate.position,
+        yaw: candidate.yaw,
+        ..Default::default()
+    };
+    let cells = occupied_cells(piece, &at);
+    if piece.kind == "base_cell" && cells.is_empty() {
+        return Err("This piece has no imported placement cells".into());
+    }
+    let mut neighbors = 0;
+    for other in placed {
+        let Some(p) = find_piece(pieces, &other.tech) else {
+            continue;
+        };
+        let other_cells = occupied_cells(p, other);
+        if cells.intersection(&other_cells).next().is_some() {
+            return Err(format!("Overlaps {}", p.name));
+        }
+        if piece.cell_type == "Foundation" {
+            if cells.iter().any(|c| {
+                other_cells
+                    .iter()
+                    .any(|o| c[0] == o[0] && c[2] == o[2] && o[1] < c[1])
+            }) {
+                return Err("Foundations cannot be built above existing base cells".into());
+            }
+        }
+        if piece.cell_type == "Foundation"
+            && cells.iter().any(|c| {
+                other_cells.iter().any(|o| {
+                    c[0] == o[0]
+                        && c[2] == o[2]
+                        && o[1] > c[1]
+                        && (matches!(
+                            p.cell_type.as_str(),
+                            "Foundation"
+                                | "WallFoundationN"
+                                | "WallFoundationW"
+                                | "WallFoundationS"
+                                | "WallFoundationE"
+                                | "Moonpool"
+                                | "MoonpoolRotated"
+                        ) || (o[1] == c[1] + 1
+                            && matches!(
+                                p.cell_type.as_str(),
+                                "Observatory" | "MapRoom" | "MapRoomRotated"
+                            )))
+                })
+            })
+        {
+            return Err("That piece cannot be supported above a foundation".into());
+        }
+        if matches!(
+            piece.cell_type.as_str(),
+            "Moonpool" | "MoonpoolRotated" | "Observatory"
+        ) && cells.iter().any(|c| {
+            other_cells
+                .iter()
+                .any(|o| c[0] == o[0] && c[2] == o[2] && (c[1] - o[1]).abs() == 1)
+        }) {
+            return Err("This piece needs clear space immediately above and below".into());
+        }
+        if matches!(
+            p.cell_type.as_str(),
+            "Moonpool" | "MoonpoolRotated" | "Observatory"
+        ) && cells.iter().any(|c| {
+            other_cells
+                .iter()
+                .any(|o| c[0] == o[0] && c[2] == o[2] && (c[1] - o[1]).abs() == 1)
+        }) {
+            return Err(format!("Blocks the clearance of {}", p.name));
+        }
+        for a in piece
+            .collision_bounds
+            .iter()
+            .filter(|_| !(piece.is_cell() && p.is_cell()))
+        {
+            for b in &p.collision_bounds {
+                if overlaps(box_world(*a, &at), box_world(*b, other)) {
+                    return Err(format!("Construction clearance overlaps {}", p.name));
+                }
+            }
+        }
+        let connected = piece
+            .connectors
+            .iter()
+            .any(|a| p.connectors.iter().any(|b| socket_pair(a, b, &at, other)));
+        if connected && p.cell_type == "Observatory" {
+            let existing = placed
+                .iter()
+                .filter(|q| q.id != other.id)
+                .filter(|q| {
+                    find_piece(pieces, &q.tech).is_some_and(|qp| {
+                        p.connectors
+                            .iter()
+                            .any(|a| qp.connectors.iter().any(|b| socket_pair(a, b, other, q)))
+                    })
+                })
+                .count();
+            if existing >= 1 {
+                return Err("An observatory accepts only one connection".into());
+            }
+        }
+        if connected {
+            if piece.cell_type == "Observatory"
+                && !matches!(
+                    p.cell_type.as_str(),
+                    "Room"
+                        | "Corridor"
+                        | "Moonpool"
+                        | "MoonpoolRotated"
+                        | "LargeRoom"
+                        | "LargeRoomRotated"
+                )
+            {
+                return Err("This piece cannot connect directly to an observatory".into());
+            }
+            if piece.cell_type == "Connector"
+                && !matches!(p.cell_type.as_str(), "Corridor" | "Connector")
+            {
+                return Err("Vertical connectors attach to corridors or other connectors".into());
+            }
+            neighbors += 1;
+        }
+        let bulky = |kind: &str| {
+            matches!(
+                kind,
+                "Room" | "LargeRoom" | "LargeRoomRotated" | "Moonpool" | "MoonpoolRotated"
+            )
+        };
+        let moon = |kind: &str| matches!(kind, "Moonpool" | "MoonpoolRotated");
+        if (moon(&piece.cell_type)
+            && bulky(&p.cell_type)
+            && cells.iter().any(|c| {
+                other_cells
+                    .iter()
+                    .any(|o| c[0] == o[0] && c[2] == o[2] && (1..=2).contains(&(c[1] - o[1])))
+            }))
+            || (moon(&p.cell_type)
+                && bulky(&piece.cell_type)
+                && cells.iter().any(|c| {
+                    other_cells
+                        .iter()
+                        .any(|o| c[0] == o[0] && c[2] == o[2] && (1..=2).contains(&(o[1] - c[1])))
+                }))
+        {
+            return Err("A room or moonpool blocks the moonpool's two-cell lower clearance".into());
+        }
+        if piece.cell_type == "Observatory"
+            && p.cell_type == "Observatory"
+            && cells.iter().any(|c| {
+                other_cells
+                    .iter()
+                    .any(|o| c[1] == o[1] && (c[0] - o[0]).abs() + (c[2] - o[2]).abs() == 1)
+            })
+        {
+            return Err("Observatories cannot directly adjoin another observatory".into());
+        }
+    }
+    let room = |kind: &str| matches!(kind, "Room" | "LargeRoom" | "LargeRoomRotated");
+    if room(&piece.cell_type) {
+        let below: BTreeSet<_> = cells.iter().map(|c| [c[0], c[1] - 1, c[2]]).collect();
+        let mut has_below = false;
+        let mut same_below = true;
+        let mut foundation = false;
+        for other in placed {
+            let Some(p) = find_piece(pieces, &other.tech) else {
+                continue;
+            };
+            let oc = occupied_cells(p, other);
+            if below.intersection(&oc).next().is_some() {
+                has_below = true;
+                foundation |= matches!(
+                    p.cell_type.as_str(),
+                    "Foundation"
+                        | "WallFoundationN"
+                        | "WallFoundationW"
+                        | "WallFoundationS"
+                        | "WallFoundationE"
+                );
+                same_below &= p.cell_type == piece.cell_type
+                    && other.yaw % 4 == at.yaw % 4
+                    && (other.position[0] - at.position[0]).abs() < 0.01
+                    && (other.position[2] - at.position[2]).abs() < 0.01;
+            }
+            if cells.iter().any(|c| oc.contains(&[c[0], c[1] + 1, c[2]]))
+                && !(p.cell_type == piece.cell_type
+                    && other.yaw % 4 == at.yaw % 4
+                    && (other.position[0] - at.position[0]).abs() < 0.01
+                    && (other.position[2] - at.position[2]).abs() < 0.01)
+            {
+                return Err(
+                    "Only an aligned matching room can sit directly above this room".into(),
+                );
+            }
+        }
+        if has_below && !foundation && !same_below {
+            return Err(
+                "The cells below a room must be empty, foundation, or an aligned matching room"
+                    .into(),
+            );
+        }
+    }
+    // Apply upper room support restrictions in both placement orders.
+    if !room(&piece.cell_type)
+        && !matches!(
+            piece.cell_type.as_str(),
+            "Foundation"
+                | "WallFoundationN"
+                | "WallFoundationW"
+                | "WallFoundationS"
+                | "WallFoundationE"
+        )
+    {
+        for other in placed {
+            if let Some(p) = find_piece(pieces, &other.tech) {
+                if room(&p.cell_type)
+                    && occupied_cells(p, other)
+                        .iter()
+                        .any(|c| cells.contains(&[c[0], c[1] - 1, c[2]]))
+                {
+                    return Err("This piece cannot occupy a room's immediate support cells".into());
+                }
+            }
+        }
+    }
+    if piece.cell_type == "Observatory" && neighbors != 1 {
+        return Err("An observatory needs exactly one corridor connection".into());
+    }
+    if piece.cell_type == "Connector" && neighbors == 0 {
+        return Err("A vertical connector needs a compatible connection above or below".into());
+    }
+    Ok(())
+}
+
+/// Slot geometry uses imported wall definitions whenever available. The catalog
+/// importer derives those definitions from the game's Base room/face tables.
+pub fn wall_transform(
+    piece: &Piece,
+    placed: &Placement,
+    index: usize,
+) -> Option<([f32; 3], [f32; 3])> {
+    let wall = piece.walls.get(index)?;
+    Some((
+        world(wall.position, placed),
+        rotate(wall.normal.map(|v| v as f32), placed.yaw),
+    ))
+}
+pub fn wall_count(piece: &Piece) -> usize {
+    if !piece.walls.is_empty() {
+        piece.walls.len()
+    } else {
+        piece.wall_slots
+    }
+}
+pub fn blocked_walls(pieces: &[Piece], placed: &[Placement], parent_id: u64) -> BTreeSet<usize> {
+    let Some(parent) = placed.iter().find(|p| p.id == parent_id) else {
+        return BTreeSet::new();
+    };
+    let Some(piece) = find_piece(pieces, &parent.tech) else {
+        return BTreeSet::new();
+    };
+    let mut blocked = BTreeSet::new();
+    for (slot, wall) in piece.walls.iter().enumerate() {
+        let socket = piece.connectors.iter().find(|c| {
+            c.kind == "connection"
+                && c.normal == wall.normal
+                && match wall.cell {
+                    Some(cell) => c.cell == Some(cell),
+                    None => c
+                        .position
+                        .iter()
+                        .zip(wall.position)
+                        .all(|(a, b)| (a - b).abs() < 0.01),
+                }
+        });
+        let Some(socket) = socket else { continue };
+        for other in placed.iter().filter(|p| p.id != parent_id) {
+            let Some(p) = find_piece(pieces, &other.tech) else {
+                continue;
+            };
+            if p.connectors
+                .iter()
+                .any(|connector| socket_pair(socket, connector, parent, other))
+            {
+                blocked.insert(slot);
+            }
+        }
+    }
+    blocked
+}
+
+/// Restrictions apply to structural slots, not arbitrary decorative furniture.
+/// A wall fabricator/radio or standing locker is `free` and is intentionally not
+/// counted against the room's eight structural wall slots.
+pub fn interior_allowed(
+    pieces: &[Piece],
+    placed: &[Placement],
+    attachments: &[Attachment],
+    parent_id: u64,
+    component: &Piece,
+    wall_slot: Option<usize>,
+) -> Result<(), String> {
+    if matches!(component.key(), "BasePartition" | "BasePartitionDoor") {
+        return Err("Large-room partition support is currently disabled".into());
+    }
+
+    let parent = placed
+        .iter()
+        .find(|p| p.id == parent_id)
+        .ok_or("Select a base piece first")?;
+    let owner = find_piece(pieces, &parent.tech).ok_or("Missing base piece metadata")?;
+    if !owner.is_cell()
+        || !matches!(
+            owner.cell_type.as_str(),
+            "Room"
+                | "LargeRoom"
+                | "LargeRoomRotated"
+                | "Corridor"
+                | "MapRoom"
+                | "MapRoomRotated"
+                | "Moonpool"
+                | "MoonpoolRotated"
+                | "Observatory"
+                | "ControlRoom"
+                | "ControlRoomRotated"
+        )
+    {
+        return Err("Select a habitable base piece to add interior components".into());
+    }
+    if component.kind == "exterior" {
+        return Err("This component is placed outside the base".into());
+    }
+    // Generated Base faces/modules use Base.CanSet* rather than the ordinary
+    // Constructable ghost's allowedInBase flag (WaterPark's ghost says false).
+    if component.occupancy == "free"
+        && let Some(value) = component
+            .extra
+            .get("constructable")
+            .and_then(|v| v.get("allowedInBase"))
+    {
+        if value.as_bool() == Some(false) || value.as_i64() == Some(0) {
+            return Err("The game does not allow this constructable inside a base".into());
+        }
+    }
+    if !component.allowed_on.is_empty()
+        && !component
+            .allowed_on
+            .iter()
+            .any(|v| v == owner.key() || v == &owner.cell_type)
+    {
+        return Err("This component is not supported by the selected piece".into());
+    }
+    let owner_kind = owner.cell_type.as_str();
+    let key = component.key();
+    if matches!(
+        key,
+        "BaseFiltrationMachine" | "BaseBioReactor" | "BaseNuclearReactor" | "BaseWaterPark"
+    ) && !matches!(owner_kind, "Room" | "LargeRoom" | "LargeRoomRotated")
+    {
+        return Err("This component requires a multipurpose or large room".into());
+    }
+    if component.occupancy == "console" && !matches!(owner_kind, "Moonpool" | "MoonpoolRotated") {
+        return Err("An upgrade console requires a moonpool".into());
+    }
+    if matches!(key, "BaseReinforcement" | "BasePlanter" | "BaseBulkhead")
+        && matches!(
+            owner_kind,
+            "Observatory" | "MapRoom" | "MapRoomRotated" | "ControlRoom" | "ControlRoomRotated"
+        )
+    {
+        return Err("This piece has no compatible face for that component".into());
+    }
+    if key == "BaseWindow" && owner_kind == "Observatory" {
+        return Err("An observatory accepts hatches, not added windows".into());
+    }
+    let entries: Vec<_> = attachments
+        .iter()
+        .filter(|a| a.parent_id == parent_id)
+        .collect();
+    match component.occupancy.as_str() {
+        "wall" | "bulkhead" | "console" => {
+            let slot = wall_slot.ok_or("Choose an available wall")?;
+            if slot >= wall_count(owner) {
+                return Err("This wall slot does not exist".into());
+            }
+            let blocked = blocked_walls(pieces, placed, parent_id);
+            if component.occupancy == "bulkhead" {
+                if !blocked.contains(&slot) {
+                    return Err("A bulkhead needs a connection on both sides".into());
+                }
+                if let Some((point, _)) =
+                    attachment_transform(pieces, parent, component, Some(slot))
+                {
+                    if attachments.iter().any(|a| {
+                        find_piece(pieces, &a.tech)
+                            .is_some_and(|p| p.occupancy == "bulkhead" || p.key() == "BaseBulkhead")
+                            && placed
+                                .iter()
+                                .find(|p| p.id == a.parent_id)
+                                .and_then(|p| {
+                                    find_piece(pieces, &a.tech).and_then(|component| {
+                                        attachment_transform(pieces, p, component, a.wall_slot)
+                                    })
+                                })
+                                .is_some_and(|(other, _)| distance(point, other) < 0.1)
+                    }) {
+                        return Err("This connection already has a bulkhead".into());
+                    }
+                }
+                if let Some(wall) = owner.walls.get(slot) {
+                    if let Some(socket) = owner.connectors.iter().find(|c| {
+                        c.kind == "connection" && c.cell == wall.cell && c.normal == wall.normal
+                    }) {
+                        if placed.iter().filter(|p| p.id != parent_id).any(|p| {
+                            find_piece(pieces, &p.tech).is_some_and(|pc| {
+                                pc.connectors
+                                    .iter()
+                                    .any(|c| socket_pair(socket, c, parent, p))
+                                    && !matches!(
+                                        pc.cell_type.as_str(),
+                                        "Room"
+                                            | "LargeRoom"
+                                            | "LargeRoomRotated"
+                                            | "Corridor"
+                                            | "Moonpool"
+                                            | "MoonpoolRotated"
+                                    )
+                            })
+                        }) {
+                            return Err("The connected piece cannot accept a bulkhead".into());
+                        }
+                    }
+                }
+            } else if blocked.contains(&slot) {
+                return Err("This wall is used by a base connection".into());
+            }
+            if entries.iter().any(|a| {
+                a.wall_slot == Some(slot)
+                    && find_piece(pieces, &a.tech).is_some_and(|p| {
+                        matches!(p.occupancy.as_str(), "wall" | "bulkhead" | "console")
+                    })
+            }) {
+                return Err("This wall is already occupied".into());
+            }
+            if component.occupancy == "console"
+                && entries
+                    .iter()
+                    .any(|a| find_piece(pieces, &a.tech).is_some_and(|p| p.occupancy == "console"))
+            {
+                return Err("Only one upgrade console fits in a moonpool".into());
+            }
+        }
+        "center" => {
+            let count = center_count(owner);
+            let slot = wall_slot.unwrap_or(0);
+            if count == 0 {
+                return Err("This module requires a multipurpose or large room".into());
+            }
+            if slot + center_span(component, owner) > count {
+                return Err("This module does not fit in the chosen central position".into());
+            }
+            let cells = component_cells(owner, component, slot);
+            if entries.iter().any(|a| {
+                find_piece(pieces, &a.tech).is_some_and(|p| {
+                    matches!(
+                        p.occupancy.as_str(),
+                        "center" | "ladder" | "partition" | "partition_door"
+                    ) && component_cells(owner, p, a.wall_slot.unwrap_or(0))
+                        .iter()
+                        .any(|c| cells.contains(c))
+                })
+            }) {
+                return Err("The central module position is occupied".into());
+            }
+        }
+        "partition" | "partition_door" => {
+            if !matches!(owner.cell_type.as_str(), "LargeRoom" | "LargeRoomRotated") {
+                return Err("Partitions require a large room".into());
+            }
+            let slot = wall_slot.ok_or("Choose an interior partition face")?;
+            let cell = *owner
+                .grid_cells
+                .get(slot / 4)
+                .ok_or("This partition cell does not exist")?;
+            let direction = slot % 4;
+            let max: [i32; 3] = std::array::from_fn(|axis| {
+                owner.grid_cells.iter().map(|c| c[axis]).max().unwrap_or(0)
+            });
+            let edges = [
+                cell[2] == max[2],
+                cell[2] == 0,
+                cell[0] == max[0],
+                cell[0] == 0,
+            ];
+            // Base.CanSetPartition permits a Solid edge face only when this is
+            // a single perimeter edge. Corner outward faces stay unavailable.
+            if !is_partition_door(component) && edges[direction] {
+                if edges.iter().filter(|edge| **edge).count() > 1 {
+                    return Err("That direction points outside a corner cell".into());
+                }
+                let normal = [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0]][direction];
+                if let Some(wall_slot) = owner
+                    .walls
+                    .iter()
+                    .position(|w| w.cell == Some(cell) && w.normal == normal)
+                {
+                    if blocked_walls(pieces, placed, parent_id).contains(&wall_slot)
+                        || entries.iter().any(|a| {
+                            a.wall_slot == Some(wall_slot)
+                                && find_piece(pieces, &a.tech).is_some_and(|p| {
+                                    matches!(p.occupancy.as_str(), "wall" | "console" | "bulkhead")
+                                })
+                        })
+                    {
+                        return Err("That perimeter wall is occupied or connected".into());
+                    }
+                }
+            }
+            let mut mask = 0u8;
+            let mut has_door = false;
+            for entry in &entries {
+                let Some(p) = find_piece(pieces, &entry.tech) else {
+                    continue;
+                };
+                if matches!(p.occupancy.as_str(), "partition" | "partition_door")
+                    && entry.wall_slot.is_some_and(|s| s / 4 == slot / 4)
+                {
+                    if is_partition_door(p) {
+                        has_door = true;
+                    } else {
+                        mask |= 1 << (entry.wall_slot.unwrap() % 4);
+                    }
+                }
+                if matches!(p.occupancy.as_str(), "center" | "ladder")
+                    && component_cells(owner, p, entry.wall_slot.unwrap_or(0)).contains(&cell)
+                {
+                    return Err("An interior module occupies this partition cell".into());
+                }
+                if p.key() == "BaseFiltrationMachine"
+                    && component_cells(owner, p, entry.wall_slot.unwrap_or(0)).contains(&cell)
+                {
+                    return Err("A filtration machine blocks this partition cell".into());
+                }
+            }
+            if is_partition_door(component) {
+                if has_door {
+                    return Err("This partition cell already contains a door".into());
+                }
+                let mut hint = match mask {
+                    3 => 2,
+                    12 => 0,
+                    _ => {
+                        return Err(
+                            "A door requires two opposite partition halves in the same cell".into(),
+                        );
+                    }
+                };
+                let max: [i32; 3] = std::array::from_fn(|i| {
+                    owner.grid_cells.iter().map(|c| c[i]).max().unwrap_or(0)
+                });
+                let edge = [
+                    cell[2] == max[2],
+                    cell[2] == 0,
+                    cell[0] == max[0],
+                    cell[0] == 0,
+                ];
+                if edge[hint] {
+                    hint ^= 1;
+                }
+                if direction != hint {
+                    return Err("Choose the door opening between the two partition halves".into());
+                }
+            } else {
+                if mask & (1 << direction) != 0 {
+                    return Err("This partition face is already occupied".into());
+                }
+                if has_door && (mask == 3 || mask == 12) {
+                    return Err("Remove the partition door before changing this junction".into());
+                }
+            }
+        }
+        "ceiling" => {
+            if entries
+                .iter()
+                .any(|a| find_piece(pieces, &a.tech).is_some_and(|p| p.occupancy == "ceiling"))
+            {
+                return Err("A ceiling component is already installed".into());
+            }
+            let cells = occupied_cells(owner, parent);
+            if placed.iter().filter(|p| p.id != parent_id).any(|p| {
+                find_piece(pieces, &p.tech).is_some_and(|pc| {
+                    occupied_cells(pc, p).iter().any(|c| {
+                        cells
+                            .iter()
+                            .any(|o| c[0] == o[0] && c[2] == o[2] && c[1] == o[1] + 1)
+                    })
+                })
+            }) {
+                return Err("The space above this room is occupied".into());
+            }
+        }
+        "free" | "" => {}
+        "ladder" => {
+            let slot = wall_slot.unwrap_or(0);
+            let local = *ladder_cells(owner)
+                .get(slot)
+                .ok_or("This ladder position does not exist")?;
+            let cells = component_cells(owner, component, slot);
+            if entries.iter().any(|a| {
+                find_piece(pieces, &a.tech).is_some_and(|p| {
+                    matches!(
+                        p.occupancy.as_str(),
+                        "center" | "ladder" | "partition" | "partition_door"
+                    ) && component_cells(owner, p, a.wall_slot.unwrap_or(0))
+                        .iter()
+                        .any(|c| cells.contains(c))
+                })
+            }) {
+                return Err("An interior module blocks the ladder".into());
+            }
+            let root = grid(parent.position);
+            let rc = local_cell(local, parent.yaw);
+            let source: [i32; 3] = std::array::from_fn(|i| root[i] + rc[i]);
+            let mut reaches = false;
+            for direction in [-1, 1] {
+                for offset in 1..=placed.len() + 1 {
+                    let target = [source[0], source[1] + offset as i32 * direction, source[2]];
+                    let found = placed.iter().filter(|p| p.id != parent_id).find_map(|p| {
+                        find_piece(pieces, &p.tech)
+                            .filter(|pc| occupied_cells(pc, p).contains(&target))
+                            .map(|pc| (p, pc))
+                    });
+                    let Some((other, pc)) = found else { break };
+                    if owner.cell_type == "Corridor" && pc.cell_type == "Connector" {
+                        continue;
+                    }
+                    if (owner.cell_type == "Corridor" && pc.cell_type == "Corridor")
+                        || (offset == 1
+                            && pc.cell_type == owner.cell_type
+                            && (other.position[0] - parent.position[0]).abs() < 0.01
+                            && (other.position[2] - parent.position[2]).abs() < 0.01)
+                    {
+                        reaches = true;
+                    }
+                    break;
+                }
+            }
+            if !reaches {
+                return Err("A ladder needs a matching stacked room or a corridor through vertical connectors".into());
+            }
+        }
+        _ => return Err("This component has no supported imported placement rule".into()),
+    }
+    if component.key() == "BaseFiltrationMachine" {
+        let cells = component_cells(owner, component, wall_slot.unwrap_or(0));
+        if entries.iter().any(|a| {
+            find_piece(pieces, &a.tech).is_some_and(|p| {
+                matches!(
+                    p.occupancy.as_str(),
+                    "ladder" | "partition" | "partition_door"
+                ) && component_cells(owner, p, a.wall_slot.unwrap_or(0))
+                    .iter()
+                    .any(|c| cells.contains(c))
+            })
+        }) {
+            return Err("A ladder occupies the filtration machine's cell".into());
+        }
+    }
+    Ok(())
+}
+
+/// Base membership is authoritative for new plans. Older plans retain support
+/// and adjacency edges so foundations and stacked rooms are not counted as
+/// independent hulls merely because their port list is empty.
+pub fn connected_pairs(pieces: &[Piece], placed: &[Placement]) -> Vec<(u64, u64)> {
+    let mut result = Vec::new();
+    for (i, a) in placed.iter().enumerate() {
+        for b in &placed[i + 1..] {
+            let (Some(pa), Some(pb)) = (find_piece(pieces, &a.tech), find_piece(pieces, &b.tech))
+            else {
+                continue;
+            };
+            if !pa.is_cell() || !pb.is_cell() {
+                continue;
+            }
+            if a.base_id != 0 && b.base_id != 0 {
+                if a.base_id == b.base_id {
+                    result.push((a.id, b.id));
+                }
+                continue;
+            }
+            let ports = pa
+                .connectors
+                .iter()
+                .any(|ca| pb.connectors.iter().any(|cb| socket_pair(ca, cb, a, b)));
+            let ac = occupied_cells(pa, a);
+            let bc = occupied_cells(pb, b);
+            let foundation = |p: &Piece| {
+                matches!(
+                    p.cell_type.as_str(),
+                    "Foundation"
+                        | "WallFoundationN"
+                        | "WallFoundationW"
+                        | "WallFoundationS"
+                        | "WallFoundationE"
+                )
+            };
+            let support = (foundation(pa) || foundation(pb))
+                && ac.iter().any(|x| {
+                    bc.iter()
+                        .any(|y| (0..3).map(|i| (x[i] - y[i]).abs()).sum::<i32>() == 1)
+                });
+            let room = |p: &Piece| {
+                matches!(
+                    p.cell_type.as_str(),
+                    "Room" | "LargeRoom" | "LargeRoomRotated"
+                )
+            };
+            let stacked = room(pa)
+                && room(pb)
+                && pa.cell_type == pb.cell_type
+                && ac.len() == bc.len()
+                && [-1, 1]
+                    .iter()
+                    .any(|dy| ac.iter().all(|c| bc.contains(&[c[0], c[1] + dy, c[2]])));
+            if ports || support || stacked {
+                result.push((a.id, b.id));
+            }
+        }
+    }
+    result
+}
+
+/// A cell ghost cycles its actual cellTypes variants, not arbitrary whole-piece
+/// rotations. Ordinary constructables may use continuous additive rotation in
+/// the game; the current planner offers a quarter-turn subset when enabled.
+pub fn rotation_count(piece: &Piece) -> u8 {
+    if let Some(n) = piece.extra.get("rotation_count").and_then(|n| n.as_u64()) {
+        return (n as u8).clamp(1, 4);
+    }
+    match piece.cell_type.as_str() {
+        "Room" | "Foundation" | "Observatory" | "Connector" => 1,
+        "Moonpool" | "MoonpoolRotated" | "MapRoom" | "MapRoomRotated" | "LargeRoom"
+        | "LargeRoomRotated" | "ControlRoom" | "ControlRoomRotated" => 2,
+        "Corridor" => 4,
+        _ => {
+            if piece
+                .extra
+                .get("constructable")
+                .and_then(|v| v.get("rotationEnabled"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+            {
+                1
+            } else {
+                4
+            }
+        }
+    }
+}
+
+/// Large rooms expose four center cells; multipurpose rooms expose one. These
+/// are module locations, not a volume estimate from the room's bounding box.
+pub fn center_count(piece: &Piece) -> usize {
+    if piece.center_slots > 0 {
+        return piece.center_slots;
+    }
+    match piece.cell_type.as_str() {
+        "Room" => 1,
+        "LargeRoom" | "LargeRoomRotated" => 4,
+        _ => 0,
+    }
+}
+pub fn slot_count(owner: &Piece, component: &Piece) -> usize {
+    match component.occupancy.as_str() {
+        "center" => center_count(owner),
+        "ladder" => ladder_cells(owner).len(),
+        "wall" | "bulkhead" | "console" => wall_count(owner),
+        "ceiling" => 1,
+        "partition" | "partition_door" => {
+            if matches!(owner.cell_type.as_str(), "LargeRoom" | "LargeRoomRotated") {
+                owner.grid_cells.len() * 4
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+/// Human-readable slot identity uses imported grid cells, not an arbitrary
+/// counter, so wall/module and partition direction choices are reviewable.
+pub fn slot_label(owner: &Piece, component: &Piece, slot: usize) -> String {
+    match component.occupancy.as_str() {
+        "partition" | "partition_door" => owner
+            .grid_cells
+            .get(slot / 4)
+            .map(|c| {
+                format!(
+                    "Cell {}, {} · {}",
+                    c[0] + 1,
+                    c[2] + 1,
+                    ["North", "South", "East", "West"][slot % 4]
+                )
+            })
+            .unwrap_or_else(|| "Unavailable cell".into()),
+        "center" => format!("Central position {}", slot + 1),
+        "ladder" => ladder_cells(owner)
+            .get(slot)
+            .map(|c| format!("Cell {}, {}", c[0] + 1, c[2] + 1))
+            .unwrap_or_else(|| "Unavailable cell".into()),
+        "ceiling" => "Ceiling".into(),
+        _ => format!("Wall {}", slot + 1),
+    }
+}
+
+/// One cell's merged partition assembly follows Base.GetPartition. Multiple
+/// half-face attachments form one mesh, with a separate fitted door if present.
+pub struct PartitionVisual {
+    pub piece_key: String,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub has_door: bool,
+    pub door_position: [f32; 3],
+    pub door_yaw: f32,
+}
+pub fn partition_visual(
+    pieces: &[Piece],
+    placed: &[Placement],
+    attachments: &[Attachment],
+    parent_id: u64,
+    cell_index: usize,
+) -> Option<PartitionVisual> {
+    let parent = placed.iter().find(|p| p.id == parent_id)?;
+    let owner = find_piece(pieces, &parent.tech)?;
+    if !matches!(owner.cell_type.as_str(), "LargeRoom" | "LargeRoomRotated") {
+        return None;
+    }
+    let cell = *owner.grid_cells.get(cell_index)?;
+    let mut mask = 0u8;
+    let mut has_door = false;
+    let mut component = None;
+    for a in attachments.iter().filter(|a| {
+        a.parent_id == parent_id && a.wall_slot.is_some_and(|slot| slot / 4 == cell_index)
+    }) {
+        let p = find_piece(pieces, &a.tech)?;
+        if p.occupancy == "partition" {
+            mask |= 1 << (a.wall_slot? % 4);
+            component = Some(p);
+        } else if p.occupancy == "partition_door" {
+            has_door = true;
+            component = Some(p);
+        }
+    }
+    if mask == 0 {
+        return None;
+    }
+    let (kind, rotation) = if owner.cell_type == "LargeRoom" {
+        match (cell[0], cell[2]) {
+            (0, 0) => (3, 1),
+            (5, 0) => (3, 0),
+            (_, 0) => (1, 1),
+            (0, 1) => (2, 2),
+            (5, 1) => (2, 0),
+            (_, 1) => (0, 0),
+            (0, 2) => (3, 2),
+            (5, 2) => (3, 3),
+            (_, 2) => (1, 3),
+            _ => return None,
+        }
+    } else {
+        match (cell[0], cell[2]) {
+            (0, 0) => (3, 1),
+            (0, 5) => (3, 2),
+            (0, _) => (1, 2),
+            (1, 0) => (2, 1),
+            (1, 5) => (2, 3),
+            (1, _) => (0, 0),
+            (2, 0) => (3, 0),
+            (2, 5) => (3, 3),
+            (2, _) => (1, 0),
+            _ => return None,
+        }
+    };
+    let remap = [[0, 1, 2, 3], [2, 3, 1, 0], [1, 0, 3, 2], [3, 2, 0, 1]];
+    let mut local_mask = 0u8;
+    for i in 0..4 {
+        if mask & (1 << remap[rotation][i]) != 0 {
+            local_mask |= 1 << i;
+        }
+    }
+    let suffix = match local_mask {
+        1 => "IHalf",
+        4 => "IHalf90",
+        2 => "IHalf180",
+        8 => "IHalf270",
+        3 => "I",
+        12 => "I90",
+        5 => "L",
+        6 => "L90",
+        10 => "L180",
+        9 => "L270",
+        13 => "T",
+        7 => "T90",
+        14 => "T180",
+        11 => "T270",
+        15 => "X",
+        _ => return None,
+    };
+    let prefix = ["Central", "Side", "SideShort", "Corner"][kind];
+    let piece_key = format!(
+        "Partition{}{}{}",
+        if has_door { "Doorway" } else { "" },
+        prefix,
+        suffix
+    );
+    let position = world(
+        std::array::from_fn(|i| cell[i] as f32 * CELL_SIZE[i]),
+        parent,
+    );
+    let mut offset = [0.; 3];
+    if let Some(values) = component
+        .and_then(|p| p.extra.get("partition_door_offsets"))
+        .and_then(|v| v.get(prefix))
+        .and_then(|v| v.get(local_mask.to_string()))
+        .and_then(serde_json::Value::as_array)
+    {
+        for (i, v) in values.iter().take(3).enumerate() {
+            offset[i] = v.as_f64().unwrap_or(0.) as f32;
+        }
+    }
+    let offset = rotate(rotate(offset, rotation as u8), parent.yaw);
+    let max: [i32; 3] =
+        std::array::from_fn(|i| owner.grid_cells.iter().map(|c| c[i]).max().unwrap_or(0));
+    let door_rotation = match mask {
+        3 => {
+            if cell[2] < (max[2] + 2) / 2 {
+                2
+            } else {
+                0
+            }
+        }
+        12 => {
+            if cell[0] >= (max[0] + 2) / 2 {
+                1
+            } else {
+                3
+            }
+        }
+        _ => 0,
+    };
+    Some(PartitionVisual {
+        piece_key,
+        position,
+        yaw: (rotation as f32 + parent.yaw as f32) * 90.,
+        has_door,
+        door_position: std::array::from_fn(|i| position[i] + offset[i]),
+        door_yaw: (door_rotation as f32 + parent.yaw as f32) * 90.,
+    })
+}
+
+/// Dynamic floor/ceiling hole caps are omitted only for a fitted ladder or a
+/// containment column that actually crosses that cell's vertical boundary.
+pub fn cover_is_open(
+    pieces: &[Piece],
+    placed: &[Placement],
+    attachments: &[Attachment],
+    parent_id: u64,
+    cell: [i32; 3],
+    top: bool,
+) -> bool {
+    let Some(parent) = placed.iter().find(|p| p.id == parent_id) else {
+        return false;
+    };
+    let Some(owner) = find_piece(pieces, &parent.tech) else {
+        return false;
+    };
+    let target = world(
+        std::array::from_fn(|i| cell[i] as f32 * CELL_SIZE[i]),
+        parent,
+    );
+    if owner.cell_type == "Corridor" {
+        let direction = if top { 1. } else { -1. };
+        if placed
+            .iter()
+            .filter(|other| other.id != parent_id)
+            .any(|other| {
+                find_piece(pieces, &other.tech).is_some_and(|p| p.cell_type == "Connector")
+                    && (other.position[0] - target[0]).abs() < 0.1
+                    && (other.position[2] - target[2]).abs() < 0.1
+                    && (other.position[1] - target[1] - direction * CELL_SIZE[1]).abs() < 0.1
+            })
+        {
+            return true;
+        }
+    }
+    for a in attachments {
+        let Some(at) = placed.iter().find(|p| p.id == a.parent_id) else {
+            continue;
+        };
+        let Some(container) = find_piece(pieces, &at.tech) else {
+            continue;
+        };
+        let Some(component) = find_piece(pieces, &a.tech) else {
+            continue;
+        };
+        let is_ladder = component.occupancy == "ladder";
+        let is_tank = component.key() == "BaseWaterPark";
+        if !is_ladder && !is_tank {
+            continue;
+        }
+        for position in component_cells(container, component, a.wall_slot.unwrap_or(0)) {
+            let point = world(
+                std::array::from_fn(|i| position[i] as f32 * CELL_SIZE[i]),
+                at,
+            );
+            if (point[0] - target[0]).abs() > 0.1 || (point[2] - target[2]).abs() > 0.1 {
+                continue;
+            }
+            let dy = point[1] - target[1];
+            let boundary = if top { CELL_SIZE[1] } else { -CELL_SIZE[1] };
+            if is_ladder && (dy - boundary).abs() < 0.1 {
+                return true;
+            }
+            if is_ladder && dy.abs() < 0.1 {
+                let neighbor_cell = grid([target[0], target[1] + boundary, target[2]]);
+                if placed
+                    .iter()
+                    .filter(|other| other.id != parent_id)
+                    .any(|other| {
+                        find_piece(pieces, &other.tech).is_some_and(|other_piece| {
+                            occupied_cells(other_piece, other).contains(&neighbor_cell)
+                        })
+                    })
+                {
+                    return true;
+                }
+            }
+            if is_tank
+                && ((top && dy.abs() < 0.1)
+                    || (!top
+                        && (dy + CELL_SIZE[1]).abs() < 0.1
+                        && owner.cell_type == container.cell_type))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// World-space anchor for structural accessories; free furniture is listed in
+/// the interior panel rather than assigned an invented position by the planner.
+pub fn attachment_transform(
+    pieces: &[Piece],
+    parent: &Placement,
+    component: &Piece,
+    slot: Option<usize>,
+) -> Option<([f32; 3], f32)> {
+    let owner = find_piece(pieces, &parent.tech)?;
+    match component.occupancy.as_str() {
+        "partition" | "partition_door" => {
+            let index = slot?;
+            let cell = *owner.grid_cells.get(index / 4)?;
+            let normals = [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0]];
+            let n = rotate(normals[index % 4].map(|v| v as f32), parent.yaw);
+            Some((
+                world(
+                    std::array::from_fn(|i| cell[i] as f32 * CELL_SIZE[i]),
+                    parent,
+                ),
+                n[0].atan2(n[2]).to_degrees(),
+            ))
+        }
+        "bulkhead" => {
+            let wall = owner.walls.get(slot?)?;
+            let socket = owner.connectors.iter().find(|c| {
+                c.normal == wall.normal
+                    && match wall.cell {
+                        Some(cell) => c.cell == Some(cell),
+                        None => c
+                            .position
+                            .iter()
+                            .zip(wall.position)
+                            .all(|(a, b)| (a - b).abs() < 0.01),
+                    }
+            })?;
+            let normal = rotate(socket.normal.map(|v| v as f32), parent.yaw);
+            Some((
+                world(socket.position, parent),
+                normal[0].atan2(normal[2]).to_degrees(),
+            ))
+        }
+        "wall" | "console" => {
+            let index = slot?;
+            let wall = owner.walls.get(index)?;
+            let normal = rotate(wall.normal.map(|v| v as f32), parent.yaw);
+            let angle = if wall.cell.is_some() || wall.rotation != 0.0 {
+                wall.rotation + parent.yaw as f32 * 90.0
+            } else {
+                normal[0].atan2(normal[2]).to_degrees()
+            };
+            Some((world(wall.position, parent), angle))
+        }
+        "ladder" => {
+            let cell = *ladder_cells(owner).get(slot.unwrap_or(0))?;
+            Some((
+                world(
+                    std::array::from_fn(|i| cell[i] as f32 * CELL_SIZE[i]),
+                    parent,
+                ),
+                parent.yaw as f32 * 90.0,
+            ))
+        }
+        "center" => {
+            let index = slot.unwrap_or(0);
+            if index >= center_count(owner) {
+                return None;
+            }
+            let local = if owner.cell_type == "LargeRoomRotated" {
+                [5.0, 0.0, (index + 1) as f32 * 5.0]
+            } else {
+                [(index + 1) as f32 * 5.0, 0.0, 5.0]
+            };
+            Some((world(local, parent), parent.yaw as f32 * 90.0))
+        }
+        "ceiling" => {
+            let cells = &owner.grid_cells;
+            if cells.is_empty() {
+                return None;
+            }
+            let max: [i32; 3] =
+                std::array::from_fn(|i| cells.iter().map(|c| c[i]).max().unwrap_or(0));
+            let min: [i32; 3] =
+                std::array::from_fn(|i| cells.iter().map(|c| c[i]).min().unwrap_or(0));
+            let local = std::array::from_fn(|i| (max[i] + min[i]) as f32 * CELL_SIZE[i] * 0.5);
+            Some((world(local, parent), parent.yaw as f32 * 90.0))
+        }
+        _ => None,
+    }
+}
+
+/// Cell connections remove their two facing solid walls in Base.Fix*Links.
+/// Refuse to overwrite an explicitly occupied structural wall; those accessories
+/// must be removed first. Interior decorative furniture does not reserve a face.
+pub fn validate_with_attachments(
+    piece: &Piece,
+    pieces: &[Piece],
+    placed: &[Placement],
+    attachments: &[Attachment],
+    candidate: &Candidate,
+) -> Result<(), String> {
+    validate(piece, pieces, placed, candidate)?;
+    crate::base_planner_collision::validate(
+        piece,
+        pieces,
+        placed,
+        candidate,
+        candidate
+            .allowed_surface
+            .as_ref()
+            .map(
+                |(placement_id, collider_id)| crate::base_planner_collision::AllowedCollider {
+                    placement_id: *placement_id,
+                    collider_id: collider_id.clone(),
+                },
+            ),
+    )?;
+    let next = Placement {
+        id: u64::MAX,
+        tech: piece.key().to_owned(),
+        position: candidate.position,
+        yaw: candidate.yaw,
+        ..Default::default()
+    };
+    for parent in placed {
+        let Some(owner) = find_piece(pieces, &parent.tech) else {
+            continue;
+        };
+        for attachment in attachments.iter().filter(|a| a.parent_id == parent.id) {
+            let Some(component) = find_piece(pieces, &attachment.tech) else {
+                continue;
+            };
+            if component.occupancy == "ceiling" {
+                let cells = occupied_cells(owner, parent);
+                let next_cells = occupied_cells(piece, &next);
+                if cells
+                    .iter()
+                    .any(|c| next_cells.contains(&[c[0], c[1] + 1, c[2]]))
+                {
+                    return Err("Remove the glass roof before stacking another room".into());
+                }
+            }
+            if !matches!(component.occupancy.as_str(), "wall" | "console") {
+                continue;
+            }
+            let Some(slot) = attachment.wall_slot else {
+                continue;
+            };
+            let Some(wall) = owner.walls.get(slot) else {
+                continue;
+            };
+            let socket = owner.connectors.iter().find(|c| {
+                c.kind == "connection"
+                    && wall.cell.is_some()
+                    && c.cell == wall.cell
+                    && c.normal == wall.normal
+            });
+            let Some(socket) = socket else { continue };
+            let point = world(socket.position, parent);
+            if piece
+                .connectors
+                .iter()
+                .any(|c| c.kind == "connection" && distance(world(c.position, &next), point) < 0.15)
+            {
+                return Err(format!(
+                    "Remove {} from the connecting wall first",
+                    component.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn center_span(component: &Piece, owner: &Piece) -> usize {
+    if component.center_span > 0 {
+        return component.center_span;
+    }
+    if component.key() == "BaseWaterPark" && center_count(owner) > 1 {
+        2
+    } else {
+        1
+    }
+}
+/// Authored ladder masks: a cross in the multipurpose room, all central
+/// lengthwise cells plus non-corner perimeter cells in the large room.
+fn ladder_cells(owner: &Piece) -> Vec<[i32; 3]> {
+    match owner.cell_type.as_str() {
+        "Room" => (0..3)
+            .flat_map(|x| {
+                (0..3).filter_map(move |z| {
+                    if x == 1 || z == 1 {
+                        Some([x, 0, z])
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect(),
+        "LargeRoom" => (0..6)
+            .flat_map(|x| {
+                (0..3).filter_map(move |z| {
+                    if (x > 0 && x < 5) || z == 1 {
+                        Some([x, 0, z])
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect(),
+        "LargeRoomRotated" => (0..3)
+            .flat_map(|x| {
+                (0..6).filter_map(move |z| {
+                    if (z > 0 && z < 5) || x == 1 {
+                        Some([x, 0, z])
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect(),
+        "Corridor" => vec![[0, 0, 0]],
+        _ => Vec::new(),
+    }
+}
+pub fn component_cells(owner: &Piece, component: &Piece, slot: usize) -> Vec<[i32; 3]> {
+    match component.occupancy.as_str() {
+        "center" => (slot..slot + center_span(component, owner))
+            .map(|i| {
+                if owner.cell_type == "LargeRoomRotated" {
+                    [1, 0, i as i32 + 1]
+                } else {
+                    [i as i32 + 1, 0, 1]
+                }
+            })
+            .collect(),
+        "ladder" => ladder_cells(owner).get(slot).copied().into_iter().collect(),
+        "partition" | "partition_door" => owner
+            .grid_cells
+            .get(slot / 4)
+            .copied()
+            .into_iter()
+            .collect(),
+        "wall" | "console" | "bulkhead" => owner
+            .walls
+            .get(slot)
+            .and_then(|w| w.cell)
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn is_partition_door(piece: &Piece) -> bool {
+    piece.occupancy == "partition_door"
+        || piece.key() == "BasePartitionDoor"
+        || piece.extra.get("face_type").and_then(|v| v.as_str()) == Some("PartitionDoor")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cell_piece(tech: &str, kind: &str, size: [i32; 3]) -> Piece {
+        Piece {
+            tech: tech.into(),
+            name: tech.into(),
+            kind: "base_cell".into(),
+            cell_type: kind.into(),
+            grid_cells: (0..size[0])
+                .flat_map(|x| (0..size[1]).flat_map(move |y| (0..size[2]).map(move |z| [x, y, z])))
+                .collect(),
+            ..Default::default()
+        }
+    }
+    fn room() -> Piece {
+        let mut r = cell_piece("BaseRoom", "Room", [3, 1, 3]);
+        r.wall_slots = 8;
+        let definitions = [
+            ([2, 0, 1], [1, 0, 0]),
+            ([2, 0, 0], [0, 0, -1]),
+            ([1, 0, 0], [0, 0, -1]),
+            ([0, 0, 0], [-1, 0, 0]),
+            ([0, 0, 1], [-1, 0, 0]),
+            ([0, 0, 2], [0, 0, 1]),
+            ([1, 0, 2], [0, 0, 1]),
+            ([2, 0, 2], [1, 0, 0]),
+        ];
+        for (cell, normal) in definitions {
+            r.walls.push(Connector {
+                cell: Some(cell),
+                position: std::array::from_fn(|i| cell[i] as f32 * CELL_SIZE[i]),
+                normal,
+                kind: "wall".into(),
+                ..Default::default()
+            });
+        }
+        for slot in [0, 2, 4, 6] {
+            let wall = &r.walls[slot];
+            r.connectors.push(Connector {
+                cell: wall.cell,
+                position: std::array::from_fn(|i| {
+                    wall.position[i] + wall.normal[i] as f32 * CELL_SIZE[i] * 0.5
+                }),
+                normal: wall.normal,
+                kind: "connection".into(),
+                ..Default::default()
+            });
+        }
+        r
+    }
+    fn corridor() -> Piece {
+        let mut c = cell_piece("BaseCorridor", "Corridor", [1, 1, 1]);
+        for normal in [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]] {
+            c.connectors.push(Connector {
+                position: std::array::from_fn(|i| normal[i] as f32 * CELL_SIZE[i] * 0.5),
+                normal,
+                kind: "connection".into(),
+                cell: Some([0; 3]),
+                ..Default::default()
+            });
+        }
+        c
+    }
+    fn component(tech: &str, occupancy: &str) -> Piece {
+        Piece {
+            tech: tech.into(),
+            name: tech.into(),
+            kind: "interior".into(),
+            occupancy: occupancy.into(),
+            ..Default::default()
+        }
+    }
+    fn at(id: u64, tech: &str, position: [f32; 3]) -> Placement {
+        Placement {
+            id,
+            tech: tech.into(),
+            position,
+            ..Default::default()
+        }
+    }
+    fn attached(id: u64, tech: &str, slot: usize) -> Attachment {
+        Attachment {
+            id,
+            parent_id: 1,
+            tech: tech.into(),
+            wall_slot: Some(slot),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn game_grid_rounding_and_rotated_footprint_match() {
+        let r = room();
+        let c = snap(&r, &[], &[], [2.5, 1.75, -2.5], 0);
+        assert_eq!(c.position, [0.0; 3]);
+        let c = snap(&r, &[], &[], [7.5, 5.25, -7.5], 0);
+        assert_eq!(c.position, [10.0, 7.0, -10.0]);
+        let p = Placement {
+            yaw: 1,
+            ..at(1, "BaseRoom", [0.0; 3])
+        };
+        let cells = occupied_cells(&r, &p);
+        assert!(cells.contains(&[2, 0, -2]));
+        assert_eq!(cells.len(), 9);
+        assert_eq!(world([10.0, 3.5, 5.0], &p), [5.0, 3.5, -10.0]);
+    }
+    #[test]
+    fn cell_overlap_is_rejected_but_separate_bases_are_valid() {
+        let r = room();
+        let pieces = vec![r.clone()];
+        let placed = vec![at(1, "BaseRoom", [0.0; 3])];
+        assert!(
+            validate(
+                &r,
+                &pieces,
+                &placed,
+                &Candidate {
+                    position: [5.0, 0.0, 5.0],
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate(
+                &r,
+                &pieces,
+                &placed,
+                &Candidate {
+                    position: [30.0, 0.0, 30.0],
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+    }
+    #[test]
+    fn eight_walls_lose_slots_to_connection_hatch_and_planter() {
+        let r = room();
+        let planter = component("BasePlanter", "wall");
+        let hatch = component("BaseHatch", "wall");
+        let pieces = vec![r.clone(), corridor(), planter.clone(), hatch];
+        let placed = vec![
+            at(1, "BaseRoom", [0.0; 3]),
+            at(2, "BaseCorridor", [15.0, 0.0, 5.0]),
+        ];
+        assert_eq!(wall_count(&r), 8);
+        assert_eq!(blocked_walls(&pieces, &placed, 1), BTreeSet::from([0]));
+        let attachments = vec![attached(1, "BaseHatch", 1), attached(2, "BasePlanter", 2)];
+        let available = (0..8)
+            .filter(|s| {
+                interior_allowed(&pieces, &placed, &attachments, 1, &planter, Some(*s)).is_ok()
+            })
+            .count();
+        assert_eq!(available, 5);
+    }
+    #[test]
+    fn room_reactor_and_large_room_module_footprints_are_distinct() {
+        let r = room();
+        let large = cell_piece("BaseLargeRoom", "LargeRoom", [6, 1, 3]);
+        let reactor = component("BaseBioReactor", "center");
+        let water = component("BaseWaterPark", "center");
+        let pieces = vec![r, large, reactor.clone(), water.clone()];
+        let placed = vec![at(1, "BaseRoom", [0.0; 3])];
+        let attachments = vec![attached(1, "BaseBioReactor", 0)];
+        assert!(interior_allowed(&pieces, &placed, &attachments, 1, &reactor, Some(0)).is_err());
+        let placed = vec![at(1, "BaseLargeRoom", [0.0; 3])];
+        for slot in 0..4 {
+            assert!(interior_allowed(&pieces, &placed, &[], 1, &reactor, Some(slot)).is_ok());
+        }
+        let attachments = vec![attached(1, "BaseWaterPark", 0)];
+        assert!(interior_allowed(&pieces, &placed, &attachments, 1, &reactor, Some(1)).is_err());
+        assert!(interior_allowed(&pieces, &placed, &attachments, 1, &reactor, Some(2)).is_ok());
+        assert!(interior_allowed(&pieces, &placed, &[], 1, &water, Some(3)).is_err());
+    }
+    #[test]
+    fn reinforcement_blocks_new_connection_until_removed() {
+        let c = corridor();
+        let reinforcement = component("BaseReinforcement", "wall");
+        let pieces = vec![room(), c.clone(), reinforcement];
+        let placed = vec![at(1, "BaseRoom", [0.0; 3])];
+        let candidate = Candidate {
+            position: [15.0, 0.0, 5.0],
+            ..Default::default()
+        };
+        assert!(validate(&c, &pieces, &placed, &candidate).is_ok());
+        assert!(
+            validate_with_attachments(
+                &c,
+                &pieces,
+                &placed,
+                &[attached(1, "BaseReinforcement", 0)],
+                &candidate
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn free_furniture_does_not_consume_structural_wall_slots() {
+        let radio = component("Radio", "free");
+        let planter = component("BasePlanter", "wall");
+        let pieces = vec![room(), radio.clone(), planter.clone()];
+        let placed = vec![at(1, "BaseRoom", [0.0; 3])];
+        let mut attachments = Vec::new();
+        for n in 0..100 {
+            assert!(interior_allowed(&pieces, &placed, &attachments, 1, &radio, Some(0)).is_ok());
+            attachments.push(attached(n, "Radio", 0));
+        }
+        assert!(interior_allowed(&pieces, &placed, &attachments, 1, &planter, Some(0)).is_ok());
+    }
+    #[test]
+    fn moonpool_lower_clearance_and_foundation_below_are_checked() {
+        let pool = cell_piece("BaseMoonpool", "Moonpool", [4, 1, 3]);
+        let foundation = cell_piece("BaseFoundation", "Foundation", [2, 1, 2]);
+        let pieces = vec![room(), pool.clone(), foundation.clone()];
+        let placed = vec![at(1, "BaseRoom", [0.0, -7.0, 0.0])];
+        let candidate = Candidate::default();
+        assert!(validate(&pool, &pieces, &placed, &candidate).is_err());
+        assert!(validate(&foundation, &pieces, &placed, &candidate).is_err());
+        assert!(validate(&foundation, &pieces, &[], &candidate).is_ok());
+    }
+    #[test]
+    fn bulkhead_requires_two_connected_sides_and_owner_restrictions_apply() {
+        let bulk = component("BaseBulkhead", "bulkhead");
+        let mut reactor = component("BaseBioReactor", "center");
+        reactor.allowed_on = vec!["Room".into()];
+        let pieces = vec![
+            room(),
+            corridor(),
+            bulk.clone(),
+            reactor.clone(),
+            cell_piece("BaseFoundation", "Foundation", [2, 1, 2]),
+        ];
+        let placed = vec![at(1, "BaseRoom", [0.0; 3])];
+        assert!(interior_allowed(&pieces, &placed, &[], 1, &bulk, Some(0)).is_err());
+        let placed = vec![
+            at(1, "BaseRoom", [0.0; 3]),
+            at(2, "BaseCorridor", [15.0, 0.0, 5.0]),
+        ];
+        assert!(interior_allowed(&pieces, &placed, &[], 1, &bulk, Some(0)).is_ok());
+        assert!(
+            interior_allowed(
+                &pieces,
+                &[at(1, "BaseFoundation", [0.0; 3])],
+                &[],
+                1,
+                &reactor,
+                Some(0)
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn foundations_and_stacked_rooms_share_legacy_base_networks() {
+        let foundation = cell_piece("BaseFoundation", "Foundation", [2, 1, 2]);
+        let pieces = vec![foundation, room()];
+        let placed = vec![
+            at(1, "BaseFoundation", [0.0; 3]),
+            at(2, "BaseFoundation", [10.0, 0.0, 0.0]),
+            at(3, "BaseRoom", [0.0, 3.5, 0.0]),
+            at(4, "BaseRoom", [0.0, 7.0, 0.0]),
+            at(5, "BaseFoundation", [100.0, 0.0, 0.0]),
+        ];
+        let edges = connected_pairs(&pieces, &placed);
+        assert!(edges.contains(&(1, 2)));
+        assert!(edges.contains(&(1, 3)));
+        assert!(edges.contains(&(3, 4)));
+        assert!(!edges.iter().any(|(a, b)| *a == 5 || *b == 5));
+    }
+    #[test]
+    fn explicit_base_membership_is_not_replaced_by_port_connectivity() {
+        let pieces = vec![cell_piece("BaseFoundation", "Foundation", [2, 1, 2])];
+        let mut a = at(1, "BaseFoundation", [0.0; 3]);
+        a.base_id = 77;
+        let mut b = at(2, "BaseFoundation", [100.0, 0.0, 0.0]);
+        b.base_id = 77;
+        let mut c = at(3, "BaseFoundation", [10.0, 0.0, 0.0]);
+        c.base_id = 88;
+        assert_eq!(connected_pairs(&pieces, &[a, b, c]), vec![(1, 2)]);
+    }
+    #[test]
+    fn nearby_ghost_retains_target_base_membership_and_valid_rotation_count() {
+        let foundation = cell_piece("BaseFoundation", "Foundation", [2, 1, 2]);
+        let pool = cell_piece("BaseMoonpool", "Moonpool", [4, 1, 3]);
+        let pieces = vec![foundation.clone(), pool.clone(), room(), corridor()];
+        let mut existing = at(1, "BaseFoundation", [0.0; 3]);
+        existing.base_id = 77;
+        let near = snap(
+            &foundation,
+            &pieces,
+            &[existing.clone()],
+            [10.0, 0.0, 0.0],
+            3,
+        );
+        assert_eq!(near.base_id, Some(77));
+        assert_eq!(near.yaw, 0);
+        let far = snap(&foundation, &pieces, &[existing], [100.0, 0.0, 0.0], 0);
+        assert_eq!(far.base_id, None);
+        assert_eq!(rotation_count(&foundation), 1);
+        assert_eq!(rotation_count(&room()), 1);
+        assert_eq!(rotation_count(&pool), 2);
+        assert_eq!(rotation_count(&corridor()), 4);
+    }
+    #[test]
+    fn exterior_components_and_nonhabitable_parents_do_not_use_interior_slots() {
+        let radio = component("Radio", "free");
+        let mut solar = component("SolarPanel", "");
+        solar.kind = "exterior".into();
+        let pieces = vec![
+            radio.clone(),
+            solar.clone(),
+            room(),
+            cell_piece("BaseFoundation", "Foundation", [2, 1, 2]),
+        ];
+        assert!(
+            interior_allowed(
+                &pieces,
+                &[at(1, "BaseFoundation", [0.0; 3])],
+                &[],
+                1,
+                &radio,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            interior_allowed(
+                &pieces,
+                &[at(1, "BaseRoom", [0.0; 3])],
+                &[],
+                1,
+                &solar,
+                None
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn partitions_share_a_cell_graph_and_door_requires_opposite_halves() {
+        let large = cell_piece("BaseLargeRoom", "LargeRoom", [6, 1, 3]);
+        let partition = component("BasePartition", "partition");
+        let door = component("BasePartitionDoor", "partition_door");
+        let reactor = component("BaseBioReactor", "center");
+        let pieces = vec![
+            large.clone(),
+            partition.clone(),
+            door.clone(),
+            reactor.clone(),
+        ];
+        let placed = vec![at(1, "BaseLargeRoom", [0.0; 3])];
+        let cell = large
+            .grid_cells
+            .iter()
+            .position(|c| *c == [1, 0, 1])
+            .unwrap();
+        let north = cell * 4;
+        let south = north + 1;
+        let doorway = north + 2;
+        assert_eq!(slot_count(&large, &partition), 72);
+        assert!(interior_allowed(&pieces, &placed, &[], 1, &partition, Some(north)).is_ok());
+        let one = vec![attached(1, "BasePartition", north)];
+        assert!(interior_allowed(&pieces, &placed, &one, 1, &door, Some(doorway)).is_err());
+        let mut both = vec![
+            attached(1, "BasePartition", north),
+            attached(2, "BasePartition", south),
+        ];
+        assert!(interior_allowed(&pieces, &placed, &both, 1, &door, Some(doorway)).is_ok());
+        assert!(interior_allowed(&pieces, &placed, &both, 1, &reactor, Some(0)).is_err());
+        both.push(attached(3, "BasePartitionDoor", doorway));
+        assert!(interior_allowed(&pieces, &placed, &both, 1, &door, Some(doorway)).is_err());
+        assert!(interior_allowed(&pieces, &placed, &both, 1, &partition, Some(north + 3)).is_err());
+    }
+}

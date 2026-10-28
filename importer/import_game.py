@@ -6,7 +6,7 @@ under the output's sibling .import-work directory. Final datasets activate only
 after validation; failed/cancelled imports retain the last complete dataset.
 """
 from __future__ import annotations
-import argparse,array,concurrent.futures,hashlib,json,math,os,shutil,signal,struct,subprocess,sys,time,uuid
+import argparse,re,array,concurrent.futures,hashlib,json,math,os,shutil,signal,struct,subprocess,sys,time,uuid
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import data_sections as sections
@@ -204,6 +204,79 @@ def validate_reference_data(data):
      relative=Path(name)
      if relative.name!=name or relative.suffix!='.png' or not (textures/relative).is_file() or textures.resolve() not in (textures/relative).resolve().parents:raise ValueError('Invalid model texture path')
 
+def validate_base_planner(data):
+ """Validate every independently owned planner model/media reference before swap."""
+ doc=json.loads((data/'base-planner.json').read_text())
+ if doc.get('schema_version')!=1 or not doc.get('pieces'):raise ValueError('Invalid base-planner catalog')
+ checked=set();checked_images=set()
+ def image(path):
+  if path in checked_images:return
+  if not path.is_file() or path.is_symlink() or data.resolve() not in path.resolve().parents:raise ValueError('Invalid base-planner texture path')
+  if path.suffix.lower()!='.png' or path.stat().st_size>128_000_000:raise ValueError('Invalid base-planner texture image')
+  from PIL import Image
+  try:
+   with Image.open(path) as picture:
+    if picture.format!='PNG' or not 0<picture.width<=16384 or not 0<picture.height<=16384 or picture.width*picture.height>64_000_000:raise ValueError('Planner texture dimensions exceed budget')
+    picture.verify()
+   with Image.open(path) as picture:picture.load()
+  except (OSError,SyntaxError,Image.DecompressionBombError) as error:raise ValueError('Invalid base-planner texture image') from error
+  checked_images.add(path)
+ def appearance(model,indices):
+  folder=data/'base-planner-models/textures';path=folder/(model.stem+'.json')
+  if not path.exists():return # Older untextured planner imports remain readable.
+  if path.is_symlink() or data.resolve() not in path.resolve().parents or path.stat().st_size>300_000_000:raise ValueError('Invalid base-planner texture descriptor')
+  visual=json.loads(path.read_text())
+  if not isinstance(visual,dict):raise ValueError('Invalid base-planner texture descriptor')
+  if visual.get('mesh_sha256')!=hashlib.sha256(model.read_bytes()).hexdigest():raise ValueError('Planner textures do not match geometry')
+  uv=visual.get('uv',[])
+  if not isinstance(uv,list) or len(uv)!=indices or any(not isinstance(row,list) or len(row)!=2 or any(not isinstance(v,(int,float)) or not math.isfinite(v) for v in row) for row in uv):raise ValueError('Planner texture UVs do not match geometry')
+  materials=visual.get('materials',[]);batches=visual.get('batches',[]);covered=0
+  if not isinstance(materials,list) or not all(isinstance(m,dict) for m in materials) or not isinstance(batches,list):raise ValueError('Invalid planner materials')
+  for batch in batches:
+   if not isinstance(batch,dict):raise ValueError('Invalid planner material range')
+   first,count,material=(batch.get(key) for key in ('start','count','material'))
+   if not all(isinstance(v,int) for v in (first,count,material)) or first!=covered or count<=0 or count%3 or not 0<=material<len(materials):raise ValueError('Invalid planner material range')
+   covered+=count
+  if covered!=indices:raise ValueError('Incomplete planner material ranges')
+  for material in materials:
+   for key,size,default in [('color',4,[1]*4),('scale',2,[1]*2),('offset',2,[0]*2)]:
+    value=material.get(key,default)
+    if not isinstance(value,list) or len(value)!=size or any(not isinstance(v,(int,float)) or not math.isfinite(v) for v in value):raise ValueError('Invalid planner material values')
+   if material.get('alpha_mode',0) not in (0,1,2) or not isinstance(material.get('cutoff',.5),(int,float)) or not math.isfinite(material.get('cutoff',.5)):raise ValueError('Invalid planner transparency policy')
+   if material.get('cull_mode',0) not in (0,1,2):raise ValueError('Invalid planner material culling mode')
+   name=material.get('texture')
+   if name:
+    if not isinstance(name,str) or Path(name).name!=name or '/' in name or '\\' in name:raise ValueError('Invalid base-planner texture path')
+    image(folder/name)
+ def references(value):
+  if isinstance(value,dict):
+   for key,child in value.items():
+    if key in ('mesh','body_mesh','mesh_path','connection_mesh','foundation_mesh','opened_mesh','opening_cover_mesh','opening_connection_mesh') and isinstance(child,str) and child:yield child,'mesh'
+    elif key in ('mesh_variants','partition_meshes') and isinstance(child,dict):
+     for variant in child.values():
+      if isinstance(variant,str) and variant:yield variant,'mesh'
+    elif key=='icon' and isinstance(child,str) and child:yield child,'icon'
+    else:yield from references(child)
+  elif isinstance(value,list):
+   for child in value:yield from references(child)
+ for piece in doc['pieces']:
+  for name,kind in references(piece):
+   if name in checked:continue
+   checked.add(name);relative=Path(name)
+   if relative.is_absolute() or '..' in relative.parts or not name.startswith('base-planner-models/'):raise ValueError('Invalid base-planner asset path')
+   target=data/relative
+   if not target.is_file() or target.is_symlink() or data.resolve() not in target.resolve().parents:raise ValueError('Missing base-planner asset: '+name)
+   if kind=='mesh':
+    raw=target.read_bytes()
+    if len(raw)<40 or raw[:8]!=b'ATLAS3D1':raise ValueError('Invalid base-planner model')
+    nv,ni,*bounds=struct.unpack_from('<II6f',raw,8)
+    if not 0<nv<=4000000 or not 0<ni<=12000000 or ni%3 or len(raw)!=40+nv*24+ni*4:raise ValueError('Invalid base-planner geometry')
+    if not all(math.isfinite(v) for v in bounds) or any(bounds[i]>bounds[i+3] for i in range(3)):raise ValueError('Invalid base-planner bounds')
+    if any(not math.isfinite(v[0]) for v in struct.iter_unpack('<f',raw[40:40+nv*24])):raise ValueError('Non-finite base-planner vertices')
+    if any(v[0]>=nv for v in struct.iter_unpack('<I',raw[40+nv*24:])):raise ValueError('Invalid base-planner indices')
+    appearance(target,ni)
+   elif target.suffix.lower()!='.png' or target.read_bytes()[:8]!=b'\x89PNG\r\n\x1a\n':raise ValueError('Invalid base-planner icon')
+
 class Importer:
  def __init__(self,args):
   self.args=args;self.game,self.bundles=normalize_game(args.game)
@@ -231,7 +304,7 @@ class Importer:
  # Give each extraction process its own process group so cancellation also stops its child tools.
  def run(self,command,*,label=None,cwd=None):
   self.check_cancel()
-  if label:emit(stage=self.stage,message=label,progress=self.completed/self.total)
+  if label:emit(stage=self.stage,message=label,progress=None)
   with self.log.open('a',encoding='utf8') as log:
    log.write('\nCOMMAND '+repr([str(v) for v in command])+'\n');log.flush()
    kw={'cwd':str(cwd or self.build),'env':self.env,'stdout':log,'stderr':subprocess.STDOUT}
@@ -239,6 +312,36 @@ class Importer:
    else:kw['start_new_session']=True
    progress_position=self.log.stat().st_size;progress_buffer=''
    process=subprocess.Popen([str(v) for v in command],**kw)
+   def relay():
+    nonlocal progress_position,progress_buffer
+    # Use the current operation's real completed/total counts. A coarse outer
+    # step index is not a percentage of expensive work inside that operation.
+    with self.log.open(encoding='utf8',errors='replace') as reader:
+     reader.seek(progress_position);progress_buffer+=reader.read();progress_position=reader.tell()
+    lines=progress_buffer.split('\n');progress_buffer=lines.pop()
+    for line in lines:
+     clean=re.sub(r'\x1b\[[0-9;]*[A-Za-z]','',line)
+     try:record=json.loads(clean)
+     except (ValueError,TypeError):
+      match=re.search(r'Exported \[(\d+)/(\d+)\]',clean)
+      if match and int(match[2])>0:
+       done,total=map(int,match.groups());emit(stage=self.stage,message=f'Exporting assets: {done:,} / {total:,}',progress=min(done/total,.99))
+      continue
+     if not isinstance(record,dict):continue
+     event=record.get('event',record.get('stage',''))
+     done=record.get('completed',record.get('batch'));total=record.get('total',record.get('batches'))
+     fraction=record.get('progress')
+     if isinstance(done,(int,float)) and isinstance(total,(int,float)) and total>0:
+      fraction=done/total
+     if not isinstance(fraction,(int,float)) or not math.isfinite(fraction) or not 0<=fraction<=1:fraction=None
+     title={'model-batch':'Reading model bundles','texture-batch':'Reading texture bundles','prefab':'Importing object models','texture':'Importing model textures','base-planner-model':'Importing base models','base-planner-prefab':'Reading builder pieces','base-planner-assembly':'Assembling base pieces','base-planner-texture':'Writing base textures'}.get(event)
+     message=record.get('message') or title
+     if not message and record.get('stage')=='full-terrain':message='Importing full terrain'
+     if not message:continue
+     if isinstance(done,(int,float)) and isinstance(total,(int,float)) and total>0:message+=f': {done:,} / {total:,}'
+     detail=record.get('techtype',record.get('tech',record.get('piece')))
+     if detail:message+=' · '+str(detail)
+     emit(stage=self.stage,message=message,progress=min(fraction,.99) if fraction is not None else None)
    while process.poll() is None:
     if self.cancelled():
      if os.name=='nt':subprocess.run(['taskkill','/F','/T','/PID',str(process.pid)],stdout=log,stderr=log)
@@ -253,28 +356,14 @@ class Importer:
        except ProcessLookupError:pass
       process.wait()
      raise ImportCancelled('Import cancelled; last complete dataset retained.')
-    if label in ('extract_full_terrain.py','extract_encyclopedia_prefabs.py','extract_model_textures.py','extract_aurora_models.py','extract_structure_models.py'):
-     # Full terrain can take several minutes; relay batch progress from the bounded worker.
-     with self.log.open(encoding='utf8',errors='replace') as reader:
-      reader.seek(progress_position);progress_buffer+=reader.read();progress_position=reader.tell()
-     lines=progress_buffer.split('\n');progress_buffer=lines.pop()
-     for line in lines:
-      try:record=json.loads(line)
-      except (ValueError,TypeError):continue
-      if isinstance(record,dict) and record.get('event')=='prefab':emit(stage=self.stage,message='Reading object reference: '+record['techtype'],progress=min(self.completed/self.total,.99))
-      if isinstance(record,dict) and record.get('event') in ('model-batch','texture-batch'):
-       emit(stage=self.stage,message=f"Reading shared {'model' if record['event']=='model-batch' else 'texture'} bundles: {record['batch']} / {record['batches']} batches",progress=min(self.completed/self.total,.99))
-      if isinstance(record,dict) and record.get('event') in ('structure-prefab','structure-model'):
-       emit(stage=self.stage,message=record.get('message','Importing base models'),progress=min(self.completed/self.total,.99))
-      if isinstance(record,dict) and record.get('stage')=='full-terrain':
-       batch,total=record['batch'],record['batches']
-       emit(stage=self.stage,message=f"Full terrain: {batch:,} / {total:,} batches · {record['triangles']:,} triangles",progress=min((max(self.completed-1,0)+batch/max(total,1))/self.total,.99))
+    relay()
     time.sleep(.15)
+   relay() # Fast final batches can finish between polling intervals.
    if process.returncode:
     tail=self.log.read_text(errors='replace')[-5000:]
     raise RuntimeError(f'{label or self.stage} failed (exit {process.returncode}). See {self.log}\n'+tail)
  def step(self,name):
-  self.stage=name;emit(stage=name,message=name,progress=min(self.completed/self.total,.99));self.completed+=1
+  self.stage=name;emit(stage=name,message=name,progress=None);self.completed+=1
  def tool(self,name,*arguments):self.run([sys.executable,self.build/'tools'/name,*arguments],label=name)
  def bundle(self,prefix):
   matches=sorted(self.bundles.glob(prefix+'*.bundle'))
@@ -497,6 +586,7 @@ class Importer:
    elif key in ('sea-treader','vehicle-bay'):self.routes()
    elif key in ('world','sites','item-data'):self.world_data()
    else:self.map_data()
+  if 'base-planner' in ids:self.base_planner()
   if 'aurora-models' in ids and key!='aurora-models':self.aurora_models()
   if 'base-models' in ids and key!='base-models':self.base_models()
   if 'object-models' in ids and key!='object-models':self.object_models()
@@ -563,6 +653,7 @@ class Importer:
    if all((ready/name).is_file() for name in REQUIRED_FILES):validate_data(ready)
   if 'terrain-colours' in ids:validate_terrain_colours(ready)
   if any(p['group']=='Encyclopedia' for p in parts):validate_reference_data(ready)
+  if 'base-planner' in ids:validate_base_planner(ready)
   self.check_cancel();self.activate(ready)
   emit(event='complete',stage='Complete',message='Imported '+key+' data is ready.',progress=1.0,output=str(self.output))
  def copy_encyclopedia(self,ready):
@@ -644,6 +735,9 @@ class Importer:
   if width in (1024,2048,4096):self.resize_world(width)
  def spawn_area(self):
   self.step('Reading starting-position mask');self.asset(self.bundle('essentials.unity_'),self.build/'work/start-texture','-t','tex2d','--filter-by-name','RandomStart','-g','none');self.tool('extract_startmask.py',next((self.build/'work/start-texture').rglob('RandomStart.png')))
+ def base_planner(self):
+  self.step('Reading Habitat Builder catalog, rules and models')
+  self.tool('extract_base_planner.py','--game',self.game,'--data',self.output,'--output',self.build/'data','--work',self.build/'work/base-planner','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')
  def base_models(self):
   self.step('Importing placed Alien and Degasi base models')
   self.tool('extract_structure_models.py','--game',self.game,'--data',self.output,'--output',self.build/'data/base-models','--work',self.build/'work/base-models','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')

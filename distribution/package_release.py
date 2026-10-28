@@ -24,6 +24,7 @@ APP_NAME = 'Atlas'
 import tomllib
 VERSION = tomllib.loads((ROOT/'Cargo.toml').read_text())['package']['version']
 DATA_FILES = {
+ 'base-planner.json',
  'encyclopedia-details.json','encyclopedia-textures.json','encyclopedia-models.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','encyclopedia.json','crafting-icons.json','event-audio.json','metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
  'tech-info.json','overlay-sites.json','aurora-hazards.json','aurora-shape.json',
  'sea-treader-paths.json','mvb-placement.json','cave-batches.json',
@@ -32,14 +33,14 @@ DATA_FILES = {
  'small-cave-surface-groups.bin','small-cave-surface-ceilings.bin',
 }
 BINARY_SENTINELS = [b'"slot_biomes": {', b'"candidates": {', b'"original_name": "Rudimentary Tablet"', b'CellsCache/baked-batch-cells-11-13-14.bin']
-EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models','.release-tools'}
+EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models','base-planner-models','.release-tools'}
 
 def audit_tree(root, executable=None):
     errors=[]; files=[]
     for p in Path(root).rglob('*'):
         if not p.is_file(): continue
         relative=p.relative_to(root); files.append(str(relative))
-        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models']):errors.append(str(relative))
+        if any(part in relative.parts for part in ['encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models','base-planner-models']):errors.append(str(relative))
         if any(part.lower()=='fmodstudio.bundle' for part in relative.parts) or p.name.lower() in ['fmodstudio','fmodstudio.dll','fmod.dll','fmodunity.dll','libfmodstudio.so','libfmod.so']:errors.append(str(relative))
         if p.name in {'gameinfo.json','scene-objects.bin','global-objects.bin'} or 'CellsCache' in relative.parts:errors.append(str(relative))
         if p.name in DATA_FILES or p.name.startswith('depth-') and p.suffix=='.bin':errors.append(str(relative))
@@ -210,7 +211,7 @@ def build(args):
         copy_terrain_helper(terrain, resources/'terrain-probe')
         compile_rasterizers(resources/'bin',args.cxx,platform_id)
         if not args.no_bundle_python:python_runtime(resources/'runtime/python',platform_id,output/'.tool-downloads')
-        shutil.copy2(ROOT/'README.md',resources/'README.md')
+        shutil.copy2(ROOT/'distribution/PUBLIC_README.md',resources/'README.md')
         notices=resources/'THIRD-PARTY';count=rust_notices(notices/'Rust')
         extraction=notices/'Extraction-tools';extraction.mkdir(exist_ok=True)
         for license in (ROOT/'distribution/licenses').glob('*.txt'):shutil.copy2(license,extraction/license.name)
