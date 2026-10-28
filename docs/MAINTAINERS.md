@@ -190,3 +190,15 @@ or model-loading benchmark and must not be described as an FPS measurement.
 Vertical corridor openings require both the exterior and interior authored
 opened-cover meshes. Removing the entire closed square loses the surrounding
 frame. `opened_mesh` is a validated import reference alongside other mesh parts.
+
+### Vehicle Bay placement-mask identity
+
+`ConstructorInput.validCraftPositionMap` is the authoritative serialized texture
+reference. The constructor display artwork has the same 512px dimensions and
+must never become `mvb-placement-mask.bin`. The importer exports the mask into
+its own `mvb-mask` directory, separate from MonoBehaviours and display textures.
+`vehicle_bay_mask.read_mask` resolves the texture PathID through `assets.xml`
+and rejects coloured display imagery, allowing RGB565/BC1 neutral-colour
+quantization. Native green > 0.5 sampling and north-first exported rows remain
+unchanged. Refresh only **Map → Vehicle Bay placement** to repair an old mask;
+terrain and other imported data do not need to be replaced.

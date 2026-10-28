@@ -753,7 +753,11 @@ class Importer:
   self.step('Generating Aurora silhouettes and hazards');self.tool('extract_aurora_shape.py','--dump','work/aurora-dump','--meshes','work/aurora-all-meshes','--extra-meshes','work/aurora-all-meshes','--bundle',aurora);self.tool('extract_aurora_hazards.py','--dump','work/aurora-dump','--game',self.game)
  def routes(self):
   self.step('Reading Sea Treader paths');self.asset(self.bundle('seatreader.prefab_'),self.build/'work/routes-source','-m','dump','-t','monoBehaviour','--export-asset-list','xml')
-  self.step('Reading Vehicle Bay placement mask');constructor=self.bundle('constructor.prefab_');self.asset(constructor,self.build/'work/mvb-source','-t','monoBehaviour,tex2d','--export-asset-list','xml');self.asset(constructor,self.build/'work/mvb-dump','-m','dump','--load-all','--export-asset-list','xml','-g','none');self.tool('extract_routes_placement.py','--game',self.game)
+  self.step('Reading Vehicle Bay placement mask');constructor=self.bundle('constructor.prefab_')
+  # Keep the same-size display artwork out of the mask export entirely.
+  self.asset(constructor,self.build/'work/mvb-source','-t','monoBehaviour','--export-asset-list','xml','-g','none')
+  self.asset(constructor,self.build/'work/mvb-mask','-t','tex2d','--filter-by-name','ValidConstructorPlacementMask','--export-asset-list','xml','-g','none')
+  self.asset(constructor,self.build/'work/mvb-dump','-m','dump','--load-all','--export-asset-list','xml','-g','none');self.tool('extract_routes_placement.py','--game',self.game)
  def publish(self,counts):
   ready=self.output.parent/(self.output.name+'.ready-'+uuid.uuid4().hex);ready.mkdir()
   for name in REQUIRED_FILES:shutil.copy2(self.build/'data'/name,ready/name)
