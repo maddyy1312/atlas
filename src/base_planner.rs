@@ -31,7 +31,6 @@ struct Plan {
     attachments: Vec<Attachment>,
     /// Retain unfinished partition plans without applying them to the base.
     disabled_partitions: Vec<Attachment>,
-    charge_all: bool,
     depth: f32,
     daylight: f32,
     selected: Option<u64>,
@@ -68,7 +67,6 @@ struct DerivedCache {
 }
 pub struct Planner {
     root: PathBuf,
-    state: PathBuf,
     data: Dataset,
     catalog: Catalog,
     plan: Plan,
@@ -96,41 +94,15 @@ pub struct Planner {
 }
 impl Planner {
     pub fn new(root: PathBuf, state_dir: PathBuf) -> Self {
-        let state = state_dir.join("base-plan.json");
-        let mut plan = std::fs::read(&state)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Plan>(&b).ok())
-            .unwrap_or(Plan {
-                daylight: 1.,
-                ..Default::default()
-            });
-        let mut suspended = Vec::new();
-        plan.attachments.retain(|attachment| {
-            if matches!(
-                attachment.tech.as_str(),
-                "BasePartition" | "BasePartitionDoor"
-            ) {
-                suspended.push(attachment.clone());
-                false
-            } else {
-                true
-            }
-        });
-        let migrated = !suspended.is_empty();
-        plan.disabled_partitions.extend(suspended);
-        let next_id = plan
-            .placements
-            .iter()
-            .map(|p| p.id)
-            .chain(plan.attachments.iter().map(|p| p.id))
-            .chain(plan.disabled_partitions.iter().map(|p| p.id))
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+        // Plans remain in memory until the user explicitly saves one.
+        let plan = Plan {
+            daylight: 1.,
+            ..Default::default()
+        };
+        let next_id = 1;
         let mut app = Self {
             view: View::new(root.clone()),
             root,
-            state,
             data: Dataset::default(),
             catalog: Catalog {
                 items: BTreeMap::new(),
@@ -150,7 +122,7 @@ impl Planner {
             message: None,
             icons: BTreeMap::new(),
             next_id,
-            dirty: migrated,
+            dirty: false,
             invalidated: false,
             renaming_base: None,
             library: saves::Library::new(state_dir.join("base-plans")),
@@ -199,20 +171,6 @@ impl Planner {
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
-        }
-    }
-    pub fn save(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&self.plan)
-            && let Some(parent) = self.state.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-        {
-            let tmp = self.state.with_extension("json.tmp");
-            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(tmp, &self.state).is_ok() {
-                self.dirty = false;
-            }
         }
     }
     pub fn destroy(&mut self, gl: &glow::Context) {
@@ -403,8 +361,7 @@ impl Planner {
                     tech: piece.key().into(),
                     wall_slot: slot,
                     temperature: 80.,
-                    charging: self.plan.charge_all
-                        && crate::base_planner_energy::is_charger(piece.key()),
+                    charging: crate::base_planner_energy::is_charger(piece.key()),
                     ..Default::default()
                 });
                 self.select_components(std::iter::once(id).collect(), false, Some(parent));
@@ -753,33 +710,6 @@ impl Planner {
                 }
             });
     }
-    fn operating_controls(
-        ui: &mut egui::Ui,
-        tech: &str,
-        charging: &mut bool,
-        temperature: &mut f32,
-        charge_all: bool,
-    ) -> bool {
-        let mut changed = false;
-        if crate::base_planner_energy::is_charger(tech) {
-            changed |= ui
-                .add_enabled(!charge_all, egui::Checkbox::new(charging, "Charging"))
-                .changed();
-        }
-        if crate::base_planner_energy::is_scanner(tech) {
-            changed |= ui.checkbox(charging, "Scanning").changed();
-        }
-        if crate::base_planner_energy::is_thermal(tech) {
-            changed |= ui
-                .add(
-                    egui::Slider::new(temperature, 0.0..=200.0)
-                        .text("Temperature")
-                        .suffix(" °C"),
-                )
-                .changed();
-        }
-        changed
-    }
     fn interior_panel(&mut self, ui: &mut egui::Ui) {
         let Some(parent) = self
             .plan
@@ -965,79 +895,40 @@ impl Planner {
         egui::CollapsingHeader::new("Energy")
             .default_open(true)
             .show(ui, |ui| {
-                if ui
-                    .checkbox(&mut self.plan.charge_all, "Charge all components")
-                    .changed()
-                {
-                    for piece in &mut self.plan.placements {
-                        if crate::base_planner_energy::is_charger(&piece.tech) {
-                            piece.charging = self.plan.charge_all;
-                        }
-                    }
-                    for piece in &mut self.plan.attachments {
-                        if crate::base_planner_energy::is_charger(&piece.tech) {
-                            piece.charging = self.plan.charge_all;
-                        }
-                    }
-                    self.dirty = true;
-                }
                 self.dirty |= ui
                     .add(egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"))
                     .changed();
-                let controls = self
-                    .plan
-                    .placements
-                    .iter()
-                    .map(|p| (p.id, p.tech.clone()))
-                    .chain(self.plan.attachments.iter().map(|p| (p.id, p.tech.clone())))
-                    .filter(|(_, tech)| {
-                        crate::base_planner_energy::is_charger(tech)
-                            || crate::base_planner_energy::is_thermal(tech)
-                            || crate::base_planner_energy::is_scanner(tech)
-                    })
-                    .collect::<Vec<_>>();
-                if !controls.is_empty() {
-                    egui::CollapsingHeader::new("Operating settings")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("base-operating-settings")
-                                .max_height(180.)
-                                .show(ui, |ui| {
-                                    for (id, tech) in controls {
-                                        ui.push_id(id, |ui| {
-                                            let name = rules::find_piece(&self.data.pieces, &tech)
-                                                .map(|p| p.name.as_str())
-                                                .unwrap_or(&tech);
-                                            ui.label(format!("{name} #{id}"));
-                                            if let Some(piece) =
-                                                self.plan.placements.iter_mut().find(|p| p.id == id)
-                                            {
-                                                self.dirty |= Self::operating_controls(
-                                                    ui,
-                                                    &tech,
-                                                    &mut piece.charging,
-                                                    &mut piece.temperature,
-                                                    self.plan.charge_all,
-                                                );
-                                            } else if let Some(piece) = self
-                                                .plan
-                                                .attachments
-                                                .iter_mut()
-                                                .find(|p| p.id == id)
-                                            {
-                                                self.dirty |= Self::operating_controls(
-                                                    ui,
-                                                    &tech,
-                                                    &mut piece.charging,
-                                                    &mut piece.temperature,
-                                                    self.plan.charge_all,
-                                                );
-                                            }
-                                        });
-                                    }
-                                });
+                // Thermal output still depends on the chosen environment;
+                // charging and scanning always use their active consumption.
+                for piece in &mut self.plan.placements {
+                    if crate::base_planner_energy::is_thermal(&piece.tech) {
+                        let name = rules::find_piece(&self.data.pieces, &piece.tech)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or(&piece.tech);
+                        ui.push_id(piece.id, |ui| {
+                            ui.label(name);
+                            self.dirty |= ui
+                                .add(
+                                    egui::Slider::new(&mut piece.temperature, 0.0..=200.0)
+                                        .text("Temperature")
+                                        .suffix(" °C"),
+                                )
+                                .changed();
                         });
+                    }
+                }
+                for piece in &mut self.plan.attachments {
+                    if crate::base_planner_energy::is_thermal(&piece.tech) {
+                        ui.push_id(piece.id, |ui| {
+                            self.dirty |= ui
+                                .add(
+                                    egui::Slider::new(&mut piece.temperature, 0.0..=200.0)
+                                        .text("Thermal plant temperature")
+                                        .suffix(" °C"),
+                                )
+                                .changed();
+                        });
+                    }
                 }
                 let summary = self.summary();
                 ui.label(format!("Production: {:.2} power/s", summary.production));
@@ -1919,8 +1810,7 @@ impl Planner {
                                 position: candidate.position,
                                 yaw: candidate.yaw,
                                 temperature: 80.,
-                                charging: self.plan.charge_all
-                                    && crate::base_planner_energy::is_charger(piece.key()),
+                                charging: crate::base_planner_energy::is_charger(piece.key()),
                                 ..Default::default()
                             });
                             if piece.is_cell() {
@@ -1953,7 +1843,7 @@ impl Planner {
         self.rename_window(ctx);
         self.saved_plan_windows(ctx);
         self.record_edit(before);
-        self.save();
+        self.dirty = false;
         import
     }
 }
@@ -2352,7 +2242,9 @@ mod tests {
 /// application and never changes the user plan or imported data.
 #[cfg(test)]
 pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Vec<Instance> {
-    let planner = Planner::new(root, state);
+    let mut planner = Planner::new(root, state.clone());
+    planner.plan =
+        serde_json::from_slice(&std::fs::read(state.join("base-plan.json")).unwrap()).unwrap();
     assert!(planner.error.is_none(), "{:?}", planner.error);
     planner.instances()
 }

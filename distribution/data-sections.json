@@ -197,32 +197,6 @@
     ]
   },
   {
-    "key": "encyclopedia-models",
-    "group": "Encyclopedia",
-    "label": "3D object models",
-    "files": [
-      "encyclopedia-models",
-      "encyclopedia-models.json"
-    ],
-    "requires": [
-      "encyclopedia.json",
-      "encyclopedia-details.json"
-    ]
-  },
-  {
-    "key": "encyclopedia-textures",
-    "group": "Encyclopedia",
-    "label": "Model textures",
-    "files": [
-      "encyclopedia-textures",
-      "encyclopedia-textures.json"
-    ],
-    "requires": [
-      "encyclopedia-models.json",
-      "encyclopedia-prefab-data.json"
-    ]
-  },
-  {
     "key": "recipes",
     "group": "Crafting",
     "label": "Recipes",

@@ -49,7 +49,7 @@ def instance_matrix(obj,objects,world):
 def placements(game,data,targets):
     os.environ['ATLAS_GAME_ROOT']=str(game)
     import extract_world as world
-    meta=json.loads((data/'metadata.json').read_text());seen=set();result=[]
+    meta=json.loads((data/'metadata.json').read_text(encoding='utf-8-sig'));seen=set();result=[]
     sources={meta['sources'][source] for _,_,_,entity,source in struct.iter_unpack('<fffII',(data/'objects.bin').read_bytes()) if meta['types'][entity]['id'] in targets}
     def ingest(blob,source):
         objects=world.decode_tree(blob,source)
@@ -113,9 +113,9 @@ def placeholder_instances(folder, root):
     for ident,name,kind,source,path in index(folder):
         if source!=root[1] or not path:continue
         if kind=='Transform':
-            d=json.loads(path.read_text());transforms[ident]=d;go_transform[int(d['m_GameObject']['m_PathID'])]=ident
+            d=json.loads(path.read_text(encoding='utf-8-sig'));transforms[ident]=d;go_transform[int(d['m_GameObject']['m_PathID'])]=ident
         elif kind=='MonoBehaviour' and name=='PrefabPlaceholder':
-            text=path.read_text();cid=re.search(r'string prefabClassId = "([^"]+)"',text);go=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
+            text=path.read_text(encoding='utf-8-sig');cid=re.search(r'string prefabClassId = "([^"]+)"',text);go=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
             if cid and go:children.append((cid[1],int(go[1])))
     root_tid=go_transform.get(root[0]);world={root_tid:np.eye(4)}
     def resolve(tid,seen=()):
@@ -129,11 +129,11 @@ def placeholder_instances(folder, root):
 def extract(a):
     from shapely import box,union_all
     a.output.mkdir(parents=True,exist_ok=True);a.work.mkdir(parents=True,exist_ok=True)
-    meta=json.loads((a.data/'metadata.json').read_text());catalog_labels=json.loads((a.data/'catalog.json').read_text());categories=set(a.categories.split(','));families={e['id']:model_family(e,catalog_labels,categories) for e in meta['types']};targets={e['id']:e for e in meta['types'] if families[e['id']]}
+    meta=json.loads((a.data/'metadata.json').read_text(encoding='utf-8-sig'));catalog_labels=json.loads((a.data/'catalog.json').read_text(encoding='utf-8-sig'));categories=set(a.categories.split(','));families={e['id']:model_family(e,catalog_labels,categories) for e in meta['types']};targets={e['id']:e for e in meta['types'] if families[e['id']]}
     if a.prefab_stems:targets={cid:e for cid,e in targets.items() if Path(e['prefab']).stem.lower() in a.prefab_stems.split(',')}
     placed=placements(a.game,a.data,targets);used={p['cid'] for p in placed};targets={cid:e for cid,e in targets.items() if cid in used}
     if not targets:raise ValueError('No fixed placements found for the selected model categories')
-    catalog=json.loads((a.game/'StreamingAssets/aa/catalog.json').read_text());prepared=dependency_index(catalog)
+    catalog=json.loads((a.game/'StreamingAssets/aa/catalog.json').read_text(encoding='utf-8-sig'));prepared=dependency_index(catalog)
     dependencies={cid:prefab_dependencies(catalog,e['prefab'],prepared) for cid,e in targets.items()}
     cache=BundleCache(a.work/'bundles',bundle_dir(a.game),a.assetstudio,a.dotnet,a.game/'Managed',a.schema_probe)
     cache.prepare({n for names in dependencies.values() for n in names})
@@ -151,7 +151,7 @@ def extract(a):
         folder=a.work/'views'/cid;refs=cache.view(dependencies[cid],folder,e['prefab']);links=source_links(folder,refs);root=None
         for ident,name,kind,source,path in index(folder):
             if kind=='MonoBehaviour' and name=='PrefabIdentifier' and path:
-                text=path.read_text()
+                text=path.read_text(encoding='utf-8-sig')
                 if f'string classId = "{cid}"' in text:
                     match=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
                     if match:root=(int(match[1]),source);break
@@ -168,7 +168,7 @@ def extract(a):
             pending.append(child)
         model=a.work/(cid+'.bin');checkpoint=a.work/(cid+'.template.json');uv_file=a.work/(cid+'.uv.npy')
         fingerprint=hashlib.sha256(json.dumps(['structure-template-5-visible-renderers',[(n,(bundle_dir(a.game)/n).stat().st_size,(bundle_dir(a.game)/n).stat().st_mtime_ns) for n in dependencies[cid]]]).encode()).hexdigest()
-        saved=json.loads(checkpoint.read_text()) if checkpoint.is_file() else None
+        saved=json.loads(checkpoint.read_text(encoding='utf-8-sig')) if checkpoint.is_file() else None
         if saved and saved.get('fingerprint')==fingerprint and model.is_file() and uv_file.is_file():appearance=saved['appearance']
         else:
             appearance={};print(json.dumps(dict(event='structure-prefab',message='Reading '+Path(e['prefab']).stem)),flush=True)
@@ -176,7 +176,7 @@ def extract(a):
             except ValueError as error:raise ValueError(e['prefab']+': '+str(error)) from error
             if not result:omitted.append(dict(prefab=e['prefab'],reason='No static renderer mesh (may be a controller/placeholder)'));continue
             if appearance.get('unresolved') or any(m.get('texture_id') and not m.get('texture_source') for m in appearance['materials']):raise ValueError('Unresolved base material references: '+e['prefab'])
-            np.save(uv_file,np.asarray(appearance.pop('uv'),dtype=np.float32));checkpoint.write_text(json.dumps(dict(fingerprint=fingerprint,appearance=appearance)))
+            np.save(uv_file,np.asarray(appearance.pop('uv'),dtype=np.float32));checkpoint.write_text(json.dumps(dict(fingerprint=fingerprint,appearance=appearance)), encoding='utf-8')
         templates[cid]=(model,uv_file,appearance);textures.update(m['texture_id'] for m in appearance['materials'] if m.get('texture_id'));tex_bundles.update(dependencies[cid])
         print(json.dumps(dict(event='structure-prefab',message='Prepared '+Path(e['prefab']).stem)),flush=True)
     tex=TextureCache(a.work/'textures',bundle_dir(a.game),a.assetstudio,a.dotnet,a.game/'Managed');tex.prepare(tex_bundles,textures)
@@ -225,7 +225,7 @@ def extract(a):
             appearance=dict(schema_version=1,mesh_sha256=hashlib.sha256(mesh.read_bytes()).hexdigest(),uv=np.vstack(uv),materials=materials,batches=batches)
             uv_name=ident+'.uv.bin';appearance['uv'].astype('<f4').tofile(output_tex/uv_name)
             saved={k:v for k,v in appearance.items() if k!='uv'};saved['uv_file']=uv_name
-            (output_tex/(ident+'.json')).write_text(json.dumps(saved,separators=(',',':')))
+            (output_tex/(ident+'.json')).write_text(json.dumps(saved,separators=(',',':')), encoding='utf-8')
             projection=preview(vertices[:,:3],indices,appearance,output_tex,a.output/(key+'.png'),bounds,canvas=canvas,finish=False,pass_kind='opaque',step=step)
             records.append(dict(id=ident,facility=key,category=category,name=label,mesh=mesh.name,positions=list({tuple(p):p for p in chunk_positions}.values()),bounds_xyz=chunk_bounds,**projection))
             points=[];faces=[];uv=[];materials=[];batches=[];offset=0;face_count=0;chunk_positions=[]
@@ -248,7 +248,7 @@ def extract(a):
         # Transparent batches composite after every chunk's opaque depth has been established.
         for record in sorted(records,key=lambda r:(r['bounds_xyz'][1]+r['bounds_xyz'][4])*.5):
             mesh=a.output/record['mesh'];raw=mesh.open('rb').read(40);nv,ni=struct.unpack_from('<II',raw,8)
-            vertices=np.memmap(mesh,dtype='<f4',mode='r',offset=40,shape=(nv,6));indices=np.memmap(mesh,dtype='<u4',mode='r',offset=40+nv*24,shape=(ni//3,3));doc=json.loads((output_tex/(mesh.stem+'.json')).read_text())
+            vertices=np.memmap(mesh,dtype='<f4',mode='r',offset=40,shape=(nv,6));indices=np.memmap(mesh,dtype='<u4',mode='r',offset=40+nv*24,shape=(ni//3,3));doc=json.loads((output_tex/(mesh.stem+'.json')).read_text(encoding='utf-8-sig'))
             if any(m.get('alpha_mode')==2 for m in doc['materials']):
                 doc['uv']=np.memmap(output_tex/doc['uv_file'],dtype='<f4',mode='r',shape=(ni,2));preview(vertices[:,:3],indices,doc,output_tex,a.output/(key+'.png'),bounds,canvas=canvas,finish=False,pass_kind='blend',step=step)
         runs=[]
@@ -267,11 +267,11 @@ def extract(a):
     for path in a.output.iterdir():
         if path.is_file() and path.name not in used_files:path.unlink()
     used_sidecars={Path(m['mesh']).stem+'.json' for m in models};used_textures={Path(m['mesh']).stem+'.uv.bin' for m in models}
-    for name in used_sidecars:used_textures.update(m['texture'] for m in json.loads((output_tex/name).read_text())['materials'] if m.get('texture'))
+    for name in used_sidecars:used_textures.update(m['texture'] for m in json.loads((output_tex/name).read_text(encoding='utf-8-sig'))['materials'] if m.get('texture'))
     for path in output_tex.iterdir():
         if path.name not in used_sidecars|used_textures:path.unlink()
-    (a.output/'index.json').write_text(json.dumps(dict(schema_version=1,material_version=3,models=models,omitted=omitted,source='World instances and parent TRS from Build18; authored prefab renderers, UVs and albedo. Static poses, highest visible top projection; no animated shaders or web data.'),indent=2))
-    (a.work/'assessment.json').write_text(json.dumps(dict(candidates=len(targets),templates=len(templates),instances=len(placed),models=len(models),omitted=omitted),indent=2))
+    (a.output/'index.json').write_text(json.dumps(dict(schema_version=1,material_version=3,models=models,omitted=omitted,source='World instances and parent TRS from Build18; authored prefab renderers, UVs and albedo. Static poses, highest visible top projection; no animated shaders or web data.'),indent=2), encoding='utf-8')
+    (a.work/'assessment.json').write_text(json.dumps(dict(candidates=len(targets),templates=len(templates),instances=len(placed),models=len(models),omitted=omitted),indent=2), encoding='utf-8')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)

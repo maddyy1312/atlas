@@ -78,7 +78,7 @@ def extract_rules(evidence_dir, prefab_data, built_components=None, base_source=
     def code(name):
         if name == 'Base' and base_source is not None: return base_source
         file = evidence_dir / (name + '.cs')
-        return file.read_text() if file.is_file() else ''
+        return file.read_text(encoding='utf-8-sig') if file.is_file() else ''
     def scalar(tech, component, field):
         value = prefabs.get(tech, {}).get('scalars', {}).get(component, {}).get(field)
         if isinstance(value, (int, float)) and not isinstance(value, bool): return value
@@ -219,9 +219,9 @@ def main():
     parser.add_argument('--built-components', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    rules = extract_rules(args.evidence, json.loads(args.prefabs.read_text()),
-                          json.loads(args.built_components.read_text()) if args.built_components else None)
+    rules = extract_rules(args.evidence, json.loads(args.prefabs.read_text(encoding='utf-8-sig')),
+                          json.loads(args.built_components.read_text(encoding='utf-8-sig')) if args.built_components else None)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(rules, indent=2, allow_nan=False) + '\n')
+    args.output.write_text(json.dumps(rules, indent=2, allow_nan=False) + '\n', encoding='utf-8')
 
 if __name__ == '__main__': main()

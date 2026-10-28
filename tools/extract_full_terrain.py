@@ -128,16 +128,16 @@ def extract(args):
             raise RuntimeError('No full-resolution terrain batches were extracted.')
         if getattr(args, 'mesh_detail', None) is not None:
             index_path = args.output/'mesh3d'/'index.json'
-            index = json.loads(index_path.read_text())
+            index = json.loads(index_path.read_text(encoding='utf-8-sig'))
             for tile in index.get('tiles', []):
                 tile['file'] += '.z'
                 tile['compression'] = 'zlib'
-            index_path.write_text(json.dumps(index, separators=(',', ':'))+'\n')
+            index_path.write_text(json.dumps(index, separators=(',', ':'))+'\n', encoding='utf-8')
         report = dict(source='CompiledOctreesCache', mesher='selected-game VoxelandChunk.BuildMesh',
                       lod=0, voxel_metres=1, batches=count, triangles=triangles,
                       resolution=args.resolution, temporary_batches_retained=0,workers=workers,
                       processing_seconds=time.perf_counter()-started)
-        (args.output / 'full-terrain-report.json').write_text(json.dumps(report, indent=2) + '\n')
+        (args.output / 'full-terrain-report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         return report
     finally:
         # These children inherit the import worker's process group. UI cancellation

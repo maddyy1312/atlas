@@ -56,30 +56,6 @@ class DataManagerTests(unittest.TestCase):
 if __name__=='__main__':unittest.main()
 
 class ReferenceMediaTests(unittest.TestCase):
- def test_deleting_models_clears_links_and_preserves_statistics(self):
-  with tempfile.TemporaryDirectory() as t:
-   root=Path(t)/'data';root.mkdir();(root/'encyclopedia-models').mkdir();(root/'encyclopedia-models/a.bin').write_bytes(b'geometry')
-   (root/'encyclopedia-models.json').write_text('{}')
-   (root/'encyclopedia-details.json').write_text(json.dumps({'schema_version':1,'entries':{'A':{'sections':[{'title':'Statistics'}],'model':'encyclopedia-models/a.bin','models':[{'name':'A','path':'encyclopedia-models/a.bin'}]}}}))
-   manage_data.delete(root,'encyclopedia-models');entry=sections.read(root,'encyclopedia-details.json')['entries']['A']
-   self.assertEqual(entry['sections'],[{'title':'Statistics'}]);self.assertNotIn('model',entry);self.assertNotIn('models',entry)
- def test_model_validation_rejects_paths_and_truncated_geometry(self):
-  from import_game import validate_reference_data
-  with tempfile.TemporaryDirectory() as t:
-   root=Path(t);file=root/'encyclopedia-details.json';file.write_text(json.dumps({'schema_version':1,'entries':{'A':{'model':'../outside.bin'}}}))
-   with self.assertRaisesRegex(ValueError,'model path'):validate_reference_data(root)
-   (root/'encyclopedia-models').mkdir();(root/'encyclopedia-models/a.bin').write_bytes(b'ATLAS3D1')
-   file.write_text(json.dumps({'schema_version':1,'entries':{'A':{'model':'encyclopedia-models/a.bin'}}}))
-   with self.assertRaisesRegex(ValueError,'model header'):validate_reference_data(root)
-
- def test_model_texture_delete_keeps_geometry_and_reference(self):
-  with tempfile.TemporaryDirectory() as t:
-   root=Path(t)/'data';root.mkdir();(root/'encyclopedia-models').mkdir();model=root/'encyclopedia-models/a.bin';model.write_bytes(b'geometry')
-   (root/'encyclopedia-textures').mkdir();(root/'encyclopedia-textures/a.png').write_bytes(b'texture');(root/'encyclopedia-textures.json').write_text('{}')
-   (root/'encyclopedia-details.json').write_text(json.dumps({'schema_version':1,'entries':{'A':{'model':'encyclopedia-models/a.bin'}}}))
-   manage_data.delete(root,'encyclopedia-textures')
-   self.assertEqual(model.read_bytes(),b'geometry');self.assertEqual(sections.read(root,'encyclopedia-details.json')['entries']['A']['model'],'encyclopedia-models/a.bin');self.assertFalse((root/'encyclopedia-textures').exists())
-
  def test_staging_links_unchanged_files_but_manifest_and_replacements_are_isolated(self):
   import hashlib
   with tempfile.TemporaryDirectory() as t:

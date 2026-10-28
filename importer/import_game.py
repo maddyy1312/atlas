@@ -50,7 +50,7 @@ def validate_view_mesh(folder):
  values=array.array('f');values.frombytes(data[40:40+vertices*24]);refs=array.array('I');refs.frombytes(data[40+vertices*24:])
  if sys.byteorder!='little':values.byteswap();refs.byteswap()
  if any(not math.isfinite(v) or abs(v)>10000 for v in values) or max(refs)>=vertices:raise ValueError('Invalid 3D terrain geometry')
- index=json.loads((folder/'index.json').read_text())
+ index=json.loads((folder/'index.json').read_text(encoding='utf-8-sig'))
  if index.get('version')!=1 or index.get('vertices')!=vertices or index.get('triangles')!=indices//3:raise ValueError('3D terrain index does not match its geometry')
  seen=set()
  for tile in index.get('tiles',[]):
@@ -69,7 +69,7 @@ def validate_view_mesh(folder):
 
 def validate_terrain_colours(data):
  """Colour bindings belong to one exact mesh, while textures remain independently owned."""
- folder=data/'terrain-colours';doc=json.loads((folder/'index.json').read_text())
+ folder=data/'terrain-colours';doc=json.loads((folder/'index.json').read_text(encoding='utf-8-sig'))
  mesh=data/'mesh3d/terrain.bin'
  with mesh.open('rb') as stream:header=stream.read(16)
  if header[:8]!=b'ATLAS3D1':raise ValueError('Invalid terrain colour mesh')
@@ -93,9 +93,9 @@ def validate_terrain_colours(data):
    target=folder/relative
    if not target.is_file() or folder.resolve() not in target.resolve().parents:raise ValueError('Missing terrain texture: '+name)
  tile_index=data/'mesh3d/index.json'
- tiles=json.loads(tile_index.read_text()).get('tiles',[]) if tile_index.is_file() else []
+ tiles=json.loads(tile_index.read_text(encoding='utf-8-sig')).get('tiles',[]) if tile_index.is_file() else []
  if tiles:
-  sampling=json.loads((folder/'material-sampling-index.json').read_text())
+  sampling=json.loads((folder/'material-sampling-index.json').read_text(encoding='utf-8-sig'))
   bindings={item['key']:item for item in sampling.get('tiles',[])}
   for tile in tiles:
    binding=bindings.get(tile['key'])
@@ -116,7 +116,7 @@ def validate_data(data:Path):
  missing=[name for name in REQUIRED_FILES if not (data/name).is_file()]
  if missing:raise ValueError('Import did not generate required files: '+', '.join(missing))
  if (data/'mesh3d').exists():validate_view_mesh(data/'mesh3d')
- meta=json.loads((data/'metadata.json').read_text());n=meta['width']*meta['height']
+ meta=json.loads((data/'metadata.json').read_text(encoding='utf-8-sig'));n=meta['width']*meta['height']
  if meta['width'] not in (1024,2048,4096) or meta['height']!=meta['width']:raise ValueError('Unsupported terrain dimensions')
  if (data/'biomes.bin').stat().st_size!=n:raise ValueError('Incorrect biome-grid length')
  for name in ['depth-islands.bin','depth-surface.bin','depth-jellyshroom.bin','depth-lost-river.bin','depth-ilz.bin','depth-lava-lakes.bin','small-cave-surface-ceilings.bin']:
@@ -139,15 +139,15 @@ def validate_data(data:Path):
  for name in ['small-cave-groups.bin','small-cave-surface-groups.bin']:
   if any(v>15 for v in (data/name).read_bytes()):raise ValueError('Unknown small cave group')
  for name in REQUIRED_FILES:
-  if name.endswith('.json'):json.loads((data/name).read_text())
+  if name.endswith('.json'):json.loads((data/name).read_text(encoding='utf-8-sig'))
  for table in ['catalog.json','object-capabilities.json','entity-identifiers.json']:
-  if set(json.loads((data/table).read_text()))!={e['id'] for e in meta['types']}:raise ValueError('Incomplete entity table: '+table)
+  if set(json.loads((data/table).read_text(encoding='utf-8-sig')))!={e['id'] for e in meta['types']}:raise ValueError('Incomplete entity table: '+table)
  return {'types':types,'placements':(data/'objects.bin').stat().st_size//20,'slots':(data/'slots.bin').stat().st_size//28}
 
 # Own resumable scratch work, dependency configuration, and activation for a single import.
 def resize_world_grid(data,width):
  if width not in (1024,2048,4096):raise ValueError('Unsupported terrain resolution')
- meta=json.loads((data/'metadata.json').read_text());old=meta['width']
+ meta=json.loads((data/'metadata.json').read_text(encoding='utf-8-sig'));old=meta['width']
  if old not in (1024,2048,4096) or meta['height']!=old:raise ValueError('Unsupported source biome dimensions')
  raw=(data/'biomes.bin').read_bytes()
  if len(raw)!=old*old:raise ValueError('Invalid source biome grid')
@@ -159,54 +159,18 @@ def resize_world_grid(data,width):
    result.extend(raw[offset+x] for x in columns)
   (data/'biomes.bin').write_bytes(result)
  meta.update(width=width,height=width)
- (data/'metadata.json').write_text(json.dumps(meta)+'\n')
+ (data/'metadata.json').write_text(json.dumps(meta)+'\n', encoding='utf-8')
 
 def validate_reference_data(data):
  """Validate optional reference/media joins before activating a completed import."""
  path=data/'encyclopedia-details.json'
  if not path.is_file():return
- doc=json.loads(path.read_text())
+ doc=json.loads(path.read_text(encoding='utf-8-sig'))
  if doc.get('schema_version')!=1 or not isinstance(doc.get('entries'),dict):raise ValueError('Invalid encyclopedia details format')
- seen=set()
- for entry in doc['entries'].values():
-  paths=[entry['model']] if entry.get('model') else []
-  paths += [m['path'] for m in entry.get('models',[])]
-  for name in paths:
-   relative=Path(name)
-   if not name.startswith('encyclopedia-models/') or relative.suffix!='.bin' or relative.is_absolute() or '..' in relative.parts:raise ValueError('Invalid encyclopedia model path')
-   target=data/relative
-   if not target.is_file() or data.resolve() not in target.resolve().parents:raise ValueError('Missing local encyclopedia model: '+name)
-   if name in seen:continue
-   seen.add(name);raw=target.read_bytes()
-   if len(raw)<40 or raw[:8]!=b'ATLAS3D1':raise ValueError('Invalid encyclopedia model header')
-   nv,ni,*bounds=struct.unpack_from('<II6f',raw,8)
-   if not 0<nv<=1000000 or not 0<ni<=6000000 or ni%3 or len(raw)!=40+nv*24+ni*4 or not all(math.isfinite(v) for v in bounds):raise ValueError('Invalid encyclopedia model geometry')
-   if any(not math.isfinite(v[0]) for v in struct.iter_unpack('<f',raw[40:40+nv*24])):raise ValueError('Non-finite encyclopedia model vertex')
-   if any(v[0]>=nv for v in struct.iter_unpack('<I',raw[40+nv*24:])):raise ValueError('Invalid encyclopedia model index')
-
- # Texture files are a separately owned dataset and never rewrite geometry.
- textures=data/'encyclopedia-textures'
- if textures.is_dir():
-  for file in textures.glob('*.json'):
-   surface=json.loads(file.read_text());uv=surface.get('uv',[])
-   if surface.get('schema_version')!=1 or len(uv)>6000000 or any(len(v)!=2 or any(not math.isfinite(x) for x in v) for v in uv):raise ValueError('Invalid model UV bindings')
-   model=data/'encyclopedia-models'/(file.stem+'.bin')
-   # Textures may deliberately remain installed after deleting models.
-   if model.is_file() and surface.get('mesh_sha256')!=hashlib.sha256(model.read_bytes()).hexdigest():raise ValueError('Model textures do not match geometry')
-   covered=0;materials=surface.get('materials',[])
-   for batch in surface.get('batches',[]):
-    if batch['start']!=covered or batch['count']<=0 or batch['count']%3 or not 0<=batch['material']<len(materials):raise ValueError('Invalid texture material ranges')
-    covered+=batch['count']
-   if covered!=len(uv):raise ValueError('Incomplete texture UV bindings')
-   for material in materials:
-    name=material.get('texture')
-    if name:
-     relative=Path(name)
-     if relative.name!=name or relative.suffix!='.png' or not (textures/relative).is_file() or textures.resolve() not in (textures/relative).resolve().parents:raise ValueError('Invalid model texture path')
 
 def validate_base_planner(data):
  """Validate every independently owned planner model/media reference before swap."""
- doc=json.loads((data/'base-planner.json').read_text())
+ doc=json.loads((data/'base-planner.json').read_text(encoding='utf-8-sig'))
  if doc.get('schema_version')!=1 or not doc.get('pieces'):raise ValueError('Invalid base-planner catalog')
  checked=set();checked_images=set()
  def image(path):
@@ -225,7 +189,7 @@ def validate_base_planner(data):
   folder=data/'base-planner-models/textures';path=folder/(model.stem+'.json')
   if not path.exists():return # Older untextured planner imports remain readable.
   if path.is_symlink() or data.resolve() not in path.resolve().parents or path.stat().st_size>300_000_000:raise ValueError('Invalid base-planner texture descriptor')
-  visual=json.loads(path.read_text())
+  visual=json.loads(path.read_text(encoding='utf-8-sig'))
   if not isinstance(visual,dict):raise ValueError('Invalid base-planner texture descriptor')
   if visual.get('mesh_sha256')!=hashlib.sha256(model.read_bytes()).hexdigest():raise ValueError('Planner textures do not match geometry')
   uv=visual.get('uv',[])
@@ -290,14 +254,16 @@ class Importer:
   token=json.dumps(fingerprint,sort_keys=True)
   marker=self.scratch/'source-fingerprint.json'
   self.build=self.scratch/'build'
-  if self.build.exists() and (not marker.exists() or marker.read_text()!=token):shutil.rmtree(self.build)
-  marker.write_text(token)
+  if self.build.exists() and (not marker.exists() or marker.read_text(encoding='utf-8-sig')!=token):shutil.rmtree(self.build)
+  marker.write_text(token, encoding='utf-8')
   self.build.mkdir(exist_ok=True)
   for name in ['data','evidence','work']:(self.build/name).mkdir(exist_ok=True)
   shutil.copytree(APP/'tools',self.build/'tools',dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','test_*'))
-  self.env=dict(os.environ,ATLAS_GAME_ROOT=str(self.game),ATLAS_BUNDLE_DIR=str(self.bundles),ATLAS_DOTNET=str(args.dotnet),DOTNET_ROLL_FORWARD='Major',PYTHONUNBUFFERED='1')
+  self.env=dict(os.environ,ATLAS_GAME_ROOT=str(self.game),ATLAS_BUNDLE_DIR=str(self.bundles),ATLAS_DOTNET=str(args.dotnet),DOTNET_ROLL_FORWARD='Major',PYTHONUNBUFFERED='1',PYTHONUTF8='1',PYTHONIOENCODING='utf-8')
   self.log=self.scratch/'import.log';self.stage='initializing';self.completed=0;self.total=21
   self.rasterizers={}
+  from script_progress import ScriptProgress,plan
+  self.script_progress=ScriptProgress(plan(args),emit)
  def cancelled(self):return self.args.cancel_file and self.args.cancel_file.exists()
  def check_cancel(self):
   if self.cancelled():raise ImportCancelled('Import cancelled; last complete dataset retained.')
@@ -334,7 +300,7 @@ class Importer:
      if isinstance(done,(int,float)) and isinstance(total,(int,float)) and total>0:
       fraction=done/total
      if not isinstance(fraction,(int,float)) or not math.isfinite(fraction) or not 0<=fraction<=1:fraction=None
-     title={'model-batch':'Reading model bundles','texture-batch':'Reading texture bundles','prefab':'Importing object models','texture':'Importing model textures','base-planner-model':'Importing base models','base-planner-prefab':'Reading builder pieces','base-planner-assembly':'Assembling base pieces','base-planner-texture':'Writing base textures'}.get(event)
+     title={'model-batch':'Reading model bundles','texture-batch':'Reading texture bundles','prefab':'Importing object models','texture':'Importing model textures','base-planner-model':'Importing base models','base-planner-prefab':'Reading builder pieces','base-planner-assembly':'Assembling base pieces','base-planner-texture':'Writing base textures','audio':'Rendering event audio'}.get(event)
      message=record.get('message') or title
      if not message and record.get('stage')=='full-terrain':message='Importing full terrain'
      if not message:continue
@@ -342,6 +308,7 @@ class Importer:
      detail=record.get('techtype',record.get('tech',record.get('piece')))
      if detail:message+=' · '+str(detail)
      emit(stage=self.stage,message=message,progress=min(fraction,.99) if fraction is not None else None)
+     if getattr(self,'script_progress',None):self.script_progress.update(fraction)
    while process.poll() is None:
     if self.cancelled():
      if os.name=='nt':subprocess.run(['taskkill','/F','/T','/PID',str(process.pid)],stdout=log,stderr=log)
@@ -360,11 +327,15 @@ class Importer:
     time.sleep(.15)
    relay() # Fast final batches can finish between polling intervals.
    if process.returncode:
-    tail=self.log.read_text(errors='replace')[-5000:]
+    tail=self.log.read_text(errors='replace', encoding='utf-8-sig')[-5000:]
     raise RuntimeError(f'{label or self.stage} failed (exit {process.returncode}). See {self.log}\n'+tail)
  def step(self,name):
   self.stage=name;emit(stage=name,message=name,progress=None);self.completed+=1
- def tool(self,name,*arguments):self.run([sys.executable,self.build/'tools'/name,*arguments],label=name)
+ def tool(self,name,*arguments):
+  tracker=getattr(self,'script_progress',None) if '--check-library' not in arguments else None
+  if tracker:tracker.start(name)
+  self.run([sys.executable,self.build/'tools'/name,*arguments],label=name)
+  if tracker:tracker.finish()
  def bundle(self,prefix):
   matches=sorted(self.bundles.glob(prefix+'*.bundle'))
   if len(matches)!=1:raise ValueError(f'Expected one {prefix} bundle; found {len(matches)}')
@@ -415,11 +386,15 @@ class Importer:
   cache=TerrainCache(self,mesh_only,width) if hasattr(self,'bundles') else None
   if cache and cache.restore():
    self.step('Reusing validated terrain import')
+   tracker=getattr(self,'script_progress',None)
+   if tracker:
+    if getattr(self.args,'terrain_source','mini2')=='full':tracker.finish('extract_full_terrain.py')
+    if not mesh_only:tracker.finish('build_small_caves.py')
    return
   tags=self.build/'work/terrain-cave-batches.tsv'
   names=['islands','surface','jellyshroom','lost-river','ilz','lava-lakes']
-  records=json.loads((self.build/'data/cave-batches.json').read_text())
-  tags.write_text(''.join(' '.join(map(str,[*r['batch'],names.index(r['layer'])]))+'\n' for r in records if r.get('layer') in names))
+  records=json.loads((self.build/'data/cave-batches.json').read_text(encoding='utf-8-sig'))
+  tags.write_text(''.join(' '.join(map(str,[*r['batch'],names.index(r['layer'])]))+'\n' for r in records if r.get('layer') in names), encoding='utf-8')
   if getattr(self.args,'terrain_source','mini2')=='full':
    helper=getattr(self.args,'terrain_probe',None) or HERE/'TerrainProbe/published/TerrainProbe.dll'
    if not helper.is_file():raise RuntimeError('Full-resolution terrain requires TerrainProbe.dll. Use the latest complete Atlas release package, or publish importer/TerrainProbe.')
@@ -434,7 +409,7 @@ class Importer:
    self.asset(self.bundle('main-discrete_assets_worldmeshes_'),folder,'-t','mesh')
    meshes=sorted(folder.rglob('Chunk-*.obj'))
    if not meshes:raise ValueError('Game did not contain expected Mini2 terrain meshes')
-   manifest=self.build/'work/terrain-mesh-list.txt';manifest.write_text('\n'.join(str(p.resolve()) for p in meshes)+'\n')
+   manifest=self.build/'work/terrain-mesh-list.txt';manifest.write_text('\n'.join(str(p.resolve()) for p in meshes)+'\n', encoding='utf-8')
    commands=[([self.compile('build_view_mesh'),manifest,self.build/'data/mesh3d','8', * (['--tiles',self.build/'data/mesh3d/tiles','--detail',str(self.args.mesh_detail)] if getattr(self.args,'tiled_mesh',False) else [])],'Preparing 3D terrain')]
    for name in ([] if mesh_only else ['raster_mesh_depth','raster_cave_intervals']):
     commands.append(([self.compile(name),manifest,tags,self.build/'data',str(width)],'Generating '+name))
@@ -462,10 +437,10 @@ class Importer:
   if output.exists():shutil.rmtree(output)
   self.tool('extract_terrain_colours.py','--game',self.game,'--output',output,'--work',self.build/'work/terrain-colours','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll')
   self.run([self.args.dotnet,helper,self.game,output,data/'metadata.json',* (['--materials-folder',data/'mesh3d'] if getattr(self.args,'tiled_mesh',False) else ['--materials',data/'mesh3d/terrain.bin'])],label='Sampling existing terrain materials')
-  report=json.loads((output/'material-sampling.json').read_text())
-  document=json.loads((output/'index.json').read_text())
+  report=json.loads((output/'material-sampling.json').read_text(encoding='utf-8-sig'))
+  document=json.loads((output/'index.json').read_text(encoding='utf-8-sig'))
   document.update({key:report[key] for key in ('vertex_count','index_count','geometry_signature','source_mesh_sha256')})
-  (output/'index.json').write_text(json.dumps(document,indent=2)+'\n')
+  (output/'index.json').write_text(json.dumps(document,indent=2)+'\n', encoding='utf-8')
  def prepare_prefabs(self):
   self.tool('prepare_overlay_sites.py',self.game,'--assetstudio',self.args.assetstudio)
   # Dedicated orange-tablet target, ion pedestal families and drillable deposit.
@@ -484,8 +459,8 @@ class Importer:
      target=self.build/'work/capability-prefabs'/folder.name
      if not target.exists():shutil.copytree(folder,target)
   bundles={p.name.split('.prefab_')[0]:str(p) for p in self.bundles.glob('*.prefab_*.bundle')}
-  (self.build/'work/tech-bundles.json').write_text(json.dumps(bundles))
-  meta=json.loads((self.build/'data/metadata.json').read_text())
+  (self.build/'work/tech-bundles.json').write_text(json.dumps(bundles), encoding='utf-8')
+  meta=json.loads((self.build/'data/metadata.json').read_text(encoding='utf-8-sig'))
   def drill(entity):
    if not Path(entity['prefab']).stem.lower().startswith('drillable'):return
    stem=Path(entity['prefab']).stem.lower();bundle=next(self.bundles.glob(stem+'.prefab_*.bundle'),None)
@@ -506,9 +481,9 @@ class Importer:
  def icons(self):
   config=self.build/'work/media-tools.json'
   config.parent.mkdir(parents=True,exist_ok=True)
-  config.write_text(json.dumps(dict(dotnet=str(self.args.dotnet),assetstudio=str(self.args.assetstudio))))
+  config.write_text(json.dumps(dict(dotnet=str(self.args.dotnet),assetstudio=str(self.args.assetstudio))), encoding='utf-8')
   self.tool('extract_crafting_icons.py','--game',self.game,'--tool-config',config,'--recipes',self.build/'data/recipes.json','--output',self.build/'data','--work',self.build/'work/crafting-icons')
-  (self.build/'data/crafting-icons.json').write_text(json.dumps({i['tech_type']:i['icon'] for i in sections.read(self.build/'data','recipes.json') if i.get('icon')})+'\n')
+  (self.build/'data/crafting-icons.json').write_text(json.dumps({i['tech_type']:i['icon'] for i in sections.read(self.build/'data','recipes.json') if i.get('icon')})+'\n', encoding='utf-8')
  def events(self,audio=True):
   if audio:self.tool('extract_event_audio.py','--game',self.game,'--check-library')
   self.step('Reading radio messages and story events')
@@ -520,15 +495,16 @@ class Importer:
   self.tool('extract_event_audio.py','--game',self.game,'--check-library')
   self.step('Reading event sounds and music from local game banks')
   audio=self.build/'work/event-audio-source'
-  prefixes=['main.unity_','aurora.unity_','essentials.unity_','precursor_prison_eggincubator.prefab_','rocketbase.prefab_','cyclops.unity_']
+  prefixes=['main.unity_','aurora.unity_','essentials.unity_','precursor_prison_eggincubator.prefab_','rocketbase.prefab_','cyclops.unity_','sunbeameventlocalvolume.prefab_','precursor_gun.prefab_']
   for index,prefix in enumerate(prefixes):
+   if index>=6 and not any(self.bundles.glob(prefix+'*.bundle')):continue
    bundle=self.bundle(prefix)
    for mode,sub in [('dump','dump'),('exportRaw','raw')]:
-    self.asset(bundle,audio/str(index)/sub,'-m',mode,'--load-all','-t','monoBehaviour','-f','assetName_pathID','-g','none')
+    self.asset(bundle,audio/str(index)/sub,'-m',mode,'--load-all','-t','monoBehaviour,gameObject,transform','-f','assetName_pathID','-g','none')
   self.tool('extract_event_audio.py','--game',self.game,'--dump',audio,'--events',self.build/'data/events.json','--output',self.build/'data','--work',self.build/'work/event-audio','--binding',self.build/'evidence/fmod-binding.json','--code',self.build/'evidence')
-  (self.build/'data/event-audio.json').write_text(json.dumps(sections.audio_index(sections.read(self.build/'data','events.json')))+'\n')
- def encyclopedia_reference(self,models=False):
-  self.step('Reading encyclopedia statistics, acquisition and object models' if models else 'Reading encyclopedia statistics and acquisition')
+  (self.build/'data/event-audio.json').write_text(json.dumps(sections.audio_index(sections.read(self.build/'data','events.json')))+'\n', encoding='utf-8')
+ def encyclopedia_reference(self):
+  self.step('Reading encyclopedia statistics and acquisition')
   self.schema(reference=True)
   main=self.bundle('main.unity_')
   pda=self.build/'work/encyclopedia-reference-pda'
@@ -537,18 +513,8 @@ class Importer:
   self.asset(self.game/'resources.assets',ent,'-m','dump','-t','monoBehaviour','--filter-by-name','EntTechData','-g','none')
   td=self.build/'work/encyclopedia-reference-techdata'
   self.asset(self.game/'resources.assets',td,'-t','textAsset','--filter-by-name','TechData','-g','none')
-  self.tool('extract_encyclopedia_prefabs.py','--game',self.game,'--enttech',ent/'EntTechData.txt','--enum',self.build/'evidence/TechType.cs','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--work',self.build/'work/encyclopedia-prefabs','--output',self.build/'data','--existing',self.build/'work/capability-prefabs',*(['--models','--schema-probe',self.args.schema_probe] if models else []))
+  self.tool('extract_encyclopedia_prefabs.py','--game',self.game,'--enttech',ent/'EntTechData.txt','--enum',self.build/'evidence/TechType.cs','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--work',self.build/'work/encyclopedia-prefabs','--output',self.build/'data','--existing',self.build/'work/capability-prefabs')
   self.tool('extract_encyclopedia_details.py','--encyclopedia',self.build/'data/encyclopedia.json','--pda',pda/'PDAData.txt','--enum',self.build/'evidence/TechType.cs','--tech-data',td/'TechData.txt','--prefab-data',self.build/'data/encyclopedia-prefab-data.json','--code',self.build/'evidence','--metadata',self.build/'data/metadata.json','--tech-info',self.build/'data/tech-info.json','--recipes',self.build/'data/recipes.json','--events',self.build/'data/events.json','--output',self.build/'data/encyclopedia-details.json')
-  if models:
-   doc=sections.read(self.build/'data','encyclopedia-details.json')
-   index={key:value['model'] for key,value in doc['entries'].items() if value.get('model')}
-   (self.build/'data/encyclopedia-models.json').write_text(json.dumps({'schema_version':1,'models':index,'choices':{key:value['models'] for key,value in doc['entries'].items() if value.get('models')}})+'\n')
- def model_textures(self,data):
-  self.step('Importing model textures independently of geometry')
-  self.schema(reference=True)
-  ent=self.build/'work/encyclopedia-reference-enttech'
-  if not (ent/'EntTechData.txt').is_file():self.asset(self.game/'resources.assets',ent,'-m','dump','-t','monoBehaviour','--filter-by-name','EntTechData','-g','none')
-  self.tool('extract_model_textures.py','--game',self.game,'--data',data,'--output',self.build/'data/encyclopedia-textures','--work',self.build/'work/encyclopedia-textures','--enttech',ent/'EntTechData.txt','--enum',self.build/'evidence/TechType.cs','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet,'--schema-probe',self.args.schema_probe)
  def world_features(self):
   self.tool('extract_world_features.py','--game',self.game,'--data',self.build/'data','--work',self.build/'work/world-features','--output',self.build/'data/world-features.json','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet)
  def execute_encyclopedia(self):self.execute_addon('encyclopedia')
@@ -598,39 +564,30 @@ class Importer:
   if 'event-entries' in ids:self.schema(events=True);self.events(audio='audio' in ids)
   elif 'audio' in ids:
    self.schema(events=True);shutil.copy2(self.output/'events.json',self.build/'data/events.json');self.event_audio()
-  if ids & {'encyclopedia-details','encyclopedia-models'}:
-   self.encyclopedia_reference(models='encyclopedia-models' in ids)
+  if 'encyclopedia-details' in ids:
+   self.encyclopedia_reference()
    owned=list(dict.fromkeys([*owned,'encyclopedia-details.json','encyclopedia-prefab-data.json']))
    if (self.build/'data/tech-info.json').is_file():owned.append('tech-info.json')
-   # Statistics-only refreshes preserve separately imported models by stable entry ID.
-   if 'encyclopedia-models' not in ids:
-    doc=sections.read(self.build/'data','encyclopedia-details.json')
-    media=sections.read(self.output,'encyclopedia-models.json',{});index=media.get('models',{})
-    for ident,entry in doc['entries'].items():
-     if ident in index and (self.output/index[ident]).is_file():entry['model']=index[ident]
-     entry['models']=[m for m in media.get('choices',{}).get(ident,[]) if (self.output/m['path']).is_file()]
-    (self.build/'data/encyclopedia-details.json').write_text(json.dumps(doc)+'\n')
-  if 'encyclopedia-textures' in ids:self.model_textures(self.build/'data' if 'encyclopedia-models' in ids else self.output)
   # Merge only media links when replacing a subtype; preserve the other subtype.
   if 'recipes' in ids and 'icons' not in ids:
    doc=sections.apply_icons(sections.read(self.build/'data','recipes.json'),sections.icon_index(self.output),self.output)
-   (self.build/'data/recipes.json').write_text(json.dumps(doc)+'\n')
+   (self.build/'data/recipes.json').write_text(json.dumps(doc)+'\n', encoding='utf-8')
   if 'icons' in ids and 'recipes' not in ids:owned.append('recipes.json')
   if 'event-entries' in ids and 'audio' not in ids:
    index=sections.read(self.output,'event-audio.json') or sections.audio_index(sections.read(self.output,'events.json',{'events':[]}))
    doc=sections.apply_audio(sections.read(self.build/'data','events.json'),index,self.output)
-   (self.build/'data/events.json').write_text(json.dumps(doc)+'\n')
+   (self.build/'data/events.json').write_text(json.dumps(doc)+'\n', encoding='utf-8')
   if 'audio' in ids and 'event-entries' not in ids:owned.append('events.json')
   if 'encyclopedia-images' in ids and 'encyclopedia-entries' not in ids:
    old=sections.read(self.output,'encyclopedia.json');new=sections.read(self.build/'data','encyclopedia.json')
    images={e['id']:e.get('image') for e in new['entries']}
    for entry in old['entries']:entry['image']=images.get(entry['id'])
-   (self.build/'data/encyclopedia.json').write_text(json.dumps(old)+'\n');owned.append('encyclopedia.json')
+   (self.build/'data/encyclopedia.json').write_text(json.dumps(old)+'\n', encoding='utf-8');owned.append('encyclopedia.json')
   if 'encyclopedia-entries' in ids and 'encyclopedia-images' not in ids:
    doc=sections.read(self.build/'data','encyclopedia.json')
    for entry in doc['entries']:
     if entry.get('image') and not (self.output/entry['image']).is_file():entry['image']=None
-   (self.build/'data/encyclopedia.json').write_text(json.dumps(doc)+'\n')
+   (self.build/'data/encyclopedia.json').write_text(json.dumps(doc)+'\n', encoding='utf-8')
   self.check_cancel()
   ready=self.output.parent/(self.output.name+'.ready-'+uuid.uuid4().hex)
   if self.output.exists():sections.clone_unchanged(self.output,ready)
@@ -646,7 +603,7 @@ class Importer:
   manifest.update(schema_version=SCHEMA_VERSION,source_assembly_sha256=assembly,source_game=str(self.game),created_unix=int(time.time()))
   if 'terrain' in ids:manifest['terrain']={'resolution':getattr(self.args,'terrain_resolution',2048),'pixel_metres':4096/getattr(self.args,'terrain_resolution',2048),'source':('CompiledOctreesCache/LOD0' if getattr(self.args,'terrain_source','mini2')=='full' else 'WorldMeshes/Mini2')}
   manifest['files']=sections.staged_hashes(ready,self.output,manifest.get('files',{}))
-  (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+  (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n', encoding='utf-8')
   # An encyclopedia refresh does not alter or need to rescan multi-gigabyte terrain.
   if any(p['group']=='Map' for p in parts) and key not in ('terrain-colours','aurora-models','base-models','object-models'):
    if (ready/'mesh3d').exists():validate_view_mesh(ready/'mesh3d')
@@ -712,7 +669,7 @@ class Importer:
   self.tool('extract_event_audio.py','--game',self.game,'--check-library')
   self.map_data()
   self.terrain_colours(self.build/'data')
-  self.encyclopedia();self.recipes();self.events();self.encyclopedia_reference(models=True);self.model_textures(self.build/'data')
+  self.encyclopedia();self.recipes();self.events();self.encyclopedia_reference()
   self.step('Validating complete dataset');counts=validate_data(self.build/'data');validate_reference_data(self.build/'data');self.check_cancel()
   self.step('Activating local data cache');self.publish(counts)
   emit(event='complete',stage='Complete',message='Atlas data is ready.',progress=1.0,output=str(self.output),counts=counts)
@@ -764,14 +721,14 @@ class Importer:
   if (self.build/'data/mesh3d').is_dir():shutil.copytree(self.build/'data/mesh3d',ready/'mesh3d')
   if (self.build/'data/terrain-colours').is_dir():shutil.copytree(self.build/'data/terrain-colours',ready/'terrain-colours')
   self.copy_encyclopedia(ready)
-  for name in ['encyclopedia-details.json','encyclopedia-prefab-data.json','encyclopedia-models.json','encyclopedia-textures.json','world-features.json','recipes.json','events.json','crafting-icons.json','event-audio.json']:shutil.copy2(self.build/'data'/name,ready/name)
-  for media in ['crafting-icons','event-audio','encyclopedia-models','encyclopedia-textures']:shutil.copytree(self.build/'data'/media,ready/media)
-  published=[p.relative_to(ready).as_posix() for p in (ready/'mesh3d').rglob('*') if p.is_file()]+REQUIRED_FILES+['encyclopedia-details.json','encyclopedia-prefab-data.json','encyclopedia-models.json','encyclopedia-textures.json','world-features.json','encyclopedia.json','recipes.json','events.json','crafting-icons.json','event-audio.json']+[p.relative_to(ready).as_posix() for p in sorted(p for media in ['encyclopedia-images','encyclopedia-models','encyclopedia-textures','crafting-icons','event-audio'] for p in (ready/media).rglob('*') if p.is_file())]
+  for name in ['encyclopedia-details.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','crafting-icons.json','event-audio.json']:shutil.copy2(self.build/'data'/name,ready/name)
+  for media in ['crafting-icons','event-audio']:shutil.copytree(self.build/'data'/media,ready/media)
+  published=[p.relative_to(ready).as_posix() for p in (ready/'mesh3d').rglob('*') if p.is_file()]+REQUIRED_FILES+['encyclopedia-details.json','encyclopedia-prefab-data.json','world-features.json','encyclopedia.json','recipes.json','events.json','crafting-icons.json','event-audio.json']+[p.relative_to(ready).as_posix() for p in sorted(p for media in ['encyclopedia-images','crafting-icons','event-audio'] for p in (ready/media).rglob('*') if p.is_file())]
   files={name:{'bytes':(ready/name).stat().st_size,'sha256':hashlib.sha256((ready/name).read_bytes()).hexdigest()} for name in published}
   for path in (ready/'terrain-colours').rglob('*'):
    if path.is_file():files[path.relative_to(ready).as_posix()]={'bytes':path.stat().st_size,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
   manifest={'schema_version':SCHEMA_VERSION,'created_unix':int(time.time()),'source_game':str(self.game),'source_assembly_sha256':hashlib.sha256((self.game/'Managed/Assembly-CSharp.dll').read_bytes()).hexdigest(),'counts':counts,'files':files,'terrain':{'resolution':getattr(self.args,'terrain_resolution',2048),'pixel_metres':4096/getattr(self.args,'terrain_resolution',2048),'source':('CompiledOctreesCache/LOD0' if getattr(self.args,'terrain_source','mini2')=='full' else 'WorldMeshes/Mini2')},'limitations':['Generated from the selected installed game; not a live-save simulation.','Named small-cave boundaries outside authored batch regions use documented mesh/slot sampling.','Nested authored initial objects are recovered; arbitrary runtime-generated loot is not treated as fixed locations.']}
-  (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+  (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n', encoding='utf-8')
   validate_data(ready)
   if (ready/'terrain-colours').is_dir():validate_terrain_colours(ready)
   self.activate(ready)
@@ -802,7 +759,7 @@ def main(argv=None):
   map_profiles.delete(a.output,a.map_profile,a.profile_part);emit(event='complete',stage='Map profiles deleted');return 0
  if not a.game:p.error('--game is required for import')
  if a.tool_config:
-  config=json.loads(a.tool_config.read_text())
+  config=json.loads(a.tool_config.read_text(encoding='utf-8-sig'))
   for key in ['assetstudio','dotnet','schema_probe','rasterizers','terrain_probe']:
    if getattr(a,key) is None and config.get(key):setattr(a,key,config[key] if key=='dotnet' else Path(config[key]))
  # Workers run in the private build folder, so caller-relative tool paths must
@@ -824,6 +781,7 @@ def main(argv=None):
   elif a.crafting_only:importer.execute_addon('crafting')
   elif a.events_only:importer.execute_addon('events')
   else:importer.execute()
+  importer.script_progress.complete()
   return 0
  except ImportCancelled as error:emit(event='cancelled',stage='Cancelled',message=str(error));return 2
  except Exception as error:emit(event='error',stage='Import failed',message=str(error));return 1

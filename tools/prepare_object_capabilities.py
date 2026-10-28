@@ -6,7 +6,7 @@ BASE=Path(__file__).resolve().parents[1];ROOT=BASE
 
 # Prepare local component evidence for classification; no game code is executed by this stage.
 def prepare(game, assetstudio):
- meta=json.loads((BASE/'data/metadata.json').read_text());bundles=bundle_dir(game)
+ meta=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'));bundles=bundle_dir(game)
  stems={Path(e['prefab']).stem.lower() for e in meta['types']};stems.update(['precursor_dgrabandonedbase_key','precursorkey_orange'])
  roots=['tech-prefabs','poi-prefabs','poi-targets','capability-prefabs']
  def dump(stem):
@@ -14,7 +14,7 @@ def prepare(game, assetstudio):
   bundle=next(bundles.glob(stem+'.prefab_*.bundle'),None)
   if not bundle:return 'unavailable'
   dst=ROOT/'work/capability-prefabs'/stem;dst.parent.mkdir(parents=True,exist_ok=True)
-  with (dst.parent/(stem+'.log')).open('w') as log:
+  with (dst.parent/(stem+'.log')).open('w', encoding='utf-8') as log:
    subprocess.run([dotnet(),str(assetstudio),str(bundle),'-m','dump','-t','monoBehaviour','-g','none','-f','pathID','--assembly-folder',str(game/'Managed'),'--export-asset-list','xml','-o',str(dst)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
   return 'exported'
  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:

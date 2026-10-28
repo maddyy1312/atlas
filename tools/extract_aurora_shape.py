@@ -27,7 +27,7 @@ def load_scene(root):
  for record in ET.parse(root/'assets.xml').getroot():
   typ=record.findtext('Type');source=record.findtext('Source')
   if source.endswith('.sharedAssets') or typ not in ['Transform','MeshFilter']:continue
-  p=root/(record.findtext('Name')+'.txt');d=json.loads(p.read_text())
+  p=root/(record.findtext('Name')+'.txt');d=json.loads(p.read_text(encoding='utf-8-sig'))
   assert d['type']==typ and d['m_PathID']==int(record.findtext('PathID'))
   if typ=='Transform':
    assert d['m_Father']['m_FileID']==0 and d['m_GameObject']['m_FileID']==0
@@ -49,7 +49,7 @@ def mesh_transform(mesh_name,transforms,filters,objects):
 
 def load_obj(path):
  vertices=[];triangles=[]
- for line in path.read_text().splitlines():
+ for line in path.read_text(encoding='utf-8-sig').splitlines():
   if line.startswith('v '):
    x,y,z=map(float,line.split()[1:4]);vertices.append([-x,y,z,1])
   elif line.startswith('f '):
@@ -93,7 +93,7 @@ def main():
   polygons,report=silhouette(inputs);states[state]=polygons;evidence[state]=dict(models=models,geometry=report)
  provenance=dict(source_bundle=str(a.bundle),source_bundle_sha256=hashlib.sha256(a.bundle.read_bytes()).hexdigest(),method='Union of actual authored Aurora model mesh triangles projected into world X/Z after undoing AssetStudio OBJ X negation and applying every serialized parent scale, quaternion rotation and translation.',states=evidence,limits=['Exploded silhouette includes the authored high-detail exterior, hull and interior floor meshes, so open hull regions connect through actual deck geometry; decals, loose debris and effects are excluded. Intact state uses its complete starship_crashed mesh.','Exploded and intact states are separate authored meshes selected by CrashedShipExploder, not inferred save state.','Outer boundaries omit internal holes. Numerical pieces smaller than 0.01 square metres are discarded; ring simplification tolerance is 0.25m.'])
  result=dict(polygons=states['exploded'],intact_polygons=states['intact'],provenance=provenance)
- target=BASE/'data/aurora-shape.json';temp=target.with_suffix('.tmp');temp.write_text(json.dumps(result,indent=2)+'\n');temp.replace(target)
- (BASE/'evidence/aurora-shape-extraction.json').write_text(json.dumps(provenance,indent=2)+'\n')
+ target=BASE/'data/aurora-shape.json';temp=target.with_suffix('.tmp');temp.write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8');temp.replace(target)
+ (BASE/'evidence/aurora-shape-extraction.json').write_text(json.dumps(provenance,indent=2)+'\n', encoding='utf-8')
  print(json.dumps({s:provenance['states'][s]['geometry'] for s in states},indent=2))
 if __name__=='__main__':main()

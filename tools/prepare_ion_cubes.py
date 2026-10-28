@@ -10,6 +10,6 @@ selected=[p for p in bundles.glob('*.bundle') if p.name.startswith(('ioncrystalp
 def dump(p):
  stem=p.name.split('.prefab_')[0];dst=ROOT/'work/ion-prefabs'/stem;dst.parent.mkdir(parents=True,exist_ok=True)
  if (dst/'assets.xml').exists():return
- with (dst.parent/(stem+'.log')).open('w') as log: subprocess.run([dotnet(),cli,str(p),'-m','dump','--load-all','-g','none','-f','pathID','--assembly-folder',str(base/'Managed'),'--export-asset-list','xml','-o',str(dst)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
+ with (dst.parent/(stem+'.log')).open('w', encoding='utf-8') as log: subprocess.run([dotnet(),cli,str(p),'-m','dump','--load-all','-g','none','-f','pathID','--assembly-folder',str(base/'Managed'),'--export-asset-list','xml','-o',str(dst)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:list(pool.map(dump,selected))
 print('Dumped',len(selected))

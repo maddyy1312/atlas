@@ -81,9 +81,9 @@ def load_template(folder, cid):
     for record in records:
         path=folder/(record.findtext('PathID')+'.txt');kind=record.findtext('Type');name=record.findtext('Name')
         if kind=='Transform':
-            t=json.loads(path.read_text());transforms[t['m_PathID']]=t
+            t=json.loads(path.read_text(encoding='utf-8-sig'));transforms[t['m_PathID']]=t
         elif kind=='MonoBehaviour':
-            monos.append((name,path.read_text().replace('\r\n','\n'),record.findtext('PathID')))
+            monos.append((name,path.read_text(encoding='utf-8-sig').replace('\r\n','\n'),record.findtext('PathID')))
         elif kind=='BoxCollider':
             boxes[int(record.findtext('PathID'))]=folder/'raw'/(record.findtext('PathID')+'.dat')
     roots=[pointer(text,'m_GameObject') for name,text,_ in monos if name=='PrefabIdentifier' and f'string classId = "{cid}"' in text]
@@ -129,7 +129,7 @@ def run(args):
     os.environ['ATLAS_GAME_ROOT']=str(args.game)
     import extract_world as world
     from game_layout import bundle_dir
-    meta=json.loads((args.data/'metadata.json').read_text());targets={e['id']:e for e in meta['types'] if selected_path(e['prefab'])}
+    meta=json.loads((args.data/'metadata.json').read_text(encoding='utf-8-sig'));targets={e['id']:e for e in meta['types'] if selected_path(e['prefab'])}
     args.work.mkdir(parents=True,exist_ok=True)
     bundles=bundle_dir(args.game);used=set()
     def export(item):
@@ -140,14 +140,14 @@ def run(args):
         if not (folder/'complete.json').is_file():
             if folder.exists():shutil.rmtree(folder)
             folder.mkdir()
-            with (folder/'export.log').open('w') as log:
+            with (folder/'export.log').open('w', encoding='utf-8') as log:
                 command=[str(args.dotnet),str(args.assetstudio),str(bundle),'-m','dump','--load-all','-g','none','-f','pathID','--assembly-folder',str(args.game/'Managed'),'--export-asset-list','xml','-o',str(folder)]
                 subprocess.run(command,check=True,stdout=log,stderr=log,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'))
                 ids=[e.findtext('PathID') for e in ET.parse(folder/'assets.xml').getroot() if e.findtext('Type')=='BoxCollider']
                 if ids:
                     command=[str(args.dotnet),str(args.assetstudio),str(bundle),'-m','exportRaw','--load-all','--filter-by-pathid',','.join(ids),'-g','none','-f','pathID','-o',str(folder/'raw')]
                     subprocess.run(command,check=True,stdout=log,stderr=log,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'))
-            (folder/'complete.json').write_text('{}')
+            (folder/'complete.json').write_text('{}', encoding='utf-8')
         return cid,load_template(folder,cid)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:templates=dict(pool.map(export,targets.items()))
     templates={cid:v for cid,v in templates.items() if v['arches'] or v['brine']}
@@ -199,9 +199,9 @@ def run(args):
             arch['destination_arch_id']=endpoint['id'];exits.append(endpoint)
     arches.extend(exits)
     result=dict(schema_version=1,arches=sorted(arches,key=lambda a:a['id']),brine_pools=sorted(brine,key=lambda a:a['id']),provenance=dict(arches='PrecursorTeleporter.warpToPos is used directly as world coordinates by TeleportRoutine.',endpoints='Arches lacking a recovered opposite prefab retain an explicit authored exit point; no reverse destination is inferred.',brine='Authored transformed BoxCollider bounds. Acidic pools use AcidicBrineDamageTrigger.box; non-acidic pools use the atmosphere volume. Bounds describe triggers/atmospheres, not detailed visible fluid meshes.'))
-    args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,indent=2)+'\n')
+    args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8')
     report=dict(arches=len(arches),links=sum('destination_xyz'in a for a in arches),destination_only_endpoints=len(exits),brine_pools=len(brine),acidic_pools=sum(p['acidic']for p in brine),source_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(used)})
-    (args.work/'extraction-report.json').write_text(json.dumps(report,indent=2)+'\n')
+    (args.work/'extraction-report.json').write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
     print(json.dumps({k:v for k,v in report.items()if k!='source_sha256'}))
     return result
 

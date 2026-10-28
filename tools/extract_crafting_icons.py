@@ -59,7 +59,7 @@ def sprite_index(folder, dumps=None):
         if dumps is None:
             belongs = asset.findtext('Container', '').lower().endswith('/items.spriteatlas')
         else:
-            sprite = json.loads((dumps / f'{name} @{path_id}.txt').read_text())
+            sprite = json.loads((dumps / f'{name} @{path_id}.txt').read_text(encoding='utf-8-sig'))
             belongs = sprite.get('m_AtlasTags') == ['Items']
         if not belongs:
             continue
@@ -106,9 +106,9 @@ def main():
     for name in ['game', 'tool-config', 'recipes', 'output', 'work']:
         p.add_argument('--' + name, type=Path, required=True)
     a = p.parse_args()
-    config = json.loads(a.tool_config.read_text())
+    config = json.loads(a.tool_config.read_text(encoding='utf-8-sig'))
     aa = a.game / 'StreamingAssets/aa'
-    catalog = json.loads((aa / 'catalog.json').read_text())
+    catalog = json.loads((aa / 'catalog.json').read_text(encoding='utf-8-sig'))
     names = atlas_dependencies(catalog)
     stages = a.work / 'bundles'
     exported = a.work / 'sprites'
@@ -128,11 +128,11 @@ def main():
     dumps = a.work / 'sprite-data'
     subprocess.run([config['dotnet'], config['assetstudio'], str(stages), '-o', str(dumps),
                     '-m', 'dump', '-t', 'sprite', '-f', 'assetName_pathID', '-g', 'none', '-r'], check=True)
-    recipes = json.loads(a.recipes.read_text())
+    recipes = json.loads(a.recipes.read_text(encoding='utf-8-sig'))
     missing = attach_icons(recipes, exported, a.output, dumps)
     if not any(item.get('icon') for item in recipes):
         raise ValueError('No recipe icons matched the game Items atlas')
-    a.recipes.write_text(json.dumps(recipes, ensure_ascii=False, indent=2) + '\n')
+    a.recipes.write_text(json.dumps(recipes, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(dict(event='crafting-icons', icons=sum('icon' in i for i in recipes), missing=missing)))
 
 

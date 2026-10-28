@@ -53,4 +53,22 @@ class EventAudioTests(unittest.TestCase):
    before=file.read_bytes()
    with self.assertRaises(ValueError):audio.remove_startup_frames(file,100)
    self.assertEqual(file.read_bytes(),before)
+ def test_bank_inventory_keeps_unlinked_music_and_radio_playback(self):
+  with tempfile.TemporaryDirectory() as temp:
+   doc={'events':[dict(id='RadioA',category='Radio',message='hello',effects=[]),dict(id='OnPlayRadioA',category='Story',effects=[])]}
+   doc['events'][0]['effects']=['Playback goal: OnPlayRadioA.']
+   refs=audio.discover(Path(temp),doc,['event:/sub/pod/radio/RadioA','event:/music/long_wait_music','snapshot:/ignored'])
+   self.assertIn('RadioA',refs)
+   self.assertTrue(any(e['category']=='Music' for e in doc['events']))
+   self.assertFalse(any('snapshot:' in e['id'] for e in doc['events']))
+ def test_music_preview_preserves_audio_and_padding(self):
+  with tempfile.TemporaryDirectory() as temp:
+   file=Path(temp)/'music.wav';samples=[0]*24000+[1000,-1000]+[0]*16000
+   with wave.open(str(file),'wb') as writer:
+    writer.setnchannels(1);writer.setsampwidth(2);writer.setframerate(8000);writer.writeframes(array.array('h',samples).tobytes())
+   removed=audio.trim_music_wait(file)
+   self.assertEqual(removed,2.)
+   with wave.open(str(file)) as reader:result=list(array.array('h',reader.readframes(reader.getnframes())))
+   self.assertEqual([v for v in result if v],[1000,-1000])
+   self.assertEqual(result[:8000],[0]*8000)
 if __name__=='__main__':unittest.main()

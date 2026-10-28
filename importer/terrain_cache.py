@@ -25,7 +25,7 @@ class TerrainCache:
         self.output = importer.build/'data'
         self.root = importer.build/'work/terrain-cache'
         kind = getattr(importer.args, 'terrain_source', 'mini2')
-        metadata = json.loads((self.output/'metadata.json').read_text())
+        metadata = json.loads((self.output/'metadata.json').read_text(encoding='utf-8-sig'))
         inputs = dict(version=VERSION, source=kind, mesh_only=mesh_only,
                       resolution=None if mesh_only else width,
                       mesh_detail=getattr(importer.args,'mesh_detail',8),tiled_mesh=getattr(importer.args,'tiled_mesh',False),
@@ -67,7 +67,7 @@ class TerrainCache:
 
     def restore(self):
         try:
-            manifest = json.loads((self.entry/'cache.json').read_text())
+            manifest = json.loads((self.entry/'cache.json').read_text(encoding='utf-8-sig'))
             files = manifest['files']
             if manifest['key'] != self.key or not all(name in files for name in self.required):return False
             for name,info in files.items():
@@ -105,7 +105,7 @@ class TerrainCache:
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(source,target)
                 files[name] = dict(bytes=target.stat().st_size,sha256=digest(target))
-            (temporary/'cache.json').write_text(json.dumps(dict(key=self.key,created=time.time(),files=files)))
+            (temporary/'cache.json').write_text(json.dumps(dict(key=self.key,created=time.time(),files=files)), encoding='utf-8')
             if self.entry.exists():shutil.rmtree(self.entry)
             temporary.replace(self.entry)
             # Bound disk use when trying different sources and qualities.

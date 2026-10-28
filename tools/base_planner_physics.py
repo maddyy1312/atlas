@@ -81,18 +81,18 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
     native sidecar is reported rather than treated as proof of empty space.
     """
     folder=Path(folder);rows=index(folder);links=links or {};hierarchy=hierarchy or {}
-    primary=(folder/'primary-source').read_text() if (folder/'primary-source').is_file() else None
+    primary=(folder/'primary-source').read_text(encoding='utf-8-sig') if (folder/'primary-source').is_file() else None
     objects={};transforms={};go_transform={};component_names={};components=[]
     for ident,name,kind,source,path in rows:
         if not path: continue
         if kind in ('GameObject','Transform'):
-            data=json.loads(path.read_text())
+            data=json.loads(path.read_text(encoding='utf-8-sig'))
             if kind=='GameObject': objects[(source,ident)]=data
             else:
                 transforms[(source,ident)]=data
                 go_transform[(source,int(data['m_GameObject']['m_PathID']))]=(source,ident)
         elif kind=='MonoBehaviour':
-            text=path.read_text()
+            text=path.read_text(encoding='utf-8-sig')
             found=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
             if found:
                 owner=(source,int(found[1]));component_names.setdefault(owner,[]).append(name)
@@ -119,7 +119,7 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
         poses[tid]=p@local
         go=(tid[0],int(data['m_GameObject']['m_PathID']));ancestors[tid]=ancestors[parent_tid]+[go]
         return poses[tid]
-    states=json.loads((folder/'render-state.json').read_text()) if (folder/'render-state.json').is_file() else {}
+    states=json.loads((folder/'render-state.json').read_text(encoding='utf-8-sig')) if (folder/'render-state.json').is_file() else {}
     def context(owner):
         tid=go_transform.get(owner);transform=pose(tid) if tid else None
         if transform is None:return None,None
@@ -143,7 +143,7 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
             result['collision_queries'].append(volume)
         except ValueError as error:
             result['physics_complete']=False;result['physics_unsupported'].append(str(error))
-    mesh_index=json.loads((folder/'mesh-index.json').read_text()) if (folder/'mesh-index.json').is_file() else {}
+    mesh_index=json.loads((folder/'mesh-index.json').read_text(encoding='utf-8-sig')) if (folder/'mesh-index.json').is_file() else {}
     for source,records in states.items():
         for ident,data in records.items():
             if data.get('kind') not in COLLIDER_TYPES:continue
@@ -170,7 +170,7 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
                     path=mesh_index.get(str(target)+'|'+str(pointer['path_id']))
                     if not path:raise ValueError('MeshCollider mesh was not exported')
                     points=[];triangles=[]
-                    for line in Path(path).read_text().splitlines():
+                    for line in Path(path).read_text(encoding='utf-8-sig').splitlines():
                         if line.startswith('v '):
                             p=[float(v) for v in line.split()[1:4]];p[0]*=-1;points.append(_point(transform,p))
                         elif line.startswith('f '):

@@ -2601,7 +2601,6 @@ enum AppScreen {
 #[serde(default)]
 struct Unfinished {
     map_3d: bool,
-    encyclopedia_models: bool,
     object_renders: bool,
     alien_arches: bool,
 }
@@ -2756,7 +2755,7 @@ impl DistributionApp {
         }
     }
     fn import_queue_ui(&mut self, ctx: &egui::Context) {
-        // Keep the footer one line; the Details menu retains access to every job.
+        // Overall script progress sits above the current-operation status row.
         let mut jobs = Vec::new();
         if self.setup.has_activity() {
             jobs.push((None, self.setup.label(), self.setup.is_running()));
@@ -2787,6 +2786,7 @@ impl DistributionApp {
         let mut details = None;
         let mut cancel = false;
         egui::TopBottomPanel::bottom("background_import_queue").show(ctx, |ui| {
+            setup.overall_progress_ui(ui);
             crate::status_bar::row(ui, *running, &status, progress, &info, &remaining, |ui| {
                 if ui
                     .button(if *running { "Cancel" } else { "Dismiss" })
@@ -2989,10 +2989,6 @@ impl DistributionApp {
                     ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
                     ui.checkbox(&mut self.unfinished.object_renders, "Object Renders");
                     ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
-                    ui.checkbox(
-                        &mut self.unfinished.encyclopedia_models,
-                        "Encyclopedia Models",
-                    );
                 });
         });
         if restart {
@@ -3071,7 +3067,6 @@ impl eframe::App for DistributionApp {
         if self.screen == AppScreen::Map3d && !self.unfinished.map_3d {
             self.screen = AppScreen::Map;
         }
-        self.encyclopedia.models_enabled = self.unfinished.encyclopedia_models;
         self.tabs(ctx);
         if let Some((key, Ok(()))) = self.data_manager.poll() {
             self.changed_data(ctx, data_manager::affects_map(&key));
@@ -3223,7 +3218,6 @@ impl eframe::App for DistributionApp {
         }
         if let Some(gl) = context {
             self.map3d.destroy(gl);
-            self.encyclopedia.destroy(gl);
             self.base_planner.destroy(gl);
         }
         self.setup.cancel();
@@ -3231,7 +3225,6 @@ impl eframe::App for DistributionApp {
             setup.cancel();
         }
         self.crafting.save();
-        self.base_planner.save();
         let _ = std::fs::create_dir_all(setup::app_dir());
         if let Ok(bytes) = serde_json::to_vec_pretty(
             &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
@@ -3546,17 +3539,15 @@ mod interface_tests {
     fn unfinished_features_default_off_and_preferences_roundtrip() {
         let flags: Unfinished = serde_json::from_str("{}").unwrap();
         assert!(!flags.map_3d);
-        assert!(!flags.encyclopedia_models);
         assert!(!flags.object_renders && !flags.alien_arches);
         let flags = Unfinished {
             map_3d: true,
-            encyclopedia_models: true,
             object_renders: true,
             alien_arches: true,
         };
         let saved = serde_json::to_vec(&flags).unwrap();
         let loaded: Unfinished = serde_json::from_slice(&saved).unwrap();
-        assert!(loaded.map_3d && loaded.encyclopedia_models);
+        assert!(loaded.map_3d);
         assert!(loaded.object_renders && loaded.alien_arches);
     }
     #[test]
@@ -3587,7 +3578,6 @@ mod interface_tests {
             display: Default::default(),
             unfinished: Unfinished {
                 map_3d: true,
-                encyclopedia_models: false,
                 ..Default::default()
             },
             screen: AppScreen::Map,

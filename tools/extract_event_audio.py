@@ -28,13 +28,13 @@ def pointers(text, field=None):
     return re.findall(r'PPtr<[^>]+> ' + name + r'\n\s*int m_FileID = (-?\d+)\n\s*SInt64 m_PathID = (-?\d+)', text)
 
 
-def discover(folder, document):
+def discover(folder, document, bank_events=()):
     paths = {}
     texts = {}
     raw = {}
     def group(file): return str(file.parent.parent) if file.parent.name in ('raw', 'dump') else ''
     for file in sorted(folder.rglob('*.dat')):
-        match = re.search(r' @(-?\d+)\.dat$', file.name)
+        match = re.search(r'(?: @|^)(-?\d+)\.dat$', file.name)
         data=file.read_bytes()
         event = raw_event(data)
         if match: raw[(group(file), int(match[1]))]=data
@@ -42,11 +42,12 @@ def discover(folder, document):
             paths.setdefault((group(file), int(match[1])), set()).add(event)
     def resolve(pid, scope):
         values = paths.get((scope, int(pid)), set())
+        if not values:values={event for (_,path_id),events in paths.items() if path_id==int(pid) for event in events}
         return next(iter(values)) if len(values) == 1 else None
     for file in sorted(folder.rglob('*.txt')):
-        match = re.search(r' @(-?\d+)\.txt$', file.name)
+        match = re.search(r'(?: @|^)(-?\d+)\.txt$', file.name)
         if match:
-            texts.setdefault((group(file), int(match[1])), []).append((file, file.read_text()))
+            texts.setdefault((group(file), int(match[1])), []).append((file, file.read_text(encoding='utf-8-sig')))
     records = {e['id']: e for e in document['events']}
     references = {}
     def add(record, event, source):
@@ -126,6 +127,75 @@ def discover(folder, document):
                     if target:
                         for field, event in tracks:
                             add(target, event, file.name + ': ' + field)
+    def sounds(pid,scope,seen=None):
+        """Follow audio assets through emitters and prefab GameObject children.
+
+        Parent Transform links are intentionally excluded: following them would
+        associate a component with every sound in its scene.
+        """
+        seen=set() if seen is None else seen
+        key=(scope,int(pid))
+        if key in seen or len(seen)>512:return set()
+        seen.add(key)
+        direct=resolve(pid,scope)
+        if direct:return {direct}
+        values=set()
+        candidates=texts.get(key,[])
+        if not candidates:
+            alternatives=[v for (group_id,path_id),v in texts.items() if path_id==int(pid)]
+            if len(alternatives)==1:candidates=alternatives[0]
+        for file,text in candidates:
+            native_type=text.splitlines()[0] if text else ''
+            for field,_,target in pointers(text):
+                follow=(field in ('asset','assetStart','assetStop') or bool(re.search(r'music|sound|audio|emitter|sfx',field,re.I)))
+                if native_type.startswith('GameObject '):follow=field=='component'
+                elif native_type.startswith(('Transform ','RectTransform ')):follow=field in ('m_GameObject','data')
+                if follow and int(target):values.update(sounds(target,group(file),seen))
+        if not values:
+            event=sound(pid,scope)
+            if event:values.add(event)
+        return values
+
+    # Sunbeam's in-range voice is embedded in the instantiated shoot-down
+    # effect, not the PDA entry's sound field. These associations mirror
+    # StoryGoalCustomEventHandler -> VFXSunbeam.PlaySFX(bool).
+    for candidates in texts.values():
+        for file,text in candidates:
+            typename=file.name.split(' @')[0]
+            if typename=='VFXSunbeam':
+                for field,record_id in [('shootDownSFX','PDASunbeamDestroyEventInRange'),('shootDownSFXNoVoice','PDASunbeamDestroyEventOutOfRange')]:
+                    record=records.get(record_id)
+                    if not record:continue
+                    for _,pid in pointers(text,field):
+                        for event in sounds(pid,group(file)):add(record,event,file.name+': '+field)
+                check=records.get('SunbeamCheckPlayerRange')
+                if check:
+                    for record_id in ('PDASunbeamDestroyEventInRange','PDASunbeamDestroyEventOutOfRange'):
+                        for track in references.get(record_id,[]):add(check,track['source_event'],track['source'])
+
+    # Bank metadata is an authoritative inventory, including cues not exposed
+    # through the small subset of scene components the old importer recognised.
+    attached={track['source_event'] for tracks in references.values() for track in tracks}
+    normalize=lambda value:re.sub('[^a-z0-9]','',value.casefold())
+    for event in bank_events:
+        if event in attached or not event.startswith('event:/'):continue
+        if not any(part in event.lower() for part in ('/music/','_music','/story/','/radio/','sunbeam')):continue
+        matches=[record for record in records.values() if normalize(record['id'])==normalize(event.rsplit('/',1)[-1])]
+        if len(matches)==1:record=matches[0]
+        else:
+            key=('music:' if '/music/' in event or '_music' in event else 'bank-audio:')+event
+            category='Music' if key.startswith('music:') else 'Radio' if '/radio/' in event else 'Story audio'
+            title=re.sub(r'(?<=[a-z])(?=[A-Z])',' ',event.rsplit('/',1)[-1].replace('_',' '))
+            record=records.setdefault(key,dict(id=key,title=title,category=category,message='',trigger='',conditions=[],effects=[],source='Local FMOD bank: '+event,code=''))
+        add(record,event,'Local FMOD bank: '+event)
+
+    # OnPlay records represent the same playback, not a second independent cue.
+    for record in list(records.values()):
+        for effect in record.get('effects',[]):
+            match=re.search(r'Playback goal: ([A-Za-z0-9_]+)',effect)
+            if match and match[1] in records:
+                for track in list(references.get(record['id'],[])):add(records[match[1]],track['source_event'],'Playback of '+record['id'])
+
     document['events'] = list(records.values())
     return references
 
@@ -149,7 +219,7 @@ def library(game):
         libraries = [steam]
         config = steam/'libraryfolders.vdf'
         if config.is_file():
-            for value in re.findall(r'"path"\s+"([^"\n]+)"', config.read_text()):
+            for value in re.findall(r'"path"\s+"([^"\n]+)"', config.read_text(encoding='utf-8-sig')):
                 libraries.append(Path(value.replace('\\\\','\\'))/'steamapps')
         if binding.is_file():
             digest = hashlib.sha256(binding.read_bytes()).digest()
@@ -172,6 +242,14 @@ def library(game):
                      'without Audio and import audio separately later.')
 
 
+class ParameterId(c.Structure):
+    _fields_=[('data1',c.c_uint),('data2',c.c_uint)]
+class ParameterDescription(c.Structure):
+    # FMOD.Studio.PARAMETER_DESCRIPTION from the selected game's binding.
+    _fields_=[('name',c.c_char_p),('id',ParameterId),('minimum',c.c_float),('maximum',c.c_float),('defaultvalue',c.c_float),('type',c.c_int),('flags',c.c_uint)]
+
+
+
 class Renderer:
     def __init__(self, game, version):
         path = library(game)
@@ -187,7 +265,7 @@ class Renderer:
             if result:
                 raise ValueError(f'{name} failed ({result})')
         return call
-    def render(self, event, destination, depth=None):
+    def render(self, event, destination, depth=None, parameters=None, inspect_only=False):
         P, I, U, S = c.c_void_p, c.c_int, c.c_uint, c.c_char_p
         api = self.api
         system = P()
@@ -203,24 +281,51 @@ class Renderer:
             name = c.create_string_buffer(os.fsencode(destination))
             api('FMOD_Studio_System_Initialize', [P, I, U, U, P])(system, 64, 20, 3, c.cast(name, P))
             load = api('FMOD_Studio_System_LoadBankFile', [P, S, U, c.POINTER(P)])
-            for file in sorted((self.game/'StreamingAssets').glob('*.bank')):
+            banks=[]
+            for file in sorted((self.game/'StreamingAssets').rglob('*.bank')):
                 bank = P()
-                load(system, os.fsencode(file), 0, c.byref(bank))
+                load(system, os.fsencode(file), 0, c.byref(bank));banks.append(bank)
+            if event is None:
+                events=set()
+                for bank in banks:
+                    count=I();api('FMOD_Studio_Bank_GetEventCount',[P,c.POINTER(I)])(bank,c.byref(count))
+                    if not count.value:continue
+                    entries=(P*count.value)();written=I()
+                    api('FMOD_Studio_Bank_GetEventList',[P,c.POINTER(P),I,c.POINTER(I)])(bank,entries,count,c.byref(written))
+                    for entry in entries[:written.value]:
+                        name=c.create_string_buffer(2048);size=I()
+                        api('FMOD_Studio_EventDescription_GetPath',[P,S,I,c.POINTER(I)])(entry,name,len(name),c.byref(size))
+                        events.add(name.value.decode('utf-8'))
+                return sorted(events)
             desc = P()
             api('FMOD_Studio_System_GetEvent', [P, S, c.POINTER(P)])(system, event.encode(), c.byref(desc))
             length = I()
             api('FMOD_Studio_EventDescription_GetLength', [P, c.POINTER(I)])(desc, c.byref(length))
+            count=I();parameter_info=[]
+            api('FMOD_Studio_EventDescription_GetParameterDescriptionCount',[P,c.POINTER(I)])(desc,c.byref(count))
+            get_parameter=api('FMOD_Studio_EventDescription_GetParameterDescriptionByIndex',[P,I,c.POINTER(ParameterDescription)])
+            for index in range(count.value):
+                info=ParameterDescription();get_parameter(desc,index,c.byref(info))
+                parameter_info.append(dict(name=info.name.decode('utf-8'),minimum=info.minimum,maximum=info.maximum,default=info.defaultvalue,flags=info.flags))
+            if inspect_only:return parameter_info
             api('FMOD_Studio_EventDescription_LoadSampleData', [P])(desc)
             api('FMOD_Studio_System_FlushSampleLoading', [P])(system)
             inst = P()
             api('FMOD_Studio_EventDescription_CreateInstance', [P, c.POINTER(P)])(desc, c.byref(inst))
-            if depth is not None:
-                # Game FMODGameParams supplies the player's Y coordinate. Use an
-                # explicit preview depth for depth-gated cues instead of leaving
-                # the bank's silent initialization value in effect.
-                result=self.lib.FMOD_Studio_EventInstance_SetParameterByName
-                result.argtypes=[P,S,c.c_float,I];result.restype=I
-                result(inst,b'depth',depth,True)
+            # These are the same live values FMODGameParams.UpdateParams sets.
+            # Do not leave health/oxygen at their silent initialization defaults.
+            values={'depth':-100.,'playerDamage':1.,'oxygenLeft':225.,'time':12.}
+            values.update(parameters or {})
+            if depth is not None:values['depth']=depth
+            values={key.casefold():value for key,value in values.items()}
+            self.last_parameters={}
+            for info in parameter_info:
+                if info['flags']&3 or info['name'].casefold() not in values:continue
+                value=max(info['minimum'],min(info['maximum'],values[info['name'].casefold()]))
+                owner=system if info['flags']&4 else inst
+                method='FMOD_Studio_System_SetParameterByName' if info['flags']&4 else 'FMOD_Studio_EventInstance_SetParameterByName'
+                api(method,[P,S,c.c_float,I])(owner,info['name'].encode(),value,True)
+                self.last_parameters[info['name']]=value
             # Hold the event timeline while FMOD primes its streaming voices.
             # NRT mixing must not race the asynchronous file/codec workers.
             api('FMOD_Studio_EventInstance_SetPaused', [P, I])(inst, True)
@@ -236,12 +341,20 @@ class Renderer:
             update = api('FMOD_Studio_System_Update', [P])
             state = api('FMOD_Studio_EventInstance_GetPlaybackState', [P, c.POINTER(I)])
             # Looping cues get one timeline pass, capped at ten minutes.
-            seconds = min(600, max(10, length.value/1000 + 2))
+            seconds = min(600, max(600 if "/music/" in event else 10, length.value/1000 + 2))
+            music='/music/' in event;cursor=4096;last_sound=None
             for count in range(int(seconds*24000/1024)+1):
                 update(system)
                 time.sleep(0)  # Let streaming/codec workers refill between mixer blocks.
                 value = I()
                 state(inst, c.byref(value))
+                if music and count%24==0 and destination.exists():
+                    with destination.open('rb') as recorded:
+                        recorded.seek(cursor);block=recorded.read();cursor=recorded.tell()
+                    if block and any(array.array('h',block[:len(block)//2*2])):last_sound=count
+                    # Loop controllers can wait minutes between songs. Stop only
+                    # after a complete audible pass and a sustained silent gap.
+                    if last_sound is not None and (count-last_sound)*1024/24000>10:break
                 if count > 5 and value.value == 2:
                     break
         finally:
@@ -274,6 +387,39 @@ def remove_startup_frames(file, frames):
         if temporary.exists():temporary.unlink()
 
 
+def trim_music_wait(file, padding_seconds=1.):
+    """Remove silent scheduling waits from music previews, never voice clips.
+
+    Exact zero samples identify waiting, preserving quiet fades and an extra
+    second around the actual audio. Radio and cinematic timing is untouched.
+    """
+    with wave.open(str(file),'rb') as source:
+        total=source.getnframes();channels=source.getnchannels();rate=source.getframerate();params=source.getparams()
+        first=None;last=None;offset=0
+        while block:=source.readframes(rate):
+            samples=array.array('h',block)
+            if any(samples):first=offset+next(i for i,v in enumerate(samples) if v)/channels;break
+            offset+=len(samples)//channels
+        if first is None:return 0.
+        end=total
+        while end>0:
+            start=max(0,end-rate);source.setpos(start);samples=array.array('h',source.readframes(end-start))
+            if any(samples):last=start+(len(samples)-1-next(i for i,v in enumerate(reversed(samples)) if v))//channels;break
+            end=start
+        start=max(0,int(first)-int(rate*padding_seconds));end=min(total,int(last)+1+int(rate*padding_seconds))
+        temporary=file.with_suffix('.music-preview.wav')
+        try:
+            source.setpos(start)
+            with wave.open(str(temporary),'wb') as target:
+                target.setparams(params);remaining=end-start
+                while remaining:
+                    n=min(rate,remaining);target.writeframesraw(source.readframes(n));remaining-=n
+        except BaseException:
+            temporary.unlink(missing_ok=True);raise
+    temporary.replace(file)
+    return start/rate
+
+
 def audible(file):
     with wave.open(str(file)) as audio:
         while block:=audio.readframes(24000):
@@ -294,38 +440,50 @@ def main():
         return
     if any(getattr(a,name) is None for name in ['dump','events','output','work','binding','code']):
         p.error('Audio extraction requires --dump, --events, --output, --work, --binding and --code')
-    document=json.loads(a.events.read_text())
-    refs=discover(a.dump,document)
+    document=json.loads(a.events.read_text(encoding='utf-8-sig'))
+    a.work.mkdir(parents=True,exist_ok=True)
+    renderer=Renderer(a.game,json.loads(a.binding.read_text(encoding='utf-8-sig'))['header_version'])
+    bank_events=renderer.render(None,a.work/'inventory.wav',inspect_only=True)
+    refs=discover(a.dump,document,bank_events)
     for record in document['events']:
         if record['id'].startswith('runtime:'):
             file=a.code/(record['id'].split(':',1)[1]+'.cs')
-            if file.is_file(): record['code']=file.read_text()
+            if file.is_file(): record['code']=file.read_text(encoding='utf-8-sig')
     events=sorted({t['source_event'] for tracks in refs.values() for t in tracks})
     destination=a.output/'event-audio'
     destination.mkdir(parents=True,exist_ok=True)
-    renderer=Renderer(a.game,json.loads(a.binding.read_text())['header_version'])
+    a.work.mkdir(parents=True,exist_ok=True)
     exported={}
     unavailable=set()
     for index,event in enumerate(events):
         name=hashlib.sha256(event.encode()).hexdigest()+'.wav'
         file=destination/name
-        duration=renderer.render(event,file)
         parameters={}
-        if not audible(file):
-            for depth in [0.0,-30.0,-100.0,-500.0]:
-                duration=renderer.render(event,file,depth)
-                if audible(file):
-                    parameters={'depth':depth};break
-        if audible(file):
-            exported[event]=dict(path='event-audio/'+name,duration_seconds=duration,render_parameters=parameters)
-        else:
-            unavailable.add(event)
-            file.unlink()
+        try:
+            duration=renderer.render(event,file)
+            parameters=dict(renderer.last_parameters)
+            if not audible(file):
+                # Probe authored ranges, not guessed positive/negative depth only.
+                info=renderer.render(event,a.work/'parameter-probe.wav',inspect_only=True)
+                trials=[{'depth':d,'time':hour} for d in (0.,-30.,-500.,-1200.) for hour in (0.,12.)]
+                trials += [{p['name']:v} for p in info if not p['flags']&3 for v in (p['minimum'],(p['minimum']+p['maximum'])/2,p['maximum'])]
+                for trial in trials:
+                    duration=renderer.render(event,file,parameters=trial)
+                    if audible(file):parameters=dict(renderer.last_parameters);break
+            if audible(file):
+                removed=trim_music_wait(file) if '/music/' in event else 0.
+                with wave.open(str(file)) as track:duration=track.getnframes()/track.getframerate()
+                exported[event]=dict(path='event-audio/'+name,duration_seconds=duration,render_parameters=parameters,removed_music_wait_seconds=removed)
+            else:unavailable.add(event);file.unlink(missing_ok=True)
+        except (ValueError,OSError) as error:
+            unavailable.add(event);file.unlink(missing_ok=True)
+            print(json.dumps(dict(event='audio-warning',message=str(error),source_event=event)),flush=True)
         print(json.dumps(dict(event='audio',completed=index+1,total=len(events),source_event=event)),flush=True)
     for record in document['events']:
         record['audio']=[dict(track,**exported[track['source_event']]) for track in refs.get(record['id'],[]) if track['source_event'] in exported]
         record['unavailable_audio']=[track['source_event'] for track in refs.get(record['id'],[]) if track['source_event'] in unavailable]
-    document['media_version']=2
-    a.events.write_text(json.dumps(document,ensure_ascii=False,indent=2)+'\n')
+    if events and not exported:raise ValueError('No event audio could be rendered; previous audio was retained. See audio warnings in the import log.')
+    document['media_version']=3
+    a.events.write_text(json.dumps(document,ensure_ascii=False,indent=2)+'\n', encoding='utf-8')
     print(json.dumps(dict(audio_files=len(exported),entries_with_audio=sum(bool(e.get('audio')) for e in document['events']),silent_cues=len(unavailable))))
 if __name__=='__main__':main()

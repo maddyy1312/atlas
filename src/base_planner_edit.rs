@@ -26,7 +26,6 @@ fn content_changed(a: &Plan, b: &Plan) -> bool {
         || a.attachments != b.attachments
         || a.disabled_partitions != b.disabled_partitions
         || a.base_names != b.base_names
-        || a.charge_all != b.charge_all
         || a.depth != b.depth
         || a.daylight != b.daylight
         || a.gathered != b.gathered
@@ -211,7 +210,7 @@ impl Planner {
                     self.next_id = self.next_id.checked_add(1).ok_or("Too many components.")?;
                     item.parent_id = parent_id;
                     item.wall_slot = Some(slot);
-                    if self.plan.charge_all && crate::base_planner_energy::is_charger(&item.tech) {
+                    if crate::base_planner_energy::is_charger(&item.tech) {
                         item.charging = true;
                     }
                     selected.insert(item.id);

@@ -41,12 +41,12 @@ def load_dump(folder):
  for e in xml:
   p=folder/(e.findtext('PathID')+'.txt')
   if e.findtext('Type')=='Transform':
-   t=json.loads(p.read_text());assert t['m_GameObject']['m_FileID']==0;transforms[t['m_PathID']]=t
-  elif e.findtext('Type')=='MonoBehaviour':monos.append((e.findtext('Name'),p.read_text(),p))
+   t=json.loads(p.read_text(encoding='utf-8-sig'));assert t['m_GameObject']['m_FileID']==0;transforms[t['m_PathID']]=t
+  elif e.findtext('Type')=='MonoBehaviour':monos.append((e.findtext('Name'),p.read_text(encoding='utf-8-sig'),p))
  return transforms,monos
 
 def run():
- META=json.loads((BASE/'data/metadata.json').read_text())
+ META=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'))
  pb=w.GAME/'StreamingAssets/SNUnmanagedData/prefabs.db';b=pb.read_bytes();n=int.from_bytes(b[:4],'little');offset=4;prefabs={}
  for _ in range(n):key,offset=w.msg(b,offset);value,offset=w.msg(b,offset);prefabs[key.decode()]=value.decode()
  enum=w.enum(BASE/'evidence/TechType.cs');lang=w.jsonc(w.GAME/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json')
@@ -123,11 +123,11 @@ def run():
  for s in sites:dedup.setdefault((s['kind'],s['prefab'],*[round(v,1) for v in s['position_xyz']]),s)
  sites=list(dedup.values());sites.sort(key=lambda s:s['id'])
  report=dict(counts=dict(collections.Counter(s['kind'] for s in sites)),root_prefabs_expanded=len(templates),placed_roots_expanded=roots,limits=['Authored anchors, not live-save presence or collected state. DataboxSpawner only creates a box while its blueprint is unknown.','PrefabPlaceholder spawn restrictions and active-state changes are not simulated.','Only recorded standalone objects and expanded wreck/lifepod/abandoned-base prefab placeholders are included; arbitrary nested runtime objects are not promised.'])
- (BASE/'data/overlay-sites.json').write_text(json.dumps({'sites':sites,'provenance':report},indent=2)+'\n')
+ (BASE/'data/overlay-sites.json').write_text(json.dumps({'sites':sites,'provenance':report},indent=2)+'\n', encoding='utf-8')
  for p in list(used):
   if p.name=='assets.xml':
    bundle=next((bundle_dir(w.GAME)).glob(p.parent.name+'.prefab_*.bundle'),None)
    if bundle:used.add(bundle)
  report['source_sha256']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(used)}
- (BASE/'evidence/overlay-sites-extraction.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps({k:v for k,v in report.items() if k!='source_sha256'},indent=2))
+ (BASE/'evidence/overlay-sites-extraction.json').write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8');print(json.dumps({k:v for k,v in report.items() if k!='source_sha256'},indent=2))
 if __name__=='__main__':run()

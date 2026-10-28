@@ -22,7 +22,7 @@ from bootstrap_tools import CATALOG, Reporter, download, unpack, rid, SetupError
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = 'Atlas'
 import tomllib
-VERSION = tomllib.loads((ROOT/'Cargo.toml').read_text())['package']['version']
+VERSION = tomllib.loads((ROOT/'Cargo.toml').read_text(encoding='utf-8-sig'))['package']['version']
 DATA_FILES = {
  'base-planner.json',
  'encyclopedia-details.json','encyclopedia-textures.json','encyclopedia-models.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','encyclopedia.json','crafting-icons.json','event-audio.json','metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
@@ -103,7 +103,7 @@ def rust_notices(destination):
                     for file in extra.iterdir():
                         if file.is_file():archive.write(file,identifier+'/upstream-notices/'+file.name)
         records.append({'name':package['name'],'version':package['version'],'license':package.get('license'),'repository':package.get('repository'),'source_url':source_url,'source_included':'MPL-' in (package.get('license') or ''),'license_files':sorted(set(copied))})
-    (destination/'rust-dependencies.json').write_text(json.dumps(records,indent=2)+'\n')
+    (destination/'rust-dependencies.json').write_text(json.dumps(records,indent=2)+'\n', encoding='utf-8')
     # Rust's standard library is statically linked too. Retain the toolchain's
     # own copyright inventory and license texts instead of treating it as a crate.
     sysroot=Path(subprocess.check_output(['rustc','--print','sysroot'],text=True).strip())
@@ -219,7 +219,7 @@ def build(args):
             shutil.copytree(ROOT/'distribution/licenses/Python',notices/'Python',dirs_exist_ok=True)
         shutil.copy2(ROOT/'distribution/THIRD_PARTY_NOTICES.md',notices/'THIRD_PARTY_NOTICES.md')
         report=audit_tree(package,exe);report.update(platform=platform_id,rust_dependency_notices=count,python_bundled=not args.no_bundle_python,assetstudio_bundled=False,game_files_bundled=False,executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
-        (output/'release-audit.json').write_text(json.dumps(report,indent=2)+'\n')
+        (output/'release-audit.json').write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
         final=output/package.name
         if final.exists():shutil.rmtree(final)
         shutil.copytree(package,final,symlinks=True)

@@ -24,7 +24,7 @@ import urllib.request
 import zipfile
 
 BASE = Path(__file__).resolve().parent
-CATALOG = json.loads((BASE / 'tool-catalog.json').read_text())
+CATALOG = json.loads((BASE / 'tool-catalog.json').read_text(encoding='utf-8-sig'))
 ALLOWED_HOSTS = {'github.com', 'builds.dotnet.microsoft.com', 'api.github.com'}
 
 class SetupError(RuntimeError):
@@ -170,7 +170,7 @@ def environment(dotnet=None):
 def run(command, reporter, log, env=None):
     reporter.check(); log.parent.mkdir(parents=True, exist_ok=True)
     kwargs = {'start_new_session': True} if os.name != 'nt' else {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
-    with log.open('w') as output:
+    with log.open('w', encoding='utf-8') as output:
         process = subprocess.Popen([str(x) for x in command], stdout=output, stderr=subprocess.STDOUT, env=env, **kwargs)
         try:
             while process.poll() is None:
@@ -187,9 +187,9 @@ def run(command, reporter, log, env=None):
                     process.wait()
             raise
     if process.returncode:
-        tail = log.read_text(errors='replace')[-4000:]
+        tail = log.read_text(errors='replace', encoding='utf-8-sig')[-4000:]
         raise SetupError('Tool step failed; log: ' + str(log) + '\n' + tail)
-    return log.read_text(errors='replace')
+    return log.read_text(errors='replace', encoding='utf-8-sig')
 
 def python_ready(python):
     probe = "import sys,numpy,shapely,PIL; assert (3,10)<=sys.version_info[:2]<=(3,13); assert int(shapely.__version__.split('.')[0])>=2; print(sys.executable)"
@@ -257,7 +257,7 @@ def prepare(args, reporter):
     terrain = Path(args.terrain_probe).expanduser().resolve() if getattr(args, 'terrain_probe', None) else resource_root / 'terrain-probe/TerrainProbe.dll'
     # Older packages can still import Mini2; the full-terrain importer reports a missing helper.
     config = dict(terrain_probe=str(terrain) if terrain.is_file() else None, assetstudio=str(asset), dotnet=str(Path(dotnet).resolve()), python=python, rasterizers=str(rasterizers), schema_probe=str(schema), platform=host)
-    output = cache / 'tool-config.json'; temp = output.with_suffix('.tmp'); temp.write_text(json.dumps(config, indent=2)+'\n'); temp.replace(output)
+    output = cache / 'tool-config.json'; temp = output.with_suffix('.tmp'); temp.write_text(json.dumps(config, indent=2)+'\n', encoding='utf-8'); temp.replace(output)
     return dict(event='ready', **config, config_path=str(output))
 
 def parser():

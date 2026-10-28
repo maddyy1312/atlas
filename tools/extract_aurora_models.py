@@ -20,11 +20,11 @@ def geometry(folder, links, state, output):
     assets=index(folder); transforms={};go_transform={};renderers={};filters=[]
     for ident,name,kind,src,path in assets:
         if kind not in ('Transform','MeshFilter','MeshRenderer') or not path:continue
-        doc=json.loads(path.read_text())
+        doc=json.loads(path.read_text(encoding='utf-8-sig'))
         if kind=='Transform':transforms[src,ident]=doc;go_transform[src,doc['m_GameObject']['m_PathID']]=ident
         elif kind=='MeshRenderer':renderers[src,doc['m_GameObject']['m_PathID']]=doc
         else:filters.append((src,doc))
-    files=json.loads((folder/'mesh-index.json').read_text());vertices=[];triangles=[];surface=[];selected=[]
+    files=json.loads((folder/'mesh-index.json').read_text(encoding='utf-8-sig'));vertices=[];triangles=[];surface=[];selected=[]
     wanted=EXPLODED if state=='exploded' else {'starship_crashed'}
     for src,doc in filters:
         ref=doc['m_Mesh'];name=ref.get('Name','')
@@ -38,7 +38,7 @@ def geometry(folder, links, state, output):
         if not mesh.is_file():raise ValueError('Aurora mesh unavailable: '+name)
         materials=renderers[src,go].get('m_Materials',[])
         points=[];uv=[];submesh=-1;base=len(vertices)
-        for line in mesh.read_text().splitlines():
+        for line in mesh.read_text(encoding='utf-8-sig').splitlines():
             parts=line.split()
             if not parts:continue
             if parts[0]=='v':
@@ -124,7 +124,7 @@ def preview(vertices,triangles,binding,folder,output,bounds,canvas=None,finish=T
 
 def extract(a):
     a.output.mkdir(parents=True,exist_ok=True);a.work.mkdir(parents=True,exist_ok=True)
-    catalog=json.loads((a.game/'StreamingAssets/aa/catalog.json').read_text());scene=next(p for p in catalog['m_InternalIds'] if p.lower().endswith('/aurora.unity'))
+    catalog=json.loads((a.game/'StreamingAssets/aa/catalog.json').read_text(encoding='utf-8-sig'));scene=next(p for p in catalog['m_InternalIds'] if p.lower().endswith('/aurora.unity'))
     names=prefab_dependencies(catalog,scene);primary=[n for n in names if n.startswith('aurora.unity_')]
     cache=BundleCache(a.work/'bundles',bundle_dir(a.game),a.assetstudio,a.dotnet,a.game/'Managed',a.schema_probe)
     cache.prepare(primary);view=a.work/'view';doc=cache.view(primary,view);links=source_links(view,doc)
@@ -146,14 +146,14 @@ def extract(a):
             if path is None:raise ValueError('Missing Aurora texture '+str(material))
             name=hashlib.sha256(path.read_bytes()).hexdigest()+'.png';shutil.copy2(path,textures_folder/name);material['texture']=name
         if not any(m.get('texture') for m in binding['materials']):raise ValueError('Aurora has no resolved albedo textures')
-        (textures_folder/(state+'.json')).write_text(json.dumps(binding,separators=(',',':')))
+        (textures_folder/(state+'.json')).write_text(json.dumps(binding,separators=(',',':')), encoding='utf-8')
         projection=preview(vertices,triangles,binding,textures_folder,a.output/(state+'.png'),bounds)
         models[state]=dict(mesh=mesh.name,**projection)
         print(json.dumps(dict(event='aurora-model',message='Prepared '+state+' Aurora model and textures')),flush=True)
-    used={m['texture'] for state in models for m in json.loads((textures_folder/(state+'.json')).read_text())['materials'] if m.get('texture')}
+    used={m['texture'] for state in models for m in json.loads((textures_folder/(state+'.json')).read_text(encoding='utf-8-sig'))['materials'] if m.get('texture')}
     for path in textures_folder.glob('*.png'):
         if path.name not in used:path.unlink()
-    (a.output/'index.json').write_text(json.dumps(dict(schema_version=1,states=models,source='Authored Aurora scene meshes, transforms and base-colour material textures. Static models; animated effects and game shaders are not simulated.'),indent=2))
+    (a.output/'index.json').write_text(json.dumps(dict(schema_version=1,states=models,source='Authored Aurora scene meshes, transforms and base-colour material textures. Static models; animated effects and game shaders are not simulated.'),indent=2), encoding='utf-8')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)

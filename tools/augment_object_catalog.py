@@ -31,7 +31,7 @@ def root_tech(folder,cid):
  return ''
 
 def run():
- meta=json.loads((BASE/'data/metadata.json').read_text());prefabs=database();by_path={v:k for k,v in prefabs.items()}
+ meta=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'));prefabs=database();by_path={v:k for k,v in prefabs.items()}
  original=(BASE/'data/objects.bin').read_bytes();records=list(struct.iter_unpack('<fffII',original));ids={e['id']:i for i,e in enumerate(meta['types'])}
  seen={(r[3],*[round(v,1) for v in r[:3]]) for r in records};lang=w.jsonc(w.GAME/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json');additions=[]
  def add(cid,pos,source,name=None,tech=None,detail=None):
@@ -49,7 +49,7 @@ def run():
   records.append((*pos,entity,meta['sources'].index(source)));seen.add(key)
   additions.append({'entity_id':cid,'name':meta['types'][entity]['name'],'position_xyz':pos,'source':source,'detail':detail})
  # These sites were already recovered from full root-prefab transformation chains.
- for site in json.loads((BASE/'data/overlay-sites.json').read_text())['sites']:
+ for site in json.loads((BASE/'data/overlay-sites.json').read_text(encoding='utf-8-sig'))['sites']:
   if site['kind'] in ['PDA','DataBox']:
    add(by_path[site['prefab']],site['position_xyz'],site['source'],site['name'],detail={'site_id':site['id'],'kind':site['kind'],'properties':site['properties']})
  # The placed orange tablet is a dedicated prefab, not the craftable version.
@@ -85,9 +85,9 @@ def run():
      if n:ingest(b[p:p+n],src)
      p+=n
    assert p==len(b)
- (BASE/'data/metadata.json').write_text(json.dumps(meta,indent=2)+'\n');(BASE/'data/objects.bin').write_bytes(b''.join(struct.pack('<fffII',*r) for r in records))
+ (BASE/'data/metadata.json').write_text(json.dumps(meta,indent=2)+'\n', encoding='utf-8');(BASE/'data/objects.bin').write_bytes(b''.join(struct.pack('<fffII',*r) for r in records))
  report_path=BASE/'evidence/catalog-augmentation.json'
- previous=json.loads(report_path.read_text())['placements'] if report_path.exists() else []
+ previous=json.loads(report_path.read_text(encoding='utf-8-sig'))['placements'] if report_path.exists() else []
  report={'method':'Expand previously extracted PDA/data-box prefab placeholders and the actual Deep Grand Reef orange tablet placeholder through serialized transforms. Original type and placement indices retained.','placements':previous+additions,'game_sources_sha256':{str(w.GAME/'StreamingAssets/SNUnmanagedData/prefabs.db'):hashlib.sha256((w.GAME/'StreamingAssets/SNUnmanagedData/prefabs.db').read_bytes()).hexdigest()}}
- report_path.write_text(json.dumps(report,indent=2)+'\n');print('Added',len(additions),'placements; types',len(meta['types']),'placements',len(records));print([a for a in additions if a['entity_id']==tablet])
+ report_path.write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8');print('Added',len(additions),'placements; types',len(meta['types']),'placements',len(records));print([a for a in additions if a['entity_id']==tablet])
 if __name__=='__main__':run()

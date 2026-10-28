@@ -271,11 +271,11 @@ def localized_json(path):
 def metadata_labels(data_dir):
     labels = {}
     if data_dir and (Path(data_dir) / 'metadata.json').is_file():
-        metadata = json.loads((Path(data_dir) / 'metadata.json').read_text())
+        metadata = json.loads((Path(data_dir) / 'metadata.json').read_text(encoding='utf-8-sig'))
         labels = {item['id']: item for item in metadata.get('types', [])}
         index_path = Path(data_dir) / 'entity-identifiers.json'
         if index_path.is_file():
-            for class_id, item in json.loads(index_path.read_text()).items():
+            for class_id, item in json.loads(index_path.read_text(encoding='utf-8-sig')).items():
                 labels.setdefault(class_id, {'name': item.get('tech_name') or class_id,
                                              'tech': item.get('tech_name') or '', 'prefab': ''})
     # WorldEntityInfo only indexes spawnable objects. Inventory-only prefabs
@@ -283,7 +283,7 @@ def metadata_labels(data_dir):
     manifest = Path(data_dir) / 'manifest.json' if data_dir else None
     if manifest and manifest.is_file():
         try:
-            game = Path(json.loads(manifest.read_text())['source_game'])
+            game = Path(json.loads(manifest.read_text(encoding='utf-8-sig'))['source_game'])
             catalog = game / 'StreamingAssets/SNUnmanagedData/prefabs.db'
             language = game / 'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json'
             if catalog.is_file() and language.is_file():
@@ -479,7 +479,7 @@ def read_save(folder, data_dir=None):
                                           'object_kind': kind, 'position': position, 'inventory': own_inventory,
                                           'inventory_status': inventory_status})
     if data_dir and (Path(data_dir) / 'aurora-hazards.json').is_file() and result.get('radiation'):
-        hazards = json.loads((Path(data_dir) / 'aurora-hazards.json').read_text())
+        hazards = json.loads((Path(data_dir) / 'aurora-hazards.json').read_text(encoding='utf-8-sig'))
         result['radiation']['position'] = hazards.get('radiation', {}).get('center_xyz', result['radiation']['position'])
     coverage['partial'] = bool(coverage['skipped_records'] or coverage['unresolved_positions'])
     if coverage['partial']:

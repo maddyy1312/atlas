@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 # This catalog mirrors distribution/data-sections.json, which the Rust manager embeds.
 # Keep keys, groups, prerequisites, and owned files aligned across both consumers.
-CATALOG=json.loads((Path(__file__).resolve().parents[1]/'distribution/data-sections.json').read_text())
+CATALOG=json.loads((Path(__file__).resolve().parents[1]/'distribution/data-sections.json').read_text(encoding='utf-8-sig'))
 GROUPS={'map':'Map','crafting':'Crafting','encyclopedia':'Encyclopedia','events':'Events','base planning':'Base Planning'}
 # Use the authored ownership catalog as the single source of truth for import and deletion boundaries.
 def selected(key):
@@ -15,7 +15,7 @@ def selected(key):
 def files(key):return [name for part in selected(key) for name in part['files']]
 def read(root,name,default=None):
  file=root/name
- return json.loads(file.read_text()) if file.is_file() else default
+ return json.loads(file.read_text(encoding='utf-8-sig')) if file.is_file() else default
 def icon_index(root):
  index=read(root,'crafting-icons.json')
  if index is not None:return index
@@ -27,7 +27,7 @@ def apply_icons(items,index,root):
   if value and (root/value).is_file():item['icon']=value
  return items
 def audio_index(doc):
- return dict(tracks={e['id']:{k:e[k] for k in ['audio','unavailable_audio'] if k in e} for e in doc['events']},extra_events=[{k:v for k,v in e.items() if k not in ['audio','unavailable_audio']} for e in doc['events'] if e['id'].startswith(('runtime:','music:')) or ' @' in e.get('source','')],media_version=doc.get('media_version',0))
+ return dict(tracks={e['id']:{k:e[k] for k in ['audio','unavailable_audio'] if k in e} for e in doc['events']},extra_events=[{k:v for k,v in e.items() if k not in ['audio','unavailable_audio']} for e in doc['events'] if e['id'].startswith(('runtime:','music:','bank-audio:')) or ' @' in e.get('source','')],media_version=doc.get('media_version',0))
 # Reconnect optional media to event records without requiring the event text to be extracted again.
 def apply_audio(doc,index,root):
  ids={e['id'] for e in doc['events']}

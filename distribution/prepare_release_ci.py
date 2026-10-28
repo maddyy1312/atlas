@@ -17,7 +17,7 @@ from bootstrap_tools import CATALOG, Reporter, download, unpack
 ROOT = Path(__file__).resolve().parents[1]
 
 def main():
-    manifest = json.loads((ROOT / 'distribution/build-tools.json').read_text())
+    manifest = json.loads((ROOT / 'distribution/build-tools.json').read_text(encoding='utf-8-sig'))
     for relative, expected in manifest['source_sha256'].items():
         if hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() != expected:
             raise RuntimeError('Rebuild and publish TerrainProbe after modifying ' + relative)
@@ -44,7 +44,7 @@ def main():
     subprocess.run(['dotnet', 'publish', str(ROOT / 'importer/SchemaProbe/SchemaProbe.csproj'),
                     '-c', 'Release', '-o', str(tools / 'schema-probe'),
                     '-p:MonoCecilPath=' + str(cecil[0])], check=True)
-    version = __import__('tomllib').loads((ROOT / 'Cargo.toml').read_text())['package']['version']
+    version = __import__('tomllib').loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8-sig'))['package']['version']
     import os
     if os.environ['RELEASE_TAG'] != 'v' + version:
         raise RuntimeError('Release tag must match Cargo.toml version v' + version)

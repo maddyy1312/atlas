@@ -10,8 +10,8 @@ from pathlib import Path
 from game_layout import game_root,bundle_dir,find_bundle,dotnet
 import json,re,xml.etree.ElementTree as ET,collections,hashlib
 BASE=Path(__file__).resolve().parents[1];ROOT=BASE
-META=json.loads((BASE/'data/metadata.json').read_text());GAME=game_root()
-ENUM={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(),re.M)}
+META=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'));GAME=game_root()
+ENUM={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(encoding='utf-8-sig'),re.M)}
 IDS={v:k for k,v in ENUM.items()}
 def clean_json(s):
  return re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],s)
@@ -39,7 +39,7 @@ def add(d,k,v):
  elif v not in d[k].split(' / '):d[k]+=' / '+v
 BYTECH={};BYENTITY={};EVIDENCE={};used=set()
 # Scanner mapping is serialized PDAData, not a guessed default.
-pda=ROOT/'work/main-scene/PDAData.txt';used.add(pda);s=pda.read_text();section=s.split('\tList`1 scanner\n')[1].split('\n\tList`1 ')[0]
+pda=ROOT/'work/main-scene/PDAData.txt';used.add(pda);s=pda.read_text(encoding='utf-8-sig');section=s.split('\tList`1 scanner\n')[1].split('\n\tList`1 ')[0]
 for block in re.split(r'\n\t\t\t\[\d+\]\n',section)[1:]:
  vals={k:v for k,v in re.findall(r'^\t\t\t\t\w+ (\w+) = (.*)$',block,re.M)}
  tech=ENUM[int(vals['key'])];d=BYTECH.setdefault(tech,{})
@@ -48,7 +48,7 @@ for block in re.split(r'\n\t\t\t\[\d+\]\n',section)[1:]:
   add(d,'Fragments to unlock',int(vals['totalFragments']));add(d,'Blueprint unlocked',name(int(vals['blueprint'])))
  if vals.get('encyclopedia','""')!='""':add(d,'Encyclopedia entry',json.loads(vals['encyclopedia']))
 # TechData explicitly provided non-default properties.
-p=ROOT/'work/inspection/textassets/TechData.txt';used.add(p);s=p.read_text();s=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],s)
+p=ROOT/'work/inspection/textassets/TechData.txt';used.add(p);s=p.read_text(encoding='utf-8-sig');s=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],s)
 techdata=json.loads(s,strict=False)['entries']
 for e in techdata:
  tech=ENUM.get(e['techType']);d=BYTECH.setdefault(tech,{})
@@ -76,7 +76,7 @@ STATS={
 for entity in META['types']:
  stem=Path(entity['prefab']).stem.lower();folder=ROOT/'work/capability-prefabs'/stem
  if not folder.exists():continue
- files=list(folder.rglob('*.txt'));parsed=[(p,p.read_text(errors='replace')) for p in files]
+ files=list(folder.rglob('*.txt'));parsed=[(p,p.read_text(errors='replace', encoding='utf-8-sig')) for p in files]
  # Full prefab dumps also contain JSON MonoScript/native objects with matching names.
  parsed=[(p,s) for p,s in parsed if not s.lstrip().startswith('{')]
  xml=folder/'assets.xml';lookup={}
@@ -124,14 +124,14 @@ for entity in META['types']:
 BYTECH={k:v for k,v in BYTECH.items() if v}
 manifest={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(used)}
 result={'by_entity':BYENTITY,'by_tech':BYTECH,'provenance':{'method':'Local game AssetStudio MonoBehaviour dumps with supplied Managed assemblies; PDAData scanner table and TechData text table. No web data.','limits':['Serialized prefab defaults, not live-save state. Damage can be modified by target, difficulty, scripted attacks or runtime conditions.','Some bundles lack local health-data references; unknown values are omitted.','Outcrop chance parameters are sequential PlayerEntropy tests, not independent normalized drop percentages.','Deposit totals use exported mesh-piece count and integer Random.Range upper-exclusive bounds; resource spawn restrictions may reduce actual collected yield.','Generic qualified component settings retain their game field meaning. Nested attack components may be included.']}}
-(BASE/'data/tech-info.json').write_text(json.dumps(result,indent=2)+'\n')
-bundle_map=json.loads((ROOT/'work/tech-bundles.json').read_text())
+(BASE/'data/tech-info.json').write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8')
+bundle_map=json.loads((ROOT/'work/tech-bundles.json').read_text(encoding='utf-8-sig'))
 relevant={Path(e['prefab']).stem.lower() for e in META['types'] if e['id'] in BYENTITY}
 paths={Path(bundle_map[stem]) for stem in relevant if stem in bundle_map}
 paths.update([GAME/'Managed/Assembly-CSharp.dll',GAME/'resources.assets',find_bundle(GAME,'main.unity_')])
 counts={'entities':len(BYENTITY),'tech_types':len(BYTECH),'source_dumps':len(manifest),'selected_prefab_bundles':len(bundle_map),'properties':sum(map(len,BYENTITY.values()))+sum(map(len,BYTECH.values())),'health_records':sum('Health' in v for v in BYENTITY.values()),'deposit_records':sum('Whole deposit yield' in v for v in BYENTITY.values()),'outcrop_records':sum('Possible drops' in v for v in BYENTITY.values()),'scanner_records':sum('Scan time (s)' in v for v in BYTECH.values())}
 game_hashes={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
-(BASE/'evidence/tech-info-extraction.json').write_text(json.dumps({'counts':counts,'sources_sha256':manifest,'game_sources_sha256':game_hashes,'entities':EVIDENCE},indent=2)+'\n')
+(BASE/'evidence/tech-info-extraction.json').write_text(json.dumps({'counts':counts,'sources_sha256':manifest,'game_sources_sha256':game_hashes,'entities':EVIDENCE},indent=2)+'\n', encoding='utf-8')
 print('Entities',len(BYENTITY),'TechTypes',len(BYTECH),'properties',sum(map(len,BYENTITY.values()))+sum(map(len,BYTECH.values())))
 for tech in ('Peeper','Stalker','LimestoneChunk','SandstoneChunk','DrillableTitanium'):
  e=next(e for e in META['types'] if e['tech']==tech);print(tech,BYTECH.get(tech),BYENTITY.get(e['id']))

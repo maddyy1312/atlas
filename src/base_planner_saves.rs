@@ -34,6 +34,8 @@ pub(super) struct Library {
     files: Vec<PathBuf>,
     save: Option<SaveDraft>,
     load: Option<LoadDraft>,
+    rename: Option<(PathBuf, String)>,
+    delete: Option<PathBuf>,
     status: Option<String>,
 }
 impl Library {
@@ -43,15 +45,21 @@ impl Library {
             files: Vec::new(),
             save: None,
             load: None,
+            rename: None,
+            delete: None,
             status: None,
         };
         // Seed only on first use. Never replace a user's copy of the example.
         let seed = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(&library.folder)?;
+            let marker = library.folder.join(".examples-initialized");
+            if marker.exists() {
+                return Ok(());
+            }
             let path = library
                 .folder
                 .join("Performance Benchmark - 972 components.json");
-            match std::fs::OpenOptions::new()
+            let result = match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(path)
@@ -59,7 +67,9 @@ impl Library {
                 Ok(mut file) => file.write_all(BENCHMARK.as_bytes()),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
                 Err(error) => Err(error),
-            }
+            };
+            result?;
+            std::fs::write(marker, b"1")
         })();
         if let Err(error) = seed {
             library.status = Some(format!("Cannot prepare plan saves: {error}"));
@@ -75,6 +85,14 @@ impl Library {
                     .map(|e| e.path())
                     .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "json"))
                     .collect();
+                // Preserve access to a workspace saved by older versions,
+                // without loading or rewriting it automatically.
+                if let Some(parent) = self.folder.parent() {
+                    let legacy = parent.join("base-plan.json");
+                    if legacy.is_file() {
+                        self.files.push(legacy);
+                    }
+                }
                 self.files.sort();
             }
             Err(error) => self.status = Some(format!("Cannot list saved plans: {error}")),
@@ -132,7 +150,7 @@ impl Library {
         }
         Err("Too many saved plans with that name.".into())
     }
-    fn open(&mut self, path: &Path) -> Result<(), String> {
+    fn read_plan(path: &Path) -> Result<(String, Plan), String> {
         let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
         if metadata.len() > MAX_SAVE_BYTES {
             return Err("This plan exceeds the 64 MB limit.".into());
@@ -161,6 +179,10 @@ impl Library {
             )
         };
         validate(&plan)?;
+        Ok((name, plan))
+    }
+    fn open(&mut self, path: &Path) -> Result<(), String> {
+        let (name, plan) = Self::read_plan(path)?;
         self.load = Some(LoadDraft {
             name,
             plan,
@@ -168,6 +190,49 @@ impl Library {
         });
         Ok(())
     }
+    fn rename_file(&mut self, path: &Path, name: &str) -> Result<(), String> {
+        if path.file_stem().is_some_and(|stem| stem == name.trim()) {
+            return Ok(());
+        }
+        let (_, plan) = Self::read_plan(path)?;
+        // Create and flush the renamed copy before removing the original. The
+        // save writer reserves a unique filename, so existing plans stay intact.
+        let renamed = self.write_save(name, &plan)?;
+        if let Err(error) = std::fs::remove_file(path) {
+            let _ = std::fs::remove_file(&renamed);
+            return Err(error.to_string());
+        }
+        self.load = None;
+        self.refresh();
+        Ok(())
+    }
+}
+
+/// Draw icons with lines so they work without platform-dependent emoji fonts.
+fn plan_icon(ui: &mut egui::Ui, trash: bool) -> egui::Response {
+    let response = ui.add_sized([22., 22.], egui::Button::new(""));
+    let c = response.rect.center();
+    let stroke = egui::Stroke::new(1.4_f32, ui.visuals().text_color());
+    let line = |a: [f32; 2], b: [f32; 2]| {
+        ui.painter().line_segment(
+            [c + egui::vec2(a[0], a[1]), c + egui::vec2(b[0], b[1])],
+            stroke,
+        );
+    };
+    if trash {
+        line([-6., -4.], [6., -4.]);
+        line([-2., -7.], [2., -7.]);
+        line([-5., -2.], [-4., 6.]);
+        line([-4., 6.], [4., 6.]);
+        line([4., 6.], [5., -2.]);
+        line([-1.5, -1.], [-1.5, 4.]);
+        line([1.5, -1.], [1.5, 4.]);
+    } else {
+        line([0., -6.], [0., 6.]);
+        line([-3., -6.], [3., -6.]);
+        line([-3., 6.], [3., 6.]);
+    }
+    response
 }
 
 fn validate(plan: &Plan) -> Result<(), String> {
@@ -301,12 +366,44 @@ impl Planner {
                     .max_height(180.)
                     .show(ui, |ui| {
                         for path in self.library.files.clone() {
-                            let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                            if ui.selectable_label(false, name).clicked() {
-                                if let Err(error) = self.library.open(&path) {
-                                    self.library.status = Some(error);
-                                }
-                            }
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if plan_icon(ui, true)
+                                            .on_hover_text("Delete plan")
+                                            .clicked()
+                                        {
+                                            self.library.delete = Some(path.clone());
+                                        }
+                                        if plan_icon(ui, false)
+                                            .on_hover_text("Rename plan")
+                                            .clicked()
+                                        {
+                                            self.library.rename = Some((
+                                                path.clone(),
+                                                path.file_stem()
+                                                    .unwrap_or_default()
+                                                    .to_string_lossy()
+                                                    .into_owned(),
+                                            ));
+                                        }
+                                        let name =
+                                            path.file_stem().unwrap_or_default().to_string_lossy();
+                                        if ui
+                                            .add_sized(
+                                                [ui.available_width(), 20.],
+                                                egui::Button::selectable(false, name),
+                                            )
+                                            .clicked()
+                                        {
+                                            if let Err(error) = self.library.open(&path) {
+                                                self.library.status = Some(error);
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                         }
                     });
                 if let Some(status) = &self.library.status {
@@ -332,11 +429,6 @@ impl Planner {
         });
         incoming.disabled_partitions.extend(suspended);
         if replace {
-            // Preserve the replaced workspace as a recoverable library save.
-            if !self.plan.placements.is_empty() {
-                self.library
-                    .write_save("Before replacement", &self.snapshot(None))?;
-            }
             self.plan = incoming;
         } else {
             let mut remap = BTreeMap::new();
@@ -388,9 +480,8 @@ impl Planner {
                 p.id = remap[&p.id];
                 p.base_id = if p.base_id == 0 { 0 } else { remap[&p.base_id] };
                 p.position[0] += offset;
-                if self.plan.charge_all
-                    && rules::find_piece(&self.data.pieces, &p.tech)
-                        .is_some_and(|p| crate::base_planner_energy::is_charger(p.key()))
+                if rules::find_piece(&self.data.pieces, &p.tech)
+                    .is_some_and(|p| crate::base_planner_energy::is_charger(p.key()))
                 {
                     p.charging = true;
                 }
@@ -402,7 +493,7 @@ impl Planner {
             {
                 a.id = remap[&a.id];
                 a.parent_id = remap[&a.parent_id];
-                if self.plan.charge_all && crate::base_planner_energy::is_charger(&a.tech) {
+                if crate::base_planner_energy::is_charger(&a.tech) {
                     a.charging = true;
                 }
             }
@@ -446,6 +537,69 @@ impl Planner {
     }
 
     pub(super) fn saved_plan_windows(&mut self, ctx: &egui::Context) {
+        if let Some((path, mut name)) = self.library.rename.take() {
+            let mut open = true;
+            let mut apply = false;
+            let mut cancel = false;
+            egui::Window::new("Rename base plan")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut name).char_limit(100));
+                    ui.horizontal(|ui| {
+                        apply = ui
+                            .add_enabled(!name.trim().is_empty(), egui::Button::new("Rename"))
+                            .clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+            if apply {
+                match self.library.rename_file(&path, &name) {
+                    Ok(()) => self.library.status = Some("Renamed plan.".into()),
+                    Err(error) => {
+                        self.library.status = Some(error);
+                        self.library.rename = Some((path, name));
+                    }
+                }
+            } else if open && !cancel {
+                self.library.rename = Some((path, name));
+            }
+        }
+        if let Some(path) = self.library.delete.take() {
+            let mut open = true;
+            let mut remove = false;
+            let mut cancel = false;
+            egui::Window::new("Delete base plan?")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Delete {}?",
+                        path.file_stem().unwrap_or_default().to_string_lossy()
+                    ));
+                    ui.horizontal(|ui| {
+                        remove = ui.button("Delete").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+            if remove {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        self.library.load = None;
+                        self.library.status = Some("Deleted plan.".into());
+                        self.library.refresh();
+                    }
+                    Err(error) => {
+                        self.library.status = Some(format!("Cannot delete plan: {error}"))
+                    }
+                }
+            } else if open && !cancel {
+                self.library.delete = Some(path);
+            }
+        }
+
         if let Some(mut draft) = self.library.save.take() {
             let mut open = true;
             let mut save = false;
@@ -519,7 +673,7 @@ impl Planner {
                             }
                         });
                     ui.weak("Adding places the loaded bases beside the current plan.");
-                    ui.weak("Replacing saves a backup of the current plan first.");
+                    ui.weak("Replacing discards unsaved changes to the current plan.");
                     ui.horizontal(|ui| {
                         if ui.button("Add to current plan").clicked() {
                             action = Some(false);

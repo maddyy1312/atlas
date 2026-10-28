@@ -94,6 +94,7 @@ enum Message {
     Log(String),
     Progress(f32),
     ProgressUnknown,
+    Scripts(serde_json::Value),
     Folder(Option<String>),
     Finished(Result<(), String>),
 }
@@ -221,6 +222,7 @@ pub struct Setup {
     pub back_requested: bool,
     started: Option<std::time::Instant>,
     progress: f32,
+    scripts: Option<serde_json::Value>,
 }
 impl Setup {
     pub fn new(error: Option<String>) -> Self {
@@ -271,6 +273,7 @@ impl Setup {
             back_requested: false,
             started: None,
             progress: 0.,
+            scripts: None,
         }
     }
     pub fn encyclopedia_import() -> Self {
@@ -395,6 +398,14 @@ impl Setup {
         }
     }
     fn push(&mut self, line: String) {
+        // A wrapper may forward a telemetry line as a log message. Keep that
+        // compatibility path out of the visible log too.
+        if let Ok(event) = serde_json::from_str::<serde_json::Value>(line.trim())
+            && event.get("event").and_then(serde_json::Value::as_str) == Some("script-progress")
+        {
+            self.scripts = Some(event);
+            return;
+        }
         if self.logs.len() >= 300 {
             self.logs.pop_front();
         }
@@ -403,7 +414,9 @@ impl Setup {
     pub fn poll(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
+                Message::Scripts(value) => self.scripts = Some(value),
                 Message::Started => {
+                    self.scripts = None;
                     self.queued = false;
                     self.started = Some(std::time::Instant::now());
                     self.progress = 0.;
@@ -530,6 +543,43 @@ impl Setup {
             String::new()
         };
         format!("{status} · {title}{eta}")
+    }
+    pub fn overall_progress_ui(&self, ui: &mut egui::Ui) {
+        if !self.running && self.scripts.is_none() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Overall import");
+            if let Some(value) = &self.scripts {
+                let fraction = value["script_progress"].as_f64().unwrap_or(0.) as f32;
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(180.)
+                        .show_percentage(),
+                );
+                ui.label(format!(
+                    "Script {} / {}",
+                    value["script_index"], value["script_total"]
+                ));
+                if fraction >= 1. {
+                    ui.weak("Complete");
+                } else if let Some(seconds) = value["remaining_seconds"]
+                    .as_f64()
+                    .filter(|s| s.is_finite())
+                {
+                    ui.weak(format!("~{} remaining", crate::estimates::time(seconds)));
+                } else {
+                    ui.weak("Estimating time remaining…");
+                }
+            } else {
+                ui.add(
+                    egui::ProgressBar::new(0.)
+                        .animate(self.running)
+                        .desired_width(180.)
+                        .text("Preparing…"),
+                );
+            }
+        });
     }
     pub fn footer(&self) -> (String, f32, String, String) {
         let label = self.label();
@@ -679,6 +729,7 @@ impl Setup {
 
                 });
                 if self.running {
+                    self.overall_progress_ui(ui);
                     if let Some(started) = self.started {
                         if self.progress.is_finite() {
                             ui.label(format!("Current step: {}",crate::estimates::remaining(started, self.progress)));
@@ -704,10 +755,24 @@ impl Setup {
     }
 }
 // Forward worker progress and cancellation without blocking the UI thread.
+/// Route script telemetry separately: it must never become user-facing log text.
+fn send_script_progress(event: &serde_json::Value, tx: &mpsc::Sender<Message>) -> bool {
+    if event.get("event").and_then(serde_json::Value::as_str) != Some("script-progress") {
+        return false;
+    }
+    let _ = tx.send(Message::Scripts(event.clone()));
+    true
+}
+
 fn run_command(
     command: &mut Command,
     tx: &mpsc::Sender<Message>,
 ) -> Result<Vec<serde_json::Value>, String> {
+    // Python's Windows locale can be cp1252. Every worker and its children
+    // must agree with Rust's UTF-8 JSON/log readers.
+    command
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -726,6 +791,9 @@ fn run_command(
     let mut events = vec![];
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+            if send_script_progress(&event, tx) {
+                continue;
+            }
             let message = event
                 .get("message")
                 .and_then(|v| v.as_str())
@@ -1171,4 +1239,33 @@ fn section_estimate(key: &str) -> (f64, f64) {
         _ => (25., 60.),
     };
     (mb * 1_048_576., seconds)
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_script_log_updates_overall_bar_without_visible_json() {
+        let mut setup = Setup::new(None);
+        setup.push(r#"{"event":"script-progress","script_index":2,"script_total":3,"script_progress":0.38}"#.into());
+        assert!(setup.logs.is_empty());
+        assert_eq!(setup.scripts.as_ref().unwrap()["script_total"], 3);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn importer_script_event_updates_overall_bar_without_logging_json() {
+        let (tx, rx) = mpsc::channel();
+        let mut command = Command::new("python3");
+        command.args(["-c", r#"import json
+print(json.dumps({"event":"script-progress","script_index":2,"script_completed":1,"script_total":3,"script_progress":0.38446601941747577,"script_name":"extract_encyclopedia_prefabs.py","remaining_seconds":38.745381635664884}))
+print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15}))
+"#]);
+        run_command(&mut command, &tx).unwrap();
+        let messages: Vec<_> = rx.try_iter().collect();
+        assert!(messages.iter().any(|m| matches!(m, Message::Scripts(v) if v["script_index"] == 2 && v["script_total"] == 3)));
+        assert!(messages.iter().any(|m| matches!(m, Message::Progress(v) if (*v-0.15).abs()<0.001)));
+        assert!(!messages.iter().any(|m| matches!(m, Message::Log(line) if line.contains("script-progress"))));
+    }
 }

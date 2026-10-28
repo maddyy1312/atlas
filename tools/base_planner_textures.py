@@ -48,14 +48,14 @@ def write_bindings(model: Path, appearance: dict, bundles=(), source_folder=None
         for material in doc.get('materials',[]):
             source=sources.get((material.get('material_source'),str(material.get('material_id'))))
             if source:
-                original=json.loads(source.read_text())
+                original=json.loads(source.read_text(encoding='utf-8-sig'))
                 floats={row['Key']:row['Value'] for row in original.get('m_SavedProperties',{}).get('m_Floats',[])}
                 value=int(floats.get('_MyCullVariable',floats.get('_Cull',2)))
                 if value not in (0,1,2):raise ValueError('Unsupported planner material culling mode')
                 material['cull_mode']=value
     doc['bundles']=sorted(set(bundles)|set(doc.get('bundles',[])))
     doc['mesh_sha256']=hashlib.sha256(model.read_bytes()).hexdigest()
-    model.with_suffix('.materials.json').write_text(json.dumps(doc,separators=(',',':'))+'\n')
+    model.with_suffix('.materials.json').write_text(json.dumps(doc,separators=(',',':'))+'\n', encoding='utf-8')
 
 
 def combine_materials(parts, model: Path):
@@ -73,7 +73,7 @@ def combine_materials(parts, model: Path):
         if raw[:8]!=b'ATLAS3D1' or len(raw)<40:raise ValueError('Invalid planner part geometry')
         count=struct.unpack_from('<II',raw,8)[1]
         binding=source.with_suffix('.materials.json')
-        doc=json.loads(binding.read_text()) if binding.is_file() else None
+        doc=json.loads(binding.read_text(encoding='utf-8-sig')) if binding.is_file() else None
         if doc and doc.get('mesh_sha256')!=hashlib.sha256(raw).hexdigest():
             raise ValueError('Planner material binding does not match its model: '+str(source))
         if doc:
@@ -110,7 +110,7 @@ def export_textures(args, output: Path, work: Path):
     for path in sorted(model_root.rglob('*.materials.json')):
         model=path.with_name(path.name.removesuffix('.materials.json')+'.bin')
         if not model.is_file():continue
-        doc=json.loads(path.read_text())
+        doc=json.loads(path.read_text(encoding='utf-8-sig'))
         if doc.get('unresolved'):raise ValueError('Unresolved planner material references; rebuild source bindings: '+str(model))
         if doc.get('mesh_sha256')!=hashlib.sha256(model.read_bytes()).hexdigest():
             raise ValueError('Planner material binding does not match model: '+str(model))
@@ -131,7 +131,7 @@ def export_textures(args, output: Path, work: Path):
         for material in doc.get('materials',[]):
             original=source_materials.get((material.get('material_source'),str(material.get('material_id'))))
             if original:
-                floats={row['Key']:row['Value'] for row in json.loads(original.read_text()).get('m_SavedProperties',{}).get('m_Floats',[])}
+                floats={row['Key']:row['Value'] for row in json.loads(original.read_text(encoding='utf-8-sig')).get('m_SavedProperties',{}).get('m_Floats',[])}
                 value=int(floats.get('_MyCullVariable',floats.get('_Cull',2)))
                 if value not in (0,1,2):raise ValueError('Unsupported planner material culling mode')
                 material['cull_mode']=value
@@ -152,7 +152,7 @@ def export_textures(args, output: Path, work: Path):
         doc.pop('bundles',None)
         for material in doc.get('materials',[]):
             for field in ('texture_source','texture_id','material_source','material_id'):material.pop(field,None)
-        (texture_root/(model.stem+'.json')).write_text(json.dumps(doc,separators=(',',':'))+'\n')
+        (texture_root/(model.stem+'.json')).write_text(json.dumps(doc,separators=(',',':'))+'\n', encoding='utf-8')
         print(json.dumps(dict(event='base-planner-texture',completed=completed,total=len(docs))),flush=True)
     print(json.dumps(dict(event='base-planner-textures',models=len(docs),textures=texture_count)),flush=True)
     return dict(models=len(docs),textures=texture_count)

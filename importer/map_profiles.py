@@ -4,7 +4,7 @@ import hashlib,json,os,shutil,time,uuid
 from pathlib import Path
 import data_sections as sections
 
-OPTIONS=json.loads((Path(__file__).resolve().parents[1]/'distribution/map-import-options.json').read_text())
+OPTIONS=json.loads((Path(__file__).resolve().parents[1]/'distribution/map-import-options.json').read_text(encoding='utf-8-sig'))
 BY_ID={option['id']:option for option in OPTIONS}
 SEED=('metadata.json','biomes.bin','slots.bin','cave-batches.json')
 MAP_FILES=('metadata.json','biomes.bin',*sections.files('terrain'))
@@ -22,7 +22,7 @@ def status(root):
  for option in OPTIONS:
   item=dict(option,mesh_ready=False,textures_ready=False,bytes=0,mesh_bytes=0,textures_bytes=0)
   try:
-   saved=json.loads((root/'map-imports'/option['id']/'profile.json').read_text())
+   saved=json.loads((root/'map-imports'/option['id']/'profile.json').read_text(encoding='utf-8-sig'))
    if saved.get('id')==option['id']:item.update({k:v for k,v in saved.items() if k not in option})
   except (OSError,ValueError,TypeError):pass
   result.append(item)
@@ -49,7 +49,7 @@ def describe(folder,option,fingerprint=None):
   if 'terrain-colours' in p.relative_to(folder).parts:texture_bytes+=size
   else:mesh_bytes+=size
  doc=dict(option,version=1,mesh_ready=(folder/'mesh3d/index.json').is_file(),textures_ready=(folder/'terrain-colours/index.json').is_file(),bytes=total,mesh_bytes=mesh_bytes,textures_bytes=texture_bytes,updated_at=time.time(),source_fingerprint=fingerprint)
- (folder/'profile.json').write_text(json.dumps(doc,indent=2)+'\n')
+ (folder/'profile.json').write_text(json.dumps(doc,indent=2)+'\n', encoding='utf-8')
  return doc
 
 def delete(root,identity,part='all'):
@@ -64,7 +64,7 @@ def delete(root,identity,part='all'):
   try:
    shutil.copytree(target,stage)
    shutil.rmtree(stage/'terrain-colours',ignore_errors=True)
-   previous=json.loads((stage/'profile.json').read_text())
+   previous=json.loads((stage/'profile.json').read_text(encoding='utf-8-sig'))
    describe(stage,option,previous.get('source_fingerprint'));activate(stage,target)
   finally:
    if stage.exists():shutil.rmtree(stage)
@@ -89,7 +89,7 @@ def execute(importer,identity,part='all',action='import'):
   importer.args.terrain_source=option['source'];importer.args.terrain_resolution=option['raster_resolution'];importer.args.mesh_detail=option['cell_metres'];importer.args.tiled_mesh=True
   target=core/'map-imports'/option['id'];safe_tree(target)
   previous={}
-  if (target/'profile.json').is_file():previous=json.loads((target/'profile.json').read_text())
+  if (target/'profile.json').is_file():previous=json.loads((target/'profile.json').read_text(encoding='utf-8-sig'))
   if previous.get('source_fingerprint') not in (None,fingerprint):raise ValueError('This profile belongs to another game installation; delete it before importing from this installation.')
   want_mesh=part in ('all','mesh') and (action=='reimport' or not previous.get('mesh_ready'))
   want_textures=part in ('all','textures') and (action=='reimport' or not previous.get('textures_ready') or want_mesh)
@@ -129,7 +129,7 @@ def execute(importer,identity,part='all',action='import'):
 def compress_tiles(folder):
  import zlib
  index_path=folder/'index.json'
- doc=json.loads(index_path.read_text())
+ doc=json.loads(index_path.read_text(encoding='utf-8-sig'))
  for tile in doc.get('tiles',[]):
   name=tile.get('file')
   if not name or tile.get('compression')=='zlib':continue
@@ -138,4 +138,4 @@ def compress_tiles(folder):
   destination=source.with_suffix('.bin.z')
   destination.write_bytes(zlib.compress(source.read_bytes(),1));source.unlink()
   tile['file']=destination.relative_to(folder).as_posix();tile['compression']='zlib'
- index_path.write_text(json.dumps(doc,indent=2)+'\n')
+ index_path.write_text(json.dumps(doc,indent=2)+'\n', encoding='utf-8')

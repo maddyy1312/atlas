@@ -32,7 +32,7 @@ def entries_from_dump(text):
 # Join authored category paths, localized text, and image references by entry identifier.
 def extract(dump,textures,language,output):
  from PIL import Image
- lang=jsonc(language);text=dump.read_text().replace('\r\n','\n');records=entries_from_dump(text)
+ lang=jsonc(language);text=dump.read_text(encoding='utf-8-sig').replace('\r\n','\n');records=entries_from_dump(text)
  sources=[a.findtext('Source') for a in ET.parse(dump.parent/'assets.xml').findall('Asset') if a.findtext('Name')=='PDAData']
  if len(set(sources))!=1:raise ValueError('Expected one PDAData serialized source')
  index={}
@@ -59,7 +59,7 @@ def extract(dump,textures,language,output):
    shutil.copy2(source,output/relative);entry['image']=relative
   entries.append(entry)
  result=dict(schema_version=1,language='English',entries=entries)
- (output/'encyclopedia.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+ (output/'encyclopedia.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n', encoding='utf-8')
  return result
 
 def main():

@@ -48,7 +48,7 @@ def runtime_facts(text):
  return facts
 
 def extract(dump,pda,language,tech_enum,code,output):
- lang=jsonc(language);tech={int(v):n for n,v in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',tech_enum.read_text(),re.M)}
+ lang=jsonc(language);tech={int(v):n for n,v in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',tech_enum.read_text(encoding='utf-8-sig'),re.M)}
  def item(n):return lang.get(tech.get(n,''),tech.get(n,f'TechType {n}'))
  def title(key):
   fallback=re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])',' ',key.replace('_',' '))
@@ -70,13 +70,13 @@ def extract(dump,pda,language,tech_enum,code,output):
   elif kind==2:effect='Add encyclopedia entry '+key+'.'
   else:effect='Complete story goal '+key+'.'
   if effect not in r['effects']:r['effects'].append(effect)
- ptext=pda.read_text().replace('\r\n','\n');logsection=ptext.split('List`1 log',1)[1].split('\n\tList`1 ',1)[0]
+ ptext=pda.read_text(encoding='utf-8-sig').replace('\r\n','\n');logsection=ptext.split('List`1 log',1)[1].split('\n\tList`1 ',1)[0]
  keys=re.findall(r'^\t{4}string key = ("(?:\\.|[^"\\])*")',logsection,re.M)
  if len(keys)!=field(logsection,'size','int'):raise ValueError('Incomplete PDA log array')
  for key in keys:record(json.loads(key))
  for name,kind in [('BiomeGoalData','BiomeGoal'),('ItemGoalData','ItemGoal'),('LocationGoalData','LocationGoal'),('CompoundGoalData','CompoundGoal')]:
   path=dump/(name+'.txt')
-  for block in blocks(path.read_text(),kind):
+  for block in blocks(path.read_text(encoding='utf-8-sig'),kind):
    key=field(block,'key');goaltype=field(block,'goalType','SInt32');delay=field(block,'delay','float')
    if kind=='BiomeGoal':condition=f'Enter biome ID {field(block,"biome")}; remain there for at least {field(block,"minStayDuration","float"):g} game-time seconds.'
    elif kind=='ItemGoal':condition=f'Add {item(field(block,"techType","SInt32"))} to inventory/equipment, or construct that TechType.'
@@ -87,14 +87,14 @@ def extract(dump,pda,language,tech_enum,code,output):
     condition='All prerequisite story goals completed: '+', '.join(required)+'.'
     for prerequisite in required:record(prerequisite)['effects'].append('Can satisfy a prerequisite for '+key+'.')
    add(key,goaltype,condition,delay,name+'.txt')
- custom=(dump/'StoryGoalCustomEventHandler.txt').read_text()
+ custom=(dump/'StoryGoalCustomEventHandler.txt').read_text(encoding='utf-8-sig')
  for name,condition in [('sunbeamDestroyEventInRange','sunbeamDestroyEventInRange'),('sunbeamDestroyEventOutOfRange','sunbeamDestroyEventOutOfRange')]:
   section=re.search(r'^\tStoryGoal '+name+r'\n(.*?)(?=^\t[^\t]|\Z)',custom,re.M|re.S)
   if not section:raise ValueError('Missing Sunbeam handler branch '+name)
   block=section[1];add(field(block,'key'),field(block,'goalType','SInt32'),'StoryGoalCustomEventHandler.'+condition,field(block,'delay','float'),'StoryGoalCustomEventHandler.txt')
  for block in blocks(custom,'SunbeamGoal'):
   key=field(block,'key');add(key,field(block,'goalType','SInt32'),'StoryGoalCustomEventHandler SunbeamGoal trigger: '+field(block,'trigger')+'.',field(block,'delay','float'),'StoryGoalCustomEventHandler.txt')
- for block in blocks((dump/'OnGoalUnlockData.txt').read_text(),'OnGoalUnlock'):
+ for block in blocks((dump/'OnGoalUnlockData.txt').read_text(encoding='utf-8-sig'),'OnGoalUnlock'):
   key=field(block,'goal');r=record(key);sources.setdefault(key,set()).add('OnGoalUnlockData.txt')
   for data in re.findall(r'UnlockBlueprintData data\n(.*?)(?=\n\t{4,6}[^\t]|\Z)',block,re.S):
    n=field(data,'techType','SInt32');unlock=field(data,'unlockType','SInt32');r['effects'].append(('Make blueprint available: ' if unlock==1 else 'Add scanner blueprint progress/unlockable: ')+item(n)+'.')
@@ -111,7 +111,7 @@ def extract(dump,pda,language,tech_enum,code,output):
    if p.is_file():return p
   raise ValueError('Missing locally decompiled event evidence: '+name)
  def world(key,name,typename):
-  text=source_file(typename).read_text()
+  text=source_file(typename).read_text(encoding='utf-8-sig')
   r=record(key);r.update(title=name,category='World',source=typename+'.cs',code=text)
   r['effects'].extend(runtime_facts(text))
  world('world:aurora-explosion','Aurora explosion','CrashedShipExploder')
@@ -119,7 +119,7 @@ def extract(dump,pda,language,tech_enum,code,output):
  world('world:radio-playback','Radio queue and playback','Story.StoryGoalManager')
  world('world:radiation-repair','Aurora radiation repair','LeakingRadiation')
  world('world:emperor-dialogue','Sea Emperor aquarium dialogue','SeaEmperor')
- handler=source_file('StoryGoalCustomEventHandler').read_text()
+ handler=source_file('StoryGoalCustomEventHandler').read_text(encoding='utf-8-sig')
  for branch in re.finditer(r'(?:else )?if \(string.Equals\(key, "([^"]+)", StringComparison.OrdinalIgnoreCase\)\)\s*\{(.*?)(?=\n\t\t(?:else |if )|\n\t\})',handler,re.S):
   key,body=branch.groups();r=record(key)
   amount=re.search(r'IncreaseInfectedAmount\(([\d.]+)f\)',body)
@@ -145,7 +145,7 @@ def extract(dump,pda,language,tech_enum,code,output):
   r['effects']=list(dict.fromkeys(r['effects']))
   r['source']=r['source'] or 'PDAData.txt / selected English localization'
  result=dict(schema_version=1,presentation_version=2,coverage='Local PDA log catalogue, global biome/item/location/compound story goals, goal unlocks, Sunbeam handler, and selected significant runtime event implementations.',limitations=['Spoilers: includes late-game dialogue and events.','Reference data only: no save-state tracking or live countdown prediction.','Alternate trigger routes are OR; prerequisites within a compound route are AND. Delays use DayNightCycle game-time seconds unless explicitly identified as Unity Invoke time.','Some PDA entries are triggered by scene/prefab/animation code outside the global tables. Unresolved initiating conditions are labelled explicitly.','Transcripts are the selected game installation’s English text. Subtitle timing tags are removed.'],provenance=dict(language_sha256=hashlib.sha256(language.read_bytes()).hexdigest(),pda_sha256=hashlib.sha256(pda.read_bytes()).hexdigest(),trigger_counts=trigger_counts),events=sorted(records.values(),key=lambda r:(r['category'],r['title'].casefold(),r['id'])))
- output.mkdir(parents=True,exist_ok=True);(output/'events.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n');return result
+ output.mkdir(parents=True,exist_ok=True);(output/'events.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n', encoding='utf-8');return result
 
 def main():
  p=argparse.ArgumentParser(description=__doc__)

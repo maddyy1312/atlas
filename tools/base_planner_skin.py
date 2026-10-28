@@ -21,7 +21,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
     transforms={};go_transform={};skinned=[]
     for ident,_name,kind,_src,path in rows:
         if kind not in ('Transform','SkinnedMeshRenderer'):continue
-        doc=json.loads(path.read_text())
+        doc=json.loads(path.read_text(encoding='utf-8-sig'))
         if kind=='Transform':
             transforms[ident]=doc;go_transform[int(doc['m_GameObject']['m_PathID'])]=ident
         elif not doc.get('m_Bones'):
@@ -48,9 +48,9 @@ def prepare_skin(args, folder: Path, root_override, links=None):
     signature=hashlib.sha256(json.dumps([1,staged.name,staged.stat().st_size,staged.stat().st_mtime_ns,hashlib.sha256(args.schema_probe.read_bytes()).hexdigest()]).encode()).hexdigest()
     output=dump.parent/'skin-states'/(signature+'.json');output.parent.mkdir(exist_ok=True)
     if not output.is_file():
-        with (output.parent/'read.log').open('a') as log:
+        with (output.parent/'read.log').open('a', encoding='utf-8') as log:
             subprocess.run([str(args.dotnet),str(args.schema_probe),'--model-skin-state',str(args.assetstudio.parent/'AssetStudio.dll'),str(output),str(staged)],check=True,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log)
-    records=json.loads(output.read_text()).get(source,{})
+    records=json.loads(output.read_text(encoding='utf-8-sig')).get(source,{})
     animators={int(row['game_object']):row for row in records.values() if row.get('kind')=='Animator' and row.get('avatar') and row.get('game_object')}
     worlds={root_tid:np.eye(4)}
     def world(tid,seen=None):
@@ -63,7 +63,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
         if parent is None:return None
         worlds[tid]=parent@np.asarray(matrix(doc['m_LocalPosition'],doc['m_LocalRotation'],doc['m_LocalScale']))
         return worlds[tid]
-    mesh_index=json.loads((folder/'mesh-index.json').read_text());result={}
+    mesh_index=json.loads((folder/'mesh-index.json').read_text(encoding='utf-8-sig'));result={}
     for renderer in skinned:
         rid=str(renderer['m_PathID']);pointer=renderer['m_Mesh']
         target=source if not pointer.get('m_FileID',0) else (links or {}).get((source,pointer['m_FileID']))
@@ -94,7 +94,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
         # transposed form relative to the column-vector matrix helper.
         palette=np.asarray([by_hash[h]@np.asarray(bind).reshape(4,4).T for h,bind in zip(hashes,mesh['bind_pose'])])
         obj=Path(mesh_index.get(str(target)+'|'+str(pointer['m_PathID']),''));points=[]
-        for line in obj.read_text().splitlines():
+        for line in obj.read_text(encoding='utf-8-sig').splitlines():
             if line.startswith('v '):
                 p=[float(v) for v in line.split()[1:4]];p[0]*=-1;points.append([*p,1.])
         if len(points)!=mesh['vertex_count'] or len(points)!=len(mesh['skin']):raise ValueError('Optimized skin vertex/weight mismatch')

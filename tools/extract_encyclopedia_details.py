@@ -103,12 +103,12 @@ def acquisition_routes(text,enum):
             add(enum.get(int(target[1])),'Combined blueprints','Requires all: '+', '.join(dependencies)+'.','PDAData.compoundTech / KnownTech')
     return routes
 
-def read(path, default):return json.loads(path.read_text()) if path and path.is_file() else default
+def read(path, default):return json.loads(path.read_text(encoding='utf-8-sig')) if path and path.is_file() else default
 
 
 def build(encyclopedia,pda,enum_path,tech_data,prefab_data,code_dir,metadata=None,tech_info=None,recipes=None,events=None):
-    enum={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum_path.read_text(),re.M)}
-    pda_text=pda.read_text().replace('\r\n','\n');doc=read(encyclopedia,{'entries':[]});prefabs=read(prefab_data,{'by_tech':{}})
+    enum={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum_path.read_text(encoding='utf-8-sig'),re.M)}
+    pda_text=pda.read_text(encoding='utf-8-sig').replace('\r\n','\n');doc=read(encyclopedia,{'entries':[]});prefabs=read(prefab_data,{'by_tech':{}})
     meta=read(metadata,{'types':[]});info=read(tech_info,{});recipe_list=read(recipes,[]);event_list=read(events,{'events':[]})
     td={enum.get(e['techType'],str(e['techType'])):e for e in jsonc(tech_data)['entries']}
     entries={e['id']:{'sections':[],'acquisition':[],'techtypes':[]} for e in doc['entries']};tech_to_entries=collections.defaultdict(set)
@@ -156,8 +156,6 @@ def build(encyclopedia,pda,enum_path,tech_data,prefab_data,code_dir,metadata=Non
                 entry['sections'].append({'title':tech+' — crafting cost','rows':[{'label':lookup.get(i['item'],i['item']),'value':str(i['quantity']),'source':'TechData.ingredients'} for i in recipe['ingredients']]})
             pdata=prefabs.get('by_tech',{}).get(tech,{})
             entry['sections'].extend(pdata.get('sections',[]))
-            if pdata.get('model'):
-                entry.setdefault('model',pdata['model']);entry.setdefault('models',[]).append({'name':tech,'path':pdata['model']})
     localized_tech={r['name'].casefold():r['tech_type'] for r in recipe_list}
     for event in event_list['events']:
         for effect in event.get('effects',[]):
@@ -185,7 +183,7 @@ def build(encyclopedia,pda,enum_path,tech_data,prefab_data,code_dir,metadata=Non
 
 def add_rules(entries,mapping,prefabs,code):
     def source(name):
-        p=code/(name+'.cs');return p.read_text() if p.is_file() else ''
+        p=code/(name+'.cs');return p.read_text(encoding='utf-8-sig') if p.is_file() else ''
     def attach(tech,title,rows,notes=()):
         for key in mapping.get(tech,[]):
             entries[key]['sections'].append({'title':title,'rows':[{'label':k,'value':str(v),'source':src} for k,v,src in rows if v is not None],'notes':[{'text':text,'source':src} for text,src in notes]})
@@ -251,7 +249,7 @@ def warper_properties(prefabs,code_dir):
             result['Warper actor · Melee damage source']='WarperMeleeAttack.attackDamage evaluated at target infection amount'
             try:result['Warper actor · Infection / melee damage']='; '.join(f'{t:g}: {evaluate(keys,t):.4g}' for t in [0.0,0.33,0.5,0.67,1.0])
             except ValueError:result['Warper actor · Melee curve']='See serialized curve keys; native Unity evaluation required'
-    code=(code_dir/'Warper.cs').read_text() if (code_dir/'Warper.cs').is_file() else ''
+    code=(code_dir/'Warper.cs').read_text(encoding='utf-8-sig') if (code_dir/'Warper.cs').is_file() else ''
     if (v:=number(code,'kAttackInfectionThreshold')) is not None:result['Warper actor · Attack infection threshold']=str(v)
     return result
 
@@ -268,7 +266,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ['encyclopedia','pda','enum','tech-data','prefab-data','code','output']:p.add_argument('--'+name,type=Path,required=True)
     for name in ['metadata','tech-info','recipes','events']:p.add_argument('--'+name,type=Path)
-    a=p.parse_args();doc=build(a.encyclopedia,a.pda,a.enum,a.tech_data,a.prefab_data,a.code,a.metadata,a.tech_info,a.recipes,a.events);a.output.write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n');
-    if a.tech_info and a.tech_info.is_file():a.tech_info.write_text(json.dumps(update_warper_info(read(a.tech_info,{}),read(a.prefab_data,{}),read(a.metadata,{}),a.code),ensure_ascii=False)+'\n')
+    a=p.parse_args();doc=build(a.encyclopedia,a.pda,a.enum,a.tech_data,a.prefab_data,a.code,a.metadata,a.tech_info,a.recipes,a.events);a.output.write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n', encoding='utf-8');
+    if a.tech_info and a.tech_info.is_file():a.tech_info.write_text(json.dumps(update_warper_info(read(a.tech_info,{}),read(a.prefab_data,{}),read(a.metadata,{}),a.code),ensure_ascii=False)+'\n', encoding='utf-8')
     print(json.dumps({'entries':len(doc['entries']),'extra_entries':len(doc['extra_entries'])}))
 if __name__=='__main__':main()

@@ -29,15 +29,6 @@ struct EntryDetails {
     acquisition: Vec<Acquisition>,
     #[serde(default)]
     techtypes: Vec<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    models: Vec<ModelChoice>,
-}
-#[derive(Deserialize)]
-struct ModelChoice {
-    name: String,
-    path: String,
 }
 #[derive(Deserialize)]
 struct DetailsDocument {
@@ -61,7 +52,6 @@ enum Node {
 pub struct Encyclopedia {
     data_dir: PathBuf,
     pub save: Option<std::sync::Arc<serde_json::Value>>,
-    pub models_enabled: bool,
     pub display: crate::identifiers::DisplayOptions,
     entries: Vec<Entry>,
     tree: Vec<Node>,
@@ -75,17 +65,13 @@ pub struct Encyclopedia {
     enlarged: bool,
     zoom: f32,
     fit: bool,
-    model_choice: usize,
-    preview: crate::map3d::ModelPreview,
     details_status: Option<String>,
 }
 impl Encyclopedia {
     pub fn new(data_dir: PathBuf) -> Self {
         let mut result = Self {
-            preview: crate::map3d::ModelPreview::new(data_dir.clone()),
             data_dir,
             save: None,
-            models_enabled: false,
             display: Default::default(),
             entries: vec![],
             tree: vec![],
@@ -99,14 +85,12 @@ impl Encyclopedia {
             enlarged: false,
             zoom: 1.0,
             fit: true,
-            model_choice: 0,
             details_status: None,
         };
         result.reload();
         result
     }
     pub fn reload(&mut self) {
-        self.preview.reload();
         self.entries.clear();
         self.tree.clear();
         self.selected = None;
@@ -144,13 +128,10 @@ impl Encyclopedia {
     pub fn ui_with_frame(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
         self.show(ctx, frame.gl())
     }
-    pub fn destroy(&mut self, gl: &eframe::glow::Context) {
-        self.preview.destroy(gl);
-    }
     fn show(
         &mut self,
         ctx: &egui::Context,
-        gl: Option<&std::sync::Arc<eframe::glow::Context>>,
+        _gl: Option<&std::sync::Arc<eframe::glow::Context>>,
     ) -> bool {
         let mut import = false;
         if let Some(error) = &self.error {
@@ -277,7 +258,6 @@ impl Encyclopedia {
                     });
             });
         if self.selected != previous_selection {
-            self.model_choice = 0;
             self.enlarged = false;
             self.image = None;
         }
@@ -320,10 +300,8 @@ impl Encyclopedia {
                 self.image = None;
             }
             // Media stays outside the text scroller so wheel gestures cannot move both.
-            let has_model = self.models_enabled
-                && (entry.details.model.is_some() || !entry.details.models.is_empty());
-            if show_pda_image || has_model {
-                ui.columns(if show_pda_image && has_model { 2 } else { 1 }, |columns| {
+            if show_pda_image {
+                ui.columns(1, |columns| {
                     if show_pda_image {
                         let ui = &mut columns[0];
                         ui.strong("PDA image");
@@ -355,30 +333,6 @@ impl Encyclopedia {
                                     );
                                 }
                             }
-                        }
-                    }
-                    if has_model {
-                        let ui = &mut columns[usize::from(show_pda_image)];
-                        ui.strong("3D model");
-                        let choices = &entry.details.models;
-                        if choices.len() > 1 {
-                            self.model_choice = self.model_choice.min(choices.len() - 1);
-                            egui::ComboBox::from_id_salt("entry_model_choice")
-                                .selected_text(&choices[self.model_choice].name)
-                                .show_ui(ui, |ui| {
-                                    for (i, model) in choices.iter().enumerate() {
-                                        ui.selectable_value(&mut self.model_choice, i, &model.name);
-                                    }
-                                });
-                        }
-                        if let Some(model) = choices
-                            .get(self.model_choice)
-                            .map(|m| &m.path)
-                            .or(entry.details.model.as_ref())
-                        {
-                            self.preview.show(ui, gl, model);
-                        } else {
-                            ui.weak("No imported model.");
                         }
                     }
                 });
@@ -608,7 +562,6 @@ fn load_document(root: &Path) -> Result<Document, String> {
         {
             return Err("The local encyclopedia contains invalid entries. Import it again.".into());
         }
-        validate_model(&entry.details)?;
         if let Some(name) = &entry.image
             && (!relative_path(name) || !name.starts_with("encyclopedia-images/"))
         {
@@ -636,9 +589,6 @@ fn load_details(root: &Path) -> Result<Option<DetailsDocument>, String> {
     if doc.schema_version != 1 {
         return Err("Unsupported details format".into());
     }
-    for entry in doc.entries.values() {
-        validate_model(entry)?;
-    }
     if doc.extra_entries.len() > 20_000 {
         return Err("Too many game reference entries".into());
     }
@@ -651,24 +601,8 @@ fn load_details(root: &Path) -> Result<Option<DetailsDocument>, String> {
         {
             return Err("Invalid game reference image".into());
         }
-        validate_model(&entry.details)?;
     }
     Ok(Some(doc))
-}
-fn validate_model(entry: &EntryDetails) -> Result<(), String> {
-    for model in entry
-        .model
-        .iter()
-        .chain(entry.models.iter().map(|m| &m.path))
-    {
-        if !relative_path(model)
-            || !model.starts_with("encyclopedia-models/")
-            || !model.ends_with(".bin")
-        {
-            return Err("Invalid model path".into());
-        }
-    }
-    Ok(())
 }
 fn relative_path(name: &str) -> bool {
     !name.is_empty()
@@ -1023,23 +957,6 @@ mod tests {
         let out = render(&mut app, &ctx, vec![]);
         assert!(!labels(&out).iter().any(|(s, _)| s == "tech:Knife"));
     }
-    #[test]
-    fn models_stay_hidden_until_enabled() {
-        let ctx = egui::Context::default();
-        let mut app = Encyclopedia::new(std::env::temp_dir().join("atlas-empty-model-toggle-test"));
-        app.error = None;
-        let mut e = entry("Fish", &["Life"]);
-        e.details.model = Some("encyclopedia-models/fish.bin".into());
-        app.entries = vec![e];
-        app.tree = build_tree(&app.entries);
-        app.selected = Some(0);
-        assert!(!app.models_enabled);
-        let out = render(&mut app, &ctx, vec![]);
-        assert!(!labels(&out).iter().any(|(s, _)| s == "3D model"));
-        app.models_enabled = true;
-        let out = render(&mut app, &ctx, vec![]);
-        assert!(labels(&out).iter().any(|(s, _)| s == "3D model"));
-    }
     fn entry(id: &str, category: &[&str]) -> Entry {
         Entry {
             id: id.into(),
@@ -1376,19 +1293,13 @@ mod tests {
         std::fs::write(fixture.0.join("encyclopedia.json"), r#"{"schema_version":1,"entries":[{"id":"Fish","title":"Fish","category":[],"body":"Original entry"}]}"#).unwrap();
         std::fs::write(
             fixture.0.join("encyclopedia-details.json"),
-            r#"{"entries":{"Fish":{"model":"encyclopedia-models/../../private.bin"}}}"#,
+            r#"{"entries":[]}"#,
         )
         .unwrap();
         let app = Encyclopedia::new(fixture.0.clone());
         assert!(app.error.is_none());
-        assert!(
-            app.details_status
-                .as_ref()
-                .unwrap()
-                .contains("Invalid model path")
-        );
+        assert!(app.details_status.is_some());
         assert_eq!(app.entries[0].body, "Original entry");
-        assert!(app.entries[0].details.model.is_none());
     }
     #[test]
     fn game_reference_entries_without_pda_text_receive_stats() {
@@ -1408,7 +1319,7 @@ mod tests {
         assert!(!output.shapes.is_empty());
     }
     #[test]
-    fn model_preview_without_graphics_keeps_entry_readable() {
+    fn obsolete_model_links_are_ignored_and_entry_stays_readable() {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("encyclopedia.json"), r#"{"schema_version":1,"entries":[{"id":"Fish","title":"Fish","category":[],"body":"Original entry"}]}"#).unwrap();
         std::fs::write(
@@ -1422,7 +1333,6 @@ mod tests {
         let output = ctx.run(Default::default(), |ctx| {
             app.ui(ctx);
         });
-        assert!(app.entries[0].details.model.is_some());
         assert!(app.error.is_none());
         assert!(!output.shapes.is_empty());
     }

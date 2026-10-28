@@ -35,7 +35,7 @@ def dump(folder):
    candidates=by_name.get(name,[])
    path=next((p for p in candidates if p.stem==name+'_#'+pid),None)
    if path is None and len(candidates)==1:path=candidates[0]
-  if path is not None and path.exists():components.append((name,path.read_text(errors='replace'),path))
+  if path is not None and path.exists():components.append((name,path.read_text(errors='replace', encoding='utf-8-sig'),path))
  return components
 
 # Derive capabilities from components and scanner records; absent evidence is not a positive match.
@@ -69,8 +69,8 @@ def classify(entity,components,hierarchy,scanner,enum=None):
  return props,known,sorted({name for name,text,path in root_components})
 
 def run():
- meta=json.loads((BASE/'data/metadata.json').read_text());info=json.loads((BASE/'data/tech-info.json').read_text());hierarchy=json.loads((BASE/'evidence/object-component-hierarchy.json').read_text());scanner={key for key,value in info['by_tech'].items() if 'Scan time (s)' in value}
- enum={int(value):name for name,value in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(),re.M)}
+ meta=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'));info=json.loads((BASE/'data/tech-info.json').read_text(encoding='utf-8-sig'));hierarchy=json.loads((BASE/'evidence/object-component-hierarchy.json').read_text(encoding='utf-8-sig'));scanner={key for key,value in info['by_tech'].items() if 'Scan time (s)' in value}
+ enum={int(value):name for name,value in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',(BASE/'evidence/TechType.cs').read_text(encoding='utf-8-sig'),re.M)}
  result={};evidence={};sources={};cache={};known_count=0
  for entity in meta['types']:
   stem=Path(entity['prefab']).stem.lower()
@@ -90,9 +90,9 @@ def run():
    for name,text,p in components:
     if name in hierarchy['IHandTarget'] or name in ['PrefabIdentifier','TechTag']:sources[str(p.relative_to(ROOT))]=hashlib.sha256(p.read_bytes()).hexdigest()
  counts={k:dict(collections.Counter('unknown' if v[k] is None else str(v[k]).lower() for v in result.values())) for k in next(iter(result.values()))}
- (BASE/'data/object-capabilities.json').write_text(json.dumps(result,indent=2)+'\n')
+ (BASE/'data/object-capabilities.json').write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8')
  report={'method':'Local AssetStudio MonoBehaviour exports; exact root PrefabIdentifier; serialized Pickupable and m_Enabled; IHandTarget/Pickupable inheritance from Assembly-CSharp; game PDA scanner table. Category and scenery/technical tags are browsing classifications. No web data.','entities':len(result),'identified_prefab_roots':known_count,'counts':counts,'limits':['Pickupable is the enabled root component serialized isPickupable default. Runtime scripts, containment, inventory room and other conditions can alter pickup. Item means an enabled root Pickupable-derived component exists, including currently disabled pickup behavior.','Interactive means an enabled component implements IHandTarget; it does not guarantee every scripted interaction currently succeeds.','Scannable means the world metadata or enabled root TechTag TechType has an extracted scanner entry; an enabled root TechTag supplements a missing world metadata TechType. A missing TechType in both sources remains unknown.','A null value means corresponding component or TechType coverage is missing. Fauna, flora, fragment, scenery and technical tags are browsing classifications, not simulated behavior.'],'source_dumps_sha256':sources,'entity_evidence':evidence}
  report['classification_evidence_sha256']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in [BASE/'evidence/object-component-hierarchy.json',BASE/'evidence/TechType.cs',BASE/'data/tech-info.json',game_root()/'Managed/Assembly-CSharp.dll']}
- (BASE/'evidence/object-capabilities-extraction.json').write_text(json.dumps(report,indent=2)+'\n')
+ (BASE/'evidence/object-capabilities-extraction.json').write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
  print(json.dumps({k:v for k,v in report.items() if k in ['entities','identified_prefab_roots','counts']},indent=2))
 if __name__=='__main__':run()

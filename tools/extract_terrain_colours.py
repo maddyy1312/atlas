@@ -77,7 +77,7 @@ def run(a,inputs,output,options,assembly=True):
             try:os.link(path,target)
             except OSError:shutil.copy2(path,target)
     command=[str(a.dotnet),str(a.assetstudio),str(stage),*options,'-g','fileName','-f','pathID',*(['--assembly-folder',str(a.game/'Managed')] if assembly else []),'--export-asset-list','xml','--max-export-tasks','2','-o',str(output),'-r']
-    with (a.work/'assetstudio.log').open('a') as log:subprocess.run(command,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
+    with (a.work/'assetstudio.log').open('a', encoding='utf-8') as log:subprocess.run(command,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
 
 
 def extract(a):
@@ -105,8 +105,8 @@ def extract(a):
         palette.append((typ,bool(raw[start+44]),fid,pid))
     if not palette:raise ValueError('Selected game has no valid global terrain palette')
     refs=a.work/'references.json'
-    with (a.work/'assetstudio.log').open('a') as log:subprocess.run([str(a.dotnet),str(a.schema_probe),'--asset-references',str(a.assetstudio.parent/'AssetStudio.dll'),str(refs),str(resources)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
-    links=json.loads(refs.read_text())
+    with (a.work/'assetstudio.log').open('a', encoding='utf-8') as log:subprocess.run([str(a.dotnet),str(a.schema_probe),'--asset-references',str(a.assetstudio.parent/'AssetStudio.dll'),str(refs),str(resources)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
+    links=json.loads(refs.read_text(encoding='utf-8-sig'))
     def target(src,fid):return src if fid==0 else links[src][fid-1]
     sources={target(source,fid) for _,filled,fid,pid in palette if filled and pid}
     index={p.name:p for p in a.game.iterdir() if p.is_file()}
@@ -117,11 +117,11 @@ def extract(a):
     run(a,material_bundles,material_dir,['-m','dump','--load-all','--filter-by-pathid',','.join(sorted(ids))])
     # Each bundle's serialized-file external table is needed for texture pointers.
     allrefs=a.work/'material-references.json'
-    with (a.work/'assetstudio.log').open('a') as log:subprocess.run([str(a.dotnet),str(a.schema_probe),'--asset-references',str(a.assetstudio.parent/'AssetStudio.dll'),str(allrefs),*[str(p) for p in sorted(material_bundles)]],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
-    links.update(json.loads(allrefs.read_text()))
+    with (a.work/'assetstudio.log').open('a', encoding='utf-8') as log:subprocess.run([str(a.dotnet),str(a.schema_probe),'--asset-references',str(a.assetstudio.parent/'AssetStudio.dll'),str(allrefs),*[str(p) for p in sorted(material_bundles)]],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
+    links.update(json.loads(allrefs.read_text(encoding='utf-8-sig')))
     docs={}
     for p in material_dir.rglob('*.txt'):
-        try:d=json.loads(p.read_text())
+        try:d=json.loads(p.read_text(encoding='utf-8-sig'))
         except (ValueError,UnicodeError):continue
         if d.get('type')=='Material':docs[(p.parent.name.removesuffix('_export'),int(d['m_PathID']))]=d
     required={};records=[{'type':0,'name':'Unavailable source terrain','color':[.68,.78,.80,1.]}]
@@ -160,7 +160,7 @@ def extract(a):
             with Image.open(image) as im:im.verify()
             name=hashlib.sha256(image.read_bytes()).hexdigest()+'.png';shutil.copy2(image,a.output/name);rec[label]=name
     result={'version':1,'materials':records,'source':'Selected game globalId Resources terrain palette and source-qualified material/albedo assets','limitations':'Albedo preview; game lighting, normal maps, specular, emission, animated lava and alpha-driven material-border blending are not simulated.'}
-    (a.output/'index.json').write_text(json.dumps(result,separators=(',',':'))+'\n')
+    (a.output/'index.json').write_text(json.dumps(result,separators=(',',':'))+'\n', encoding='utf-8')
     print(json.dumps({'event':'terrain-colours','status':'Imported','materials':len(records),'textures':len(required)}),flush=True)
     return result
 

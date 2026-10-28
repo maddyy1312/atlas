@@ -16,12 +16,12 @@ def jsonc(path):
 
 # Join numeric TechTypes, recipe ingredients, crafting menus, and localized names from the same game version.
 def extract(tech_data, enum_path, craft_data, language):
-    enum = {int(n): name for name, n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)', Path(enum_path).read_text(), re.M)}
+    enum = {int(n): name for name, n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)', Path(enum_path).read_text(encoding='utf-8-sig'), re.M)}
     lang = jsonc(language)
     entries = jsonc(tech_data)['entries']
     if len({e['techType'] for e in entries}) != len(entries):
         raise ValueError('Duplicate TechData entry')
-    source = Path(craft_data).read_text()
+    source = Path(craft_data).read_text(encoding='utf-8-sig')
     category_source = source.split('private static readonly HashSet')[0]
     category = 'Crafted items'
     categories = {}
@@ -87,7 +87,7 @@ def main():
     args = parser.parse_args()
     result = extract(args.tech_data, args.enum, args.craft_data, args.language)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(dict(items=len(result), recipes=sum(bool(i['ingredients']) for i in result))))
 
 

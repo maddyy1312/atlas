@@ -15,7 +15,7 @@ def material_bindings(assets,links,surface,model):
         target=src if not pointer.get('m_FileID') else links.get((src,pointer['m_FileID']))
         value=bykey.get((target,pointer.get('m_PathID')))
         if value and value[0]==kind and value[1]:
-            return json.loads(value[1].read_text()),target
+            return json.loads(value[1].read_text(encoding='utf-8-sig')),target
         return None,None
     materials=[];keys={};uv=[];batches=[];unresolved=False
     for face in surface:
@@ -47,7 +47,7 @@ def extract(a):
     from extract_encyclopedia_prefabs import extract as recover,stage_bundle
     from game_layout import bundle_dir
     a.output.mkdir(parents=True,exist_ok=True);a.work.mkdir(parents=True,exist_ok=True)
-    prefabs=json.loads((a.data/'encyclopedia-prefab-data.json').read_text())['by_tech']
+    prefabs=json.loads((a.data/'encyclopedia-prefab-data.json').read_text(encoding='utf-8-sig'))['by_tech']
     from model_bundle_cache import TextureCache
     models={};missing=set()
     for tech,record in prefabs.items():
@@ -67,7 +67,7 @@ def extract(a):
             ref=recovered.get(tech,{}).get('model')
             if not ref:continue
             binding=(scratch/'data'/ref).with_suffix('.materials.json')
-        doc=json.loads(binding.read_text())
+        doc=json.loads(binding.read_text(encoding='utf-8-sig'))
         if doc['mesh_sha256']!=hashlib.sha256(model.read_bytes()).hexdigest():
             print(json.dumps({'event':'texture','techtype':tech,'status':'Geometry changed; reimport this model to recover textures'}),flush=True);continue
         documents[tech]=(model,doc)
@@ -86,9 +86,9 @@ def extract(a):
                     if not (a.output/target).exists():shutil.copy2(image,a.output/target)
                     copied[image]=target
                 material['texture']=copied[image]
-        target=model.stem+'.json';(a.output/target).write_text(json.dumps(doc,separators=(',',':'))+'\n');results[model.stem]=target
+        target=model.stem+'.json';(a.output/target).write_text(json.dumps(doc,separators=(',',':'))+'\n', encoding='utf-8');results[model.stem]=target
         print(json.dumps({'event':'texture','techtype':tech,'completed':completed,'total':len(documents)}),flush=True)
-    (a.output.parent/'encyclopedia-textures.json').write_text(json.dumps({'schema_version':1,'models':results})+'\n')
+    (a.output.parent/'encyclopedia-textures.json').write_text(json.dumps({'schema_version':1,'models':results})+'\n', encoding='utf-8')
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

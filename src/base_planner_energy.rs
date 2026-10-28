@@ -69,9 +69,7 @@ pub fn is_charger(tech: &str) -> bool {
         "BatteryCharger" | "PowerCellCharger" | "BaseMoonpool" | "BaseMoonpoolRotated"
     )
 }
-pub fn is_scanner(tech: &str) -> bool {
-    tech == "BaseMapRoom"
-}
+
 pub fn is_thermal(tech: &str) -> bool {
     tech == "ThermalPlant"
 }
@@ -146,7 +144,6 @@ fn power_piece(
     piece: &Piece,
     depth: f32,
     daylight: f32,
-    charging: bool,
     temperature: f32,
 ) {
     let kind = kind(piece);
@@ -192,7 +189,7 @@ fn power_piece(
             read("rate")
         }
         "filtration" | "spotlight" | "floodlight" => read("rate"),
-        "scanner" => read(if charging { "active_rate" } else { "rate" }),
+        "scanner" => read("active_rate"),
         "crafting" => {
             if let Some(cost) = read("energy_per_action") {
                 summary.assumptions.push(format!(
@@ -207,9 +204,6 @@ fn power_piece(
             return;
         }
         "battery_charger" | "power_cell_charger" => {
-            if !charging {
-                return;
-            }
             summary.assumptions.push("Enabled chargers contain a full set of partially discharged standard batteries/cells.".into());
             read("rate_fraction")
                 .zip(read("slots"))
@@ -217,9 +211,6 @@ fn power_piece(
                 .map(|((rate, slots), capacity)| rate * slots * capacity)
         }
         "moonpool" => {
-            if !charging {
-                return;
-            }
             summary.assumptions.push("A charging Moonpool contains a standard Seamoth power cell; other vehicles/cells change the load.".into());
             read("rate_fraction")
                 .zip(read("standard_vehicle_capacity"))
@@ -320,7 +311,6 @@ pub fn totals(
             piece,
             effective_depth,
             daylight,
-            placement.charging,
             placement.temperature,
         );
     }
@@ -387,7 +377,6 @@ pub fn totals(
             piece,
             effective_depth,
             daylight,
-            attachment.charging,
             attachment.temperature,
         );
     }
@@ -546,12 +535,12 @@ mod tests {
         close(result.capacity, 12.0);
     }
     #[test]
-    fn chargers_draw_only_when_charging_and_use_slot_capacities() {
+    fn chargers_always_draw_and_use_slot_capacities() {
         let mut device = placed(1, "BatteryCharger");
         let catalog = [piece("BatteryCharger")];
         close(
             totals(&rules(), &catalog, &[device.clone()], &[], 5.0, 1.0).consumption,
-            0.0,
+            4.0,
         );
         device.charging = true;
         let active = totals(&rules(), &catalog, &[device], &[], 5.0, 1.0);
@@ -657,7 +646,7 @@ mod tests {
             super::tests::placed(4, "Fabricator"),
         ];
         let idle = totals(&r, &pieces, &placed, &[], 5.0, 1.0);
-        close(idle.consumption, 9.0);
+        close(idle.consumption, 12.0);
         assert!(
             idle.assumptions
                 .iter()

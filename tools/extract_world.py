@@ -70,7 +70,7 @@ def decode_tree(b,source):
 def jsonc(path):
  s=path.read_text(encoding='utf-8-sig');s=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',lambda m:'' if m[0].startswith(('//','/*')) else m[0],s)
  return json.loads(s,strict=False)
-def enum(path):return {int(n):name for name,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',path.read_text(),re.M)}
+def enum(path):return {int(n):name for name,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',path.read_text(encoding='utf-8-sig'),re.M)}
 def run():
  OUT.mkdir(exist_ok=True)
  enumtech=enum(EVIDENCE/'TechType.cs');biometypes=enum(EVIDENCE/'BiomeType.cs')
@@ -81,7 +81,7 @@ def run():
   k,p=msg(b,p);v,p=msg(b,p);prefabs[k.decode()]=v.decode()
  assert p==len(b)
  world={}
- for block in (BASE/'evidence/WorldEntityData.txt').read_text().split('WorldEntityInfo data')[1:]:
+ for block in (BASE/'evidence/WorldEntityData.txt').read_text(encoding='utf-8-sig').split('WorldEntityInfo data')[1:]:
   cid=re.search(r'string classId = "([^"]+)"',block)[1]
   world[cid]=dict(tech=int(re.search(r'techType = (\d+)',block)[1]),slot=int(re.search(r'slotType = (\d+)',block)[1]))
  dist=jsonc(EVIDENCE/'textassets/EntityDistributions.txt')
@@ -145,7 +145,7 @@ def run():
  grid=(BUILD/'biomeMap.bin').read_bytes();w,h=grid[-2]*64,grid[-1]*64
  assert len(grid)==w*h+2
  (OUT/'biomes.bin').write_bytes(grid[:-2])
- biomes=(BUILD/'biomes.csv').read_text().splitlines()[1:]
+ biomes=(BUILD/'biomes.csv').read_text(encoding='utf-8-sig').splitlines()[1:]
  data=dict(width=w,height=h,world_size=4096,origin=[-2048,-3040,-2048],biomes=biomes,types=types,points=points,slots=slots,slot_biomes={str(k):v for k,v in biometypes.items()},candidates={str(k):[{**v,'entity':entity(v['cid'])} for v in vals] for k,vals in candidates.items()})
  # entity() can add candidate-only entries; list reference is shared.
  # Compact records avoid duplicating source filenames across 1M+ slots.
@@ -155,8 +155,8 @@ def run():
  with (OUT/'slots.bin').open('wb') as f:
   for x,y,z,biome,mask,density,src,uid in slots:f.write(struct.pack('<fffIIfI',x,y,z,biome,mask,density,srcidx[src]))
  data.pop('points');data.pop('slots');data['sources']=sources
- (OUT/'metadata.json').write_text(json.dumps(data,separators=(',',':')))
+ (OUT/'metadata.json').write_text(json.dumps(data,separators=(',',':')), encoding='utf-8')
  report=dict(stats=stats,slots=len(slots),types=len(types),errors=errors,grid=[w,h],root_anchor_samples=anchors[:8])
- (OUT/'extraction-report.json').write_text(json.dumps(report,indent=2))
+ (OUT/'extraction-report.json').write_text(json.dumps(report,indent=2), encoding='utf-8')
  print(json.dumps(report,indent=2)[:2500])
 if __name__=='__main__':run()

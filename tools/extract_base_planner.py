@@ -121,12 +121,12 @@ def construction_root(folder, tech, numeric, hierarchy):
     loses the actual stand/head meshes. The serialized BaseSpotLight component
     on the prefab root is the authoritative construction identity.
     """
-    assets=index(folder);source=(folder/'primary-source').read_text()
+    assets=index(folder);source=(folder/'primary-source').read_text(encoding='utf-8-sig')
     primary=[row for row in assets if row[3]==source]
     from extract_encyclopedia_prefabs import scalar
     for _,name,kind,_,path in primary:
         if kind=='MonoBehaviour' and path and name in hierarchy.get('Constructable',[]):
-            text=path.read_text()
+            text=path.read_text(encoding='utf-8-sig')
             if scalar(text,'techType')==numeric:
                 m=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
                 if m:return int(m[1]),source
@@ -168,7 +168,7 @@ def underwater_models(folder,source,hide_supports=False):
             if lower in ('leg','foot','pillar','pillars','adjustablesupport') or lower.startswith(('basefoundationpillar','baseroommoonpoolsupport')):
                 overrides[str(ident)]=False
         if src!=source or name!='BaseSurfaceModel' or not path:continue
-        text=path.read_text()
+        text=path.read_text(encoding='utf-8-sig')
         for field,active in [('aboveWaterModel',False),('underWaterModel',True)]:
             m=re.search(r'PPtr<GameObject> '+field+r'\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',text)
             if m:overrides[m[1]]=active
@@ -202,45 +202,45 @@ def extract(args):
     game=args.game;work=args.work;output=args.output;work.mkdir(parents=True,exist_ok=True);output.mkdir(parents=True,exist_ok=True)
     evidence=work/'evidence';evidence.mkdir(exist_ok=True)
     def run(command):
-        with (work/'import.log').open('a') as log:subprocess.run([str(v) for v in command],check=True,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=subprocess.STDOUT)
+        with (work/'import.log').open('a', encoding='utf-8') as log:subprocess.run([str(v) for v in command],check=True,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=subprocess.STDOUT)
     for name in ['uGUI_BuilderMenu','KnownTech','BaseSpotLight','TechLight','GhostCrafter','CoffeeVendingMachine','VendingMachine','MedicalCabinet','Radio','Base','CraftData','BaseHullStrength','SolarPanel','ThermalPlant','BaseBioReactor','BaseNuclearReactor','FiltrationMachine','Charger','Vehicle','MapRoomFunctionality']:
         run([args.dotnet,args.schema_probe,'--decompile-type',game/'Managed/Assembly-CSharp.dll',name,evidence/(name+'.cs')])
     enum=evidence/'TechType.cs'
     run([args.dotnet,args.schema_probe,game/'Managed/Assembly-CSharp.dll',evidence])
-    craft=(evidence/'CraftData.cs').read_text();base=(evidence/'Base.cs').read_text();order=catalog_order(craft)
+    craft=(evidence/'CraftData.cs').read_text(encoding='utf-8-sig');base=(evidence/'Base.cs').read_text(encoding='utf-8-sig');order=catalog_order(craft)
     # The menu displays KnownTech Available/Locked entries, not every legacy
     # entry still listed in CraftData. Retain every normal unlock route (without
     # applying any particular player's progress), excluding unreachable leftovers.
     pda=work/'pda'
-    if not (pda/'PDAData.txt').is_file() or 'defaultTech' not in (pda/'PDAData.txt').read_text():
+    if not (pda/'PDAData.txt').is_file() or 'defaultTech' not in (pda/'PDAData.txt').read_text(encoding='utf-8-sig'):
         bundle=next(bundle_dir(game).glob('main.unity_*.bundle'))
         run([args.dotnet,args.assetstudio,bundle,'-m','dump','-t','monoBehaviour','--filter-by-name','PDAData','--assembly-folder',game/'Managed','-g','none','-o',pda,'-r'])
     from extract_encyclopedia_details import acquisition_routes
-    numeric_names={int(n):name for name,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum.read_text(),re.M)}
-    unlocks=acquisition_routes((pda/'PDAData.txt').read_text(),numeric_names)
+    numeric_names={int(n):name for name,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum.read_text(encoding='utf-8-sig'),re.M)}
+    unlocks=acquisition_routes((pda/'PDAData.txt').read_text(encoding='utf-8-sig'),numeric_names)
     order=[row for row in order if row[0] in unlocks]
     if not order:raise ValueError('No normally obtainable Habitat Builder entries were found')
     resources=work/'resources';resources.mkdir(exist_ok=True)
     def asset(mode,kind,names):
         run([args.dotnet,args.assetstudio,game/'resources.assets','-m',mode,'-t',kind,'--filter-by-name',names,'--assembly-folder',game/'Managed','-g','none','-o',resources,'-r'])
     if not (resources/'TechData.txt').is_file():asset('export','textAsset','TechData')
-    if not (resources/'EntTechData.txt').is_file() or 'prefabName' not in (resources/'EntTechData.txt').read_text():asset('dump','monoBehaviour','EntTechData')
+    if not (resources/'EntTechData.txt').is_file() or 'prefabName' not in (resources/'EntTechData.txt').read_text(encoding='utf-8-sig'):asset('dump','monoBehaviour','EntTechData')
     language=game/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json';lang=jsonc(language)
     recipes=recipes_from_game(resources/'TechData.txt',enum,evidence/'CraftData.cs',language);by_tech={i['tech_type']:i for i in recipes}
     existing=args.data
     source_hash=hashlib.sha256((game/'Managed/Assembly-CSharp.dll').read_bytes()).hexdigest()
-    reusable=existing and (existing/'manifest.json').is_file() and json.loads((existing/'manifest.json').read_text()).get('source_assembly_sha256')==source_hash
-    prefabs=json.loads((existing/'encyclopedia-prefab-data.json').read_text())['by_tech'] if reusable and (existing/'encyclopedia-prefab-data.json').is_file() else {}
+    reusable=existing and (existing/'manifest.json').is_file() and json.loads((existing/'manifest.json').read_text(encoding='utf-8-sig')).get('source_assembly_sha256')==source_hash
+    prefabs=json.loads((existing/'encyclopedia-prefab-data.json').read_text(encoding='utf-8-sig'))['by_tech'] if reusable and (existing/'encyclopedia-prefab-data.json').is_file() else {}
     wanted={t for t,_,_ in order}
     # Import independently-owned icons: no dependency on the crafting tab's media.
     icon_index={}
-    if reusable and (existing/'crafting-icons.json').is_file():icon_index=json.loads((existing/'crafting-icons.json').read_text())
+    if reusable and (existing/'crafting-icons.json').is_file():icon_index=json.loads((existing/'crafting-icons.json').read_text(encoding='utf-8-sig'))
     icons=output/'base-planner-models/icons';icons.mkdir(parents=True,exist_ok=True)
     if not icon_index:
-        recipes_file=work/'builder-recipes.json';recipes_file.write_text(json.dumps([i for i in recipes if i['tech_type'] in wanted]))
-        config=work/'tools.json';config.write_text(json.dumps(dict(assetstudio=str(args.assetstudio),dotnet=str(args.dotnet))))
+        recipes_file=work/'builder-recipes.json';recipes_file.write_text(json.dumps([i for i in recipes if i['tech_type'] in wanted]), encoding='utf-8')
+        config=work/'tools.json';config.write_text(json.dumps(dict(assetstudio=str(args.assetstudio),dotnet=str(args.dotnet))), encoding='utf-8')
         run([__import__('sys').executable,Path(__file__).with_name('extract_crafting_icons.py'),'--game',game,'--tool-config',config,'--recipes',recipes_file,'--output',work/'icons','--work',work/'icon-work'])
-        icon_index={i['tech_type']:i['icon'] for i in json.loads(recipes_file.read_text()) if i.get('icon')}
+        icon_index={i['tech_type']:i['icon'] for i in json.loads(recipes_file.read_text(encoding='utf-8-sig')) if i.get('icon')}
         icon_root=work/'icons'
     else:icon_root=existing
     dimensions=cell_dimensions(base);size=[number(v) for v in re.search(r'cellSize = new Vector3\(([^)]*)\)',base)[1].split(',')]
@@ -266,19 +266,19 @@ def extract(args):
     templates |= {face['piece'] for definition in corridor_defs.values() for face in definition['faces'] if face['face'] in ('Solid','Hole')}
     templates |= {definition[key] for definition in corridor_defs.values() for key in ('support','adjustable_support') if definition[key]!='Invalid'}
     templates |= {key.replace('ExtClosed','IntClosed').replace('ExtOpened','IntOpened') for key in list(templates) if 'ExtClosed' in key or 'ExtOpened' in key}
-    model_paths={};generator_physics={};prefab_physics={};built_components={};catalog=json.loads((game/'StreamingAssets/aa/catalog.json').read_text());deps=dependency_index(catalog)
+    model_paths={};generator_physics={};prefab_physics={};built_components={};catalog=json.loads((game/'StreamingAssets/aa/catalog.json').read_text(encoding='utf-8-sig'));deps=dependency_index(catalog)
     if not args.catalog_only:
         paths={key:'Base/GeneratorPieces/'+generators[key]+'.prefab' for key in templates if key in generators}
         names={key:prefab_dependencies(catalog,path,deps) for key,path in paths.items()}
         from base_planner_physics import physics, transform_physics, merge_physics, COLLIDER_TYPES
-        hierarchy=json.loads((evidence/'object-component-hierarchy.json').read_text())
+        hierarchy=json.loads((evidence/'object-component-hierarchy.json').read_text(encoding='utf-8-sig'))
         mapping=prefab_map(resources/'EntTechData.txt',enum,database(game/'StreamingAssets/SNUnmanagedData/prefabs.db'))
         constructors={tech:records for tech,records in mapping.items() if tech in wanted|{'Battery','PowerCell'}}
         construction_names={record['prefab']:prefab_dependencies(catalog,record['prefab'],deps) for records in constructors.values() for record in records}
         cache=BundleCache(work/'bundle-cache',bundle_dir(game),args.assetstudio,args.dotnet,game/'Managed',args.schema_probe,extra_dump_types=COLLIDER_TYPES)
         cache.prepare([name for values in [*names.values(),*construction_names.values()] for name in values])
         for completed,(key,path) in enumerate(paths.items(),1):
-            folder=work/'views'/key;refs=cache.view(names[key],folder,path);links=source_links(folder,refs);primary=(folder/'primary-source').read_text() if (folder/'primary-source').is_file() else None
+            folder=work/'views'/key;refs=cache.view(names[key],folder,path);links=source_links(folder,refs);primary=(folder/'primary-source').read_text(encoding='utf-8-sig') if (folder/'primary-source').is_file() else None
             roots=[(i,src) for i,n,k,src,p in index(folder) if k=='GameObject' and src==primary and n.casefold()==generators[key].casefold()]
             target=work/'generator-models'/(key+'.bin')
             if key in ('RoomBioReactor','RoomNuclearReactor'):
@@ -286,7 +286,7 @@ def extract(args):
                 components={}
                 for _,name,kind,src,p in index(folder):
                     if kind=='MonoBehaviour' and src==primary and p and name in ('PowerSource','BaseBioReactor','BaseNuclearReactor'):
-                        text=p.read_text();components[name]={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
+                        text=p.read_text(encoding='utf-8-sig');components[name]={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
                 built_components['BaseBioReactor' if key=='RoomBioReactor' else 'BaseNuclearReactor']=components
             if roots:
                 appearance={}
@@ -322,10 +322,10 @@ def extract(args):
     from extract_encyclopedia_prefabs import scalar
     for tech,path in module_paths.items():
         folder=work/'power-module-views'/tech;module_cache.view(module_names[tech],folder,path)
-        primary=(folder/'primary-source').read_text();components={}
+        primary=(folder/'primary-source').read_text(encoding='utf-8-sig');components={}
         for _,name,kind,src,p in index(folder):
             if kind=='MonoBehaviour' and src==primary and p and name=='PowerSource':
-                text=p.read_text();components[name]={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
+                text=p.read_text(encoding='utf-8-sig');components[name]={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
         built_components[tech]=components
     pieces=[];cell_physics={}
     for completed,(tech,group,category) in enumerate(order,1):
@@ -505,7 +505,7 @@ def extract(args):
     except ImportError:pass
     if not args.catalog_only:export_textures(args,output,work)
     result=dict(schema_version=1,cell_size=size,pieces=pieces,recipes=recipes,rules=rules,source_assembly_sha256=source_hash,geometry_note='Static default cell assemblies; dynamic doors/openings follow planner placement state separately.')
-    (output/'base-planner.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
+    (output/'base-planner.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n', encoding='utf-8')
     print(json.dumps(dict(event='base-planner',pieces=len(pieces),models=sum(bool(p['mesh']) for p in pieces))),flush=True)
     return result
 

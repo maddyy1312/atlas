@@ -71,8 +71,8 @@ def build(meta,info):
  report={'types':len(entries),'categories':dict(collections.Counter(e['kind'] for e in entries.values())),'merged_numbered_groups':merged,'retained_numbered_groups':retained,'limits':['Categories are browsing classifications from actual prefab paths, TechTypes and names. No web data.','Numbered cosmetic variants merge only when TechType and available extracted gameplay properties agree. Unknown and known property sets stay distinct.','Escapepod and wreck-named prefabs retain their numbered identities. Functional PDA, console, terminal, teleporter and entry-door variants are also kept separate where interaction-data equivalence has not been established. Original prefab IDs, positions and data are preserved.']}
  return entries,report
 if __name__=='__main__':
- meta=json.loads((BASE/'data/metadata.json').read_text());info=json.loads((BASE/'data/tech-info.json').read_text())
- info['capabilities']=json.loads((BASE/'data/object-capabilities.json').read_text()) if (BASE/'data/object-capabilities.json').exists() else {}
+ meta=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'));info=json.loads((BASE/'data/tech-info.json').read_text(encoding='utf-8-sig'))
+ info['capabilities']=json.loads((BASE/'data/object-capabilities.json').read_text(encoding='utf-8-sig')) if (BASE/'data/object-capabilities.json').exists() else {}
  entries,report=build(meta,info)
- (BASE/'data/catalog.json').write_text(json.dumps(entries,indent=2)+'\n');(BASE/'data/catalog-report.json').write_text(json.dumps(report,indent=2)+'\n')
+ (BASE/'data/catalog.json').write_text(json.dumps(entries,indent=2)+'\n', encoding='utf-8');(BASE/'data/catalog-report.json').write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
  print(json.dumps({'categories':report['categories'],'merged_groups':len(report['merged_numbered_groups']),'retained_groups':len(report['retained_numbered_groups'])},indent=2))

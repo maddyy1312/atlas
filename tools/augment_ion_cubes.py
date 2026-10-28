@@ -39,7 +39,7 @@ def templates():
  return out,used
 
 def run():
- meta=json.loads((BASE/'data/metadata.json').read_text());prefabs=database();ids={e['id']:i for i,e in enumerate(meta['types'])}
+ meta=json.loads((BASE/'data/metadata.json').read_text(encoding='utf-8-sig'));prefabs=database();ids={e['id']:i for i,e in enumerate(meta['types'])}
  records=list(struct.iter_unpack('<fffII',(BASE/'data/objects.bin').read_bytes()));before=len(records)
  before_cube=sum(r[3]==ids[CUBE] for r in records)
  roots,used=templates();sources={meta['sources'][r[4]] for r in records if meta['types'][r[3]]['id'] in roots}
@@ -77,15 +77,15 @@ def run():
  for stem in ROOTS.values():
   used.update((bundle_dir(w.GAME)).glob(stem+'.prefab_*.bundle'))
  for path in [w.GAME/'Managed/Assembly-CSharp.dll',w.GAME/'StreamingAssets/SNUnmanagedData/prefabs.db']:used.add(path)
- info_path=BASE/'data/tech-info.json';info=json.loads(info_path.read_text())
+ info_path=BASE/'data/tech-info.json';info=json.loads(info_path.read_text(encoding='utf-8-sig'))
  info['by_entity'][DEPOSIT]={'Deposit resources':'Ion cube','Yield per broken piece':'1–2','Deposit mesh pieces':'6','Whole deposit yield':'6–12','Health per drillable piece':'200','Drop rule':'Ordered PlayerEntropy chance tests (0.7, then guaranteed fallback); both entries produce Ion cube','Pickup behavior':'Drillable deposit; not directly pickupable'}
- info_path.write_text(json.dumps(info,indent=2)+'\n')
- (BASE/'data/metadata.json').write_text(json.dumps(meta,indent=2)+'\n')
+ info_path.write_text(json.dumps(info,indent=2)+'\n', encoding='utf-8')
+ (BASE/'data/metadata.json').write_text(json.dumps(meta,indent=2)+'\n', encoding='utf-8')
  (BASE/'data/objects.bin').write_bytes(b''.join(struct.pack('<fffII',*r) for r in records))
- report_path=BASE/'evidence/ion-cubes-extraction.json';previous=json.loads(report_path.read_text())['placements'] if report_path.exists() else []
+ report_path=BASE/'evidence/ion-cubes-extraction.json';previous=json.loads(report_path.read_text(encoding='utf-8-sig'))['placements'] if report_path.exists() else []
  placements=previous+additions
  report=dict(method='One authored PrefabPlaceholder per actual ion pedestal; complete prefab-local and serialized placed-root transformation chains. Original type and placement indices retained.',loose_cube_count=sum(r[3]==ids[CUBE] for r in records),drillable_deposit_count=sum(r[3]==ids[DEPOSIT] for r in records),root_families={stem:sum(a['root_class_id']==cid for a in placements) for cid,stem in ROOTS.items()},placements=placements,limits=['Authored initial anchors, not live-save availability, collection or spawn-restriction simulation. Pillars animate vertically when approached.','The drillable deposit is separate and is not counted as a loose pickupable ion cube. Random drilled loot positions/amounts and runtime generators are not expanded into invented fixed cube markers.','Searched available prefab component exports for direct cube/pedestal placeholders and expanded five actual pedestal families. Arbitrary nested/runtime scripted cube production is not guaranteed.'],sources_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(used)})
- report_path.write_text(json.dumps(report,indent=2)+'\n')
+ report_path.write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
  print('Added',len(records)-before,'placements; loose ion cubes',report['loose_cube_count'],'(previous',before_cube,'); drillable ion deposits',report['drillable_deposit_count'])
  return report
 if __name__=='__main__':run()
