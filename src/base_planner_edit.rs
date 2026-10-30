@@ -48,8 +48,8 @@ impl Planner {
     fn restore_history(&mut self, plan: Plan) {
         self.plan = plan;
         self.selected_piece = None;
-        self.plan.selected = None;
-        self.plan.selected_ids.clear();
+        self.selected = None;
+        self.selected_ids.clear();
         self.renaming_base = None;
         self.inspect = true;
         // IDs remain monotonic across undo/redo to avoid reviving stale handles.
@@ -97,14 +97,14 @@ impl Planner {
         }
     }
     fn copy_components(&mut self, ctx: &egui::Context, cut: bool) {
-        if self.plan.selected_ids.is_empty() {
+        if self.selected_ids.is_empty() {
             return;
         }
         let members: Vec<_> = self
             .plan
             .placements
             .iter()
-            .filter(|p| self.plan.selected_ids.contains(&p.id))
+            .filter(|p| self.selected_ids.contains(&p.id))
             .map(|p| p.id)
             .collect();
         let copied: BTreeSet<_> = members.iter().copied().collect();
@@ -112,7 +112,7 @@ impl Planner {
             .plan
             .attachments
             .iter()
-            .filter(|a| self.plan.selected_ids.contains(&a.id) && !copied.contains(&a.parent_id))
+            .filter(|a| self.selected_ids.contains(&a.id) && !copied.contains(&a.parent_id))
             .cloned()
             .collect();
         let record = Clipboard {
@@ -142,7 +142,8 @@ impl Planner {
         if record.format != "atlas-base-components" || record.version != 1 {
             return Err("Unsupported copied components.".into());
         }
-        let target = self.plan.selected;
+        let target = self.selected;
+        let selection_before = self.selected_ids.clone();
         let before = self.plan.clone();
         // Apply as one transaction: a rejected interior paste leaves no partial base.
         let result = (|| {
@@ -154,7 +155,7 @@ impl Planner {
                     .map(|p| p.id)
                     .chain(before.attachments.iter().map(|a| a.id))
                     .collect();
-                self.plan.selected_ids = self
+                self.selected_ids = self
                     .plan
                     .placements
                     .iter()
@@ -162,11 +163,11 @@ impl Planner {
                     .chain(self.plan.attachments.iter().map(|a| a.id))
                     .filter(|id| !old.contains(id))
                     .collect();
-                self.plan.selected = self
+                self.selected = self
                     .plan
                     .placements
                     .iter()
-                    .find(|p| self.plan.selected_ids.contains(&p.id))
+                    .find(|p| self.selected_ids.contains(&p.id))
                     .map(|p| p.id);
             }
             if !record.interiors.is_empty() {
@@ -216,14 +217,16 @@ impl Planner {
                     selected.insert(item.id);
                     self.plan.attachments.push(item);
                 }
-                self.plan.selected = Some(parent_id);
-                self.plan.selected_ids = selected;
+                self.selected = Some(parent_id);
+                self.selected_ids = selected;
             }
             self.dirty = true;
             Ok(())
         })();
         if result.is_err() {
             self.plan = before;
+            self.selected = target;
+            self.selected_ids = selection_before;
         }
         result
     }

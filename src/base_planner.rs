@@ -4,6 +4,9 @@
 mod edit;
 #[path = "base_planner_saves.rs"]
 mod saves;
+#[path = "base_planner_tracked.rs"]
+mod tracked;
+use tracked::Tracked;
 
 use crate::base_planner_rules::{self as rules, Attachment, Piece, Placement};
 use crate::crafting_model::{Catalog, Node, Plan as MaterialPlan};
@@ -27,16 +30,15 @@ struct Dataset {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Plan {
-    placements: Vec<Placement>,
-    attachments: Vec<Attachment>,
+    placements: Tracked<Vec<Placement>>,
+    attachments: Tracked<Vec<Attachment>>,
     /// Retain unfinished partition plans without applying them to the base.
-    disabled_partitions: Vec<Attachment>,
+    disabled_partitions: Tracked<Vec<Attachment>>,
     depth: f32,
     daylight: f32,
-    selected: Option<u64>,
-    selected_ids: BTreeSet<u64>,
-    base_names: BTreeMap<u64, String>,
-    gathered: BTreeSet<String>,
+
+    base_names: Tracked<BTreeMap<u64, String>>,
+    gathered: Tracked<BTreeSet<String>>,
 }
 #[derive(Default)]
 struct Branch {
@@ -60,7 +62,10 @@ impl Branch {
 }
 #[derive(Default)]
 struct DerivedCache {
-    plan: Option<Plan>,
+    geometry_key: Option<(u64, u64)>,
+    group_key: Option<u64>,
+    summary_key: Option<(u64, u64, u32, u32)>,
+    curves_key: Option<(u64, u64, u32, u32, u64)>,
     instances: Option<Vec<Instance>>,
     groups: Option<Vec<(u64, Vec<u64>)>>,
     summary: Option<crate::base_planner_energy::Summary>,
@@ -78,6 +83,8 @@ pub struct Planner {
     data: Dataset,
     catalog: Catalog,
     plan: Plan,
+    selected: Option<u64>,
+    selected_ids: BTreeSet<u64>,
     error: Option<String>,
     search: String,
     selected_piece: Option<String>,
@@ -117,6 +124,8 @@ impl Planner {
                 items: BTreeMap::new(),
             },
             plan,
+            selected: None,
+            selected_ids: Default::default(),
             error: None,
             search: String::new(),
             selected_piece: None,
@@ -279,7 +288,7 @@ impl Planner {
                     });
                 });
                 if interior {
-                    let parent = self.plan.selected;
+                    let parent = self.selected;
                     let target_slot = self.component_slot(&piece, parent);
                     let allowed = parent
                         .ok_or_else(|| "Select a base piece".to_string())
@@ -389,21 +398,21 @@ impl Planner {
     }
     fn select_components(&mut self, ids: BTreeSet<u64>, extend: bool, context: Option<u64>) {
         if !extend {
-            self.plan.selected_ids.clear();
+            self.selected_ids.clear();
         }
-        if extend && ids.iter().all(|id| self.plan.selected_ids.contains(id)) {
-            self.plan.selected_ids.retain(|id| !ids.contains(id));
+        if extend && ids.iter().all(|id| self.selected_ids.contains(id)) {
+            self.selected_ids.retain(|id| !ids.contains(id));
         } else {
-            self.plan.selected_ids.extend(ids);
+            self.selected_ids.extend(ids);
         }
-        self.plan.selected = context;
+        self.selected = context;
         self.dirty = true;
     }
     /// List entries toggle independently; new placements still select normally.
     fn toggle_list_components(&mut self, ids: BTreeSet<u64>, extend: bool, context: Option<u64>) {
-        if !ids.is_empty() && ids.iter().all(|id| self.plan.selected_ids.contains(id)) {
-            self.plan.selected_ids.retain(|id| !ids.contains(id));
-            self.plan.selected = None;
+        if !ids.is_empty() && ids.iter().all(|id| self.selected_ids.contains(id)) {
+            self.selected_ids.retain(|id| !ids.contains(id));
+            self.selected = None;
             self.dirty = true;
         } else {
             self.select_components(ids, extend, context);
@@ -417,9 +426,9 @@ impl Planner {
         self.plan
             .disabled_partitions
             .retain(|a| !ids.contains(&a.id) && !ids.contains(&a.parent_id));
-        self.plan.selected_ids.retain(|id| !ids.contains(id));
-        if self.plan.selected.is_some_and(|id| ids.contains(&id)) {
-            self.plan.selected = None;
+        self.selected_ids.retain(|id| !ids.contains(id));
+        if self.selected.is_some_and(|id| ids.contains(&id)) {
+            self.selected = None;
         }
         self.dirty = true;
     }
@@ -427,19 +436,47 @@ impl Planner {
         self.remove_components(&self.descendants(id));
     }
     fn remove_selected(&mut self) {
-        self.remove_components(&self.plan.selected_ids.clone());
+        self.remove_components(&self.selected_ids.clone());
     }
     /// Derived geometry and totals depend on plan content, never on camera pose.
-    /// Comparing the small record vectors also catches edits made by any panel.
+    /// Collection versions detect edits from every panel without scanning plan records.
     fn sync_derived(&self) {
         let mut cache = self.derived.borrow_mut();
-        if cache.plan.as_ref() != Some(&self.plan) {
-            *cache = DerivedCache {
-                plan: Some(self.plan.clone()),
-                ..Default::default()
-            };
+        let geometry = (
+            self.plan.placements.version(),
+            self.plan.attachments.version(),
+        );
+        let summary = (
+            geometry.0,
+            geometry.1,
+            self.plan.depth.to_bits(),
+            self.plan.daylight.to_bits(),
+        );
+        let curves = (
+            summary.0,
+            summary.1,
+            summary.2,
+            summary.3,
+            self.plan.base_names.version(),
+        );
+        if cache.geometry_key != Some(geometry) {
+            cache.geometry_key = Some(geometry);
+            cache.instances = None;
+        }
+        if cache.group_key != Some(geometry.0) {
+            cache.group_key = Some(geometry.0);
+            cache.groups = None;
+        }
+        if cache.summary_key != Some(summary) {
+            cache.summary_key = Some(summary);
+            cache.summary = None;
+        }
+        if cache.curves_key != Some(curves) {
+            cache.curves_key = Some(curves);
+            cache.power_curves = None;
         }
     }
+
     fn base_groups(&self) -> Vec<(u64, Vec<u64>)> {
         self.sync_derived();
         if let Some(groups) = &self.derived.borrow().groups {
@@ -451,8 +488,6 @@ impl Planner {
     }
     pub fn share_plan(&self) -> serde_json::Value {
         let mut p = self.plan.clone();
-        p.selected = None;
-        p.selected_ids.clear();
         p.gathered.clear();
         serde_json::to_value(p).unwrap_or_default()
     }
@@ -580,8 +615,8 @@ impl Planner {
             self.plan.placements.clear();
             self.plan.attachments.clear();
             self.plan.disabled_partitions.clear();
-            self.plan.selected_ids.clear();
-            self.plan.selected = None;
+            self.selected_ids.clear();
+            self.selected = None;
             self.plan.base_names.clear();
             self.dirty = true;
         }
@@ -599,8 +634,7 @@ impl Planner {
                 .iter()
                 .flat_map(|id| self.descendants(*id))
                 .collect();
-            let selected =
-                !ids.is_empty() && ids.iter().all(|id| self.plan.selected_ids.contains(id));
+            let selected = !ids.is_empty() && ids.iter().all(|id| self.selected_ids.contains(id));
             egui::collapsing_header::CollapsingState::load_with_default_open(
                 ui.ctx(),
                 ui.make_persistent_id(("planned-base", base_id)),
@@ -690,12 +724,9 @@ impl Planner {
                                     (ui.available_width() - 65.).max(40.),
                                     ui.spacing().interact_size.y,
                                 ],
-                                egui::Button::selectable(
-                                    self.plan.selected_ids.contains(&id),
-                                    &name,
-                                )
-                                .right_text("")
-                                .truncate(),
+                                egui::Button::selectable(self.selected_ids.contains(&id), &name)
+                                    .right_text("")
+                                    .truncate(),
                             )
                             .on_hover_text(&name)
                             .clicked()
@@ -733,7 +764,7 @@ impl Planner {
                                             ui.spacing().interact_size.y,
                                         ],
                                         egui::Button::selectable(
-                                            self.plan.selected_ids.contains(&child),
+                                            self.selected_ids.contains(&child),
                                             &name,
                                         )
                                         .right_text("")
@@ -803,7 +834,7 @@ impl Planner {
     }
     fn materials(&mut self, ui: &mut egui::Ui) {
         let mut plan = MaterialPlan {
-            gathered: self.plan.gathered.clone(),
+            gathered: (*self.plan.gathered).clone(),
             ..Default::default()
         };
         for key in self
@@ -847,8 +878,8 @@ impl Planner {
                 self.material_tree(ui, &mut plan, node, &i.to_string());
             }
         }
-        if self.plan.gathered != plan.gathered {
-            self.plan.gathered = plan.gathered;
+        if *self.plan.gathered != plan.gathered {
+            self.plan.gathered = plan.gathered.into();
             self.dirty = true;
         }
     }
@@ -889,7 +920,6 @@ impl Planner {
     }
     fn interior_panel(&mut self, ui: &mut egui::Ui) {
         let Some(parent) = self
-            .plan
             .selected
             .and_then(|id| self.plan.placements.iter().find(|p| p.id == id))
             .cloned()
@@ -1089,34 +1119,48 @@ impl Planner {
                     .changed();
                 // Thermal output still depends on the chosen environment;
                 // charging and scanning always use their active consumption.
-                for piece in &mut self.plan.placements {
+                for index in 0..self.plan.placements.len() {
+                    let piece = &self.plan.placements[index];
                     if crate::base_planner_energy::is_thermal(&piece.tech) {
                         let name = rules::find_piece(&self.data.pieces, &piece.tech)
                             .map(|p| p.name.as_str())
                             .unwrap_or(&piece.tech);
-                        ui.push_id(piece.id, |ui| {
-                            ui.label(name);
-                            self.dirty |= ui
-                                .add(
-                                    egui::Slider::new(&mut piece.temperature, 0.0..=200.0)
+                        let mut temperature = piece.temperature;
+                        let changed = ui
+                            .push_id(piece.id, |ui| {
+                                ui.label(name);
+                                ui.add(
+                                    egui::Slider::new(&mut temperature, 0.0..=200.0)
                                         .text("Temperature")
                                         .suffix(" °C"),
                                 )
-                                .changed();
-                        });
+                                .changed()
+                            })
+                            .inner;
+                        if changed {
+                            self.plan.placements[index].temperature = temperature;
+                            self.dirty = true;
+                        }
                     }
                 }
-                for piece in &mut self.plan.attachments {
+                for index in 0..self.plan.attachments.len() {
+                    let piece = &self.plan.attachments[index];
                     if crate::base_planner_energy::is_thermal(&piece.tech) {
-                        ui.push_id(piece.id, |ui| {
-                            self.dirty |= ui
-                                .add(
-                                    egui::Slider::new(&mut piece.temperature, 0.0..=200.0)
+                        let mut temperature = piece.temperature;
+                        let changed = ui
+                            .push_id(piece.id, |ui| {
+                                ui.add(
+                                    egui::Slider::new(&mut temperature, 0.0..=200.0)
                                         .text("Thermal plant temperature")
                                         .suffix(" °C"),
                                 )
-                                .changed();
-                        });
+                                .changed()
+                            })
+                            .inner;
+                        if changed {
+                            self.plan.attachments[index].temperature = temperature;
+                            self.dirty = true;
+                        }
                     }
                 }
                 let summary = self.summary();
@@ -1202,11 +1246,16 @@ impl Planner {
     }
     fn instances(&self) -> Vec<Instance> {
         self.sync_derived();
-        if let Some(instances) = &self.derived.borrow().instances {
-            return instances.clone();
+        if self.derived.borrow().instances.is_none() {
+            let instances = self.build_instances();
+            self.derived.borrow_mut().instances = Some(instances);
         }
-        let instances = self.build_instances();
-        self.derived.borrow_mut().instances = Some(instances.clone());
+        let mut instances = self.derived.borrow().instances.as_ref().unwrap().clone();
+        for instance in &mut instances {
+            if self.selected_ids.contains(&instance.id) {
+                instance.color = [0.35, 0.85, 1.];
+            }
+        }
         instances
     }
     fn build_instances(&self) -> Vec<Instance> {
@@ -1226,11 +1275,7 @@ impl Planner {
             let Some(piece) = rules::find_piece(&self.data.pieces, &p.tech) else {
                 continue;
             };
-            let color = if self.plan.selected_ids.contains(&p.id) {
-                [0.35, 0.85, 1.]
-            } else {
-                [1.; 3]
-            };
+            let color = [1.; 3];
             let mut render_yaw = p.yaw as f32 * 90.;
             if piece.cell_type == "Observatory" {
                 // The game rotates the observatory shell toward its sole
@@ -1492,11 +1537,7 @@ impl Planner {
                     position,
                     yaw,
                     bounds: piece.bounds,
-                    color: if self.plan.selected_ids.contains(&a.id) {
-                        [0.35, 0.85, 1.]
-                    } else {
-                        [1.; 3]
-                    },
+                    color: [1.; 3],
                 });
             }
         }
@@ -1508,8 +1549,8 @@ impl Planner {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.selected_piece = None;
-            self.plan.selected = None;
-            self.plan.selected_ids.clear();
+            self.selected = None;
+            self.selected_ids.clear();
             self.inspect = false;
             self.message = None;
             self.dirty = true;
@@ -1533,7 +1574,7 @@ impl Planner {
                             || i.consume_key(m, egui::Key::Backspace)
                     })
             });
-            if delete && !self.plan.selected_ids.is_empty() {
+            if delete && !self.selected_ids.is_empty() {
                 self.remove_selected();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
@@ -1580,10 +1621,10 @@ impl Planner {
                         ),
                         crate::ui_polish::ACCENT,
                     );
-                } else if !self.plan.selected_ids.is_empty() {
+                } else if !self.selected_ids.is_empty() {
                     crate::ui_polish::badge(
                         ui,
-                        &format!("{} selected", self.plan.selected_ids.len()),
+                        &format!("{} selected", self.selected_ids.len()),
                         crate::ui_polish::ACCENT,
                     );
                 }
@@ -1607,7 +1648,7 @@ impl Planner {
                 }
                 if ui
                     .add_enabled(
-                        !self.plan.selected_ids.is_empty(),
+                        !self.selected_ids.is_empty(),
                         egui::Button::new(
                             egui::RichText::new("Remove selected").color(crate::ui_polish::RED),
                         ),
@@ -1706,8 +1747,8 @@ impl Planner {
                         hit_parent,
                     );
                 } else if !ctx.input(|i| i.modifiers.shift) {
-                    self.plan.selected_ids.clear();
-                    self.plan.selected = None;
+                    self.selected_ids.clear();
+                    self.selected = None;
                     self.dirty = true;
                 }
             }
@@ -1739,7 +1780,7 @@ impl Planner {
                     // Interior miss-clicks select the room, never erase it and
                     // every installed component. The explicit remove button
                     // remains available when the whole room is intended.
-                    self.plan.selected = Some(id);
+                    self.selected = Some(id);
                 } else {
                     self.remove(id);
                 }
@@ -2137,6 +2178,46 @@ mod tests {
         }
     }
     #[test]
+    fn selection_and_operating_assumptions_keep_cached_geometry() {
+        let root = std::env::temp_dir().join(format!("atlas-planner-cache-{}", std::process::id()));
+        let mut app = Planner::new(root.join("data"), root.join("state"));
+        app.data.pieces = vec![Piece {
+            tech: "Room".into(),
+            kind: "base_cell".into(),
+            cell_type: "Room".into(),
+            grid_cells: vec![[0, 0, 0]],
+            mesh: "test.atlasmesh".into(),
+            ..Default::default()
+        }]
+        .into();
+        app.plan.placements.push(Placement {
+            id: 1,
+            tech: "Room".into(),
+            ..Default::default()
+        });
+        app.instances();
+        let key = app.derived.borrow().geometry_key;
+        let snapshot = app.plan.clone();
+        app.selected_ids.insert(1);
+        let selected = app.instances();
+        assert_eq!(app.derived.borrow().geometry_key, key);
+        assert!(selected.iter().all(|i| i.color == [0.35, 0.85, 1.]));
+        app.plan.depth = 300.;
+        app.instances();
+        assert_eq!(app.derived.borrow().geometry_key, key);
+        assert_eq!(app.plan.placements.version(), snapshot.placements.version());
+        app.plan.placements[0].position[0] = 5.;
+        app.instances();
+        assert_ne!(app.derived.borrow().geometry_key, key);
+        assert_eq!(snapshot.placements[0].position[0], 0.);
+        let legacy: Plan = serde_json::from_value(
+            serde_json::json!({"selected":1,"selected_ids":[1],"placements":[]}),
+        )
+        .unwrap();
+        assert!(legacy.placements.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn layer_shortcuts_work_after_a_catalog_button_has_focus() {
         let root = std::env::temp_dir().join("atlas-planner-shortcut-fixture");
         let mut app = Planner::new(root.clone(), root);
@@ -2184,7 +2265,7 @@ mod tests {
         let root = std::env::temp_dir().join("atlas-planner-escape-fixture");
         let mut app = Planner::new(root.clone(), root);
         app.selected_piece = Some("BaseRoom".into());
-        app.plan.selected = Some(1);
+        app.selected = Some(1);
         app.inspect = true;
         let ctx = egui::Context::default();
         let _ = ctx.run(
@@ -2195,7 +2276,7 @@ mod tests {
             |ctx| app.shortcuts(ctx),
         );
         assert!(app.selected_piece.is_none());
-        assert!(app.plan.selected.is_none());
+        assert!(app.selected.is_none());
         assert!(!app.inspect);
     }
     #[test]
@@ -2228,7 +2309,7 @@ mod tests {
             .extra
             .insert("body_mesh".into(), serde_json::json!(""));
         app.data.pieces = vec![piece].into();
-        app.plan.placements = vec![Placement {
+        *app.plan.placements = vec![Placement {
             id: 1,
             tech: "TestFoundation".into(),
             ..Default::default()
@@ -2268,12 +2349,12 @@ mod tests {
             ..Default::default()
         };
         app.data.pieces = vec![room, window].into();
-        app.plan.placements = vec![Placement {
+        *app.plan.placements = vec![Placement {
             id: 1,
             tech: "TestRoom".into(),
             ..Default::default()
         }];
-        app.plan.attachments = vec![Attachment {
+        *app.plan.attachments = vec![Attachment {
             id: 2,
             parent_id: 1,
             tech: "TestWindow".into(),
@@ -2310,7 +2391,7 @@ mod tests {
             ]),
         );
         app.data.pieces = vec![room].into();
-        app.plan.placements = vec![
+        *app.plan.placements = vec![
             Placement {
                 id: 1,
                 tech: "Room".into(),
@@ -2398,7 +2479,7 @@ mod tests {
             ..Default::default()
         };
         app.data.pieces = vec![room, neighbor].into();
-        app.plan.placements = vec![
+        *app.plan.placements = vec![
             Placement {
                 id: 1,
                 tech: "Room".into(),
@@ -2443,7 +2524,8 @@ mod tests {
                 id: 1,
                 tech: room.key().into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         app.add_attachment(1, &reactor, Some(0));

@@ -344,9 +344,7 @@ fn subset(
             }
         }
     }
-    copy.base_names = names;
-    copy.selected = None;
-    copy.selected_ids.clear();
+    copy.base_names = names.into();
     copy
 }
 
@@ -532,8 +530,8 @@ impl Planner {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        self.plan.selected = None;
-        self.plan.selected_ids.clear();
+        self.selected = None;
+        self.selected_ids.clear();
         self.selected_piece = None;
         self.renaming_base = None;
         self.inspect = true;
