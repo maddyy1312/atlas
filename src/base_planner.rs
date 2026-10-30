@@ -1640,7 +1640,7 @@ impl Planner {
         egui::CollapsingHeader::new("Options")
             .default_open(true)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.inspect, false, "Place");
                     ui.selectable_value(&mut self.inspect, true, "Inspect");
                 });
@@ -1673,7 +1673,7 @@ impl Planner {
                 ui.checkbox(&mut self.show_icons, "Show icons");
                 ui.checkbox(&mut self.view.textures, "Base textures");
                 ui.checkbox(&mut self.view.transparency, "Transparency");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Layer");
                     ui.add(egui::DragValue::new(&mut self.level).range(-100..=100));
                     ui.weak(format!("{:.1} m", self.level as f32 * rules::CELL_SIZE[1]));
@@ -1727,6 +1727,22 @@ impl Planner {
             });
         import
     }
+    fn sidebars(&mut self, ctx: &egui::Context) -> bool {
+        let mut import = false;
+        egui::SidePanel::left("base-options")
+            .default_width(320.)
+            .width_range(240.0..=480.0)
+            .show(ctx, |ui| {
+                import = crate::ui_polish::sidebar_scroll(ui, "base-left", |ui| self.left(ui));
+            });
+        egui::SidePanel::right("base-requirements")
+            .default_width(360.)
+            .width_range(280.0..=580.0)
+            .show(ctx, |ui| {
+                crate::ui_polish::sidebar_scroll(ui, "base-right", |ui| self.right(ui));
+            });
+        import
+    }
     pub fn ui(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
         // Undo runs before taking the frame snapshot, so it never records itself.
         self.history_shortcuts(ctx);
@@ -1742,21 +1758,7 @@ impl Planner {
             egui::CentralPanel::default().show(ctx,|ui|{ui.heading("Base Planning");ui.label("Import Habitat Builder pieces, models and building rules from your installed game.");import=ui.button("Import base planning data").clicked();if self.root.join("base-planner.json").exists(){ui.weak(self.error.as_deref().unwrap_or_default());}});
             return import;
         }
-        let mut import = false;
-        egui::SidePanel::left("base-options")
-            .default_width(320.)
-            .width_range(240.0..=480.0)
-            .show(ctx, |ui| {
-                import = self.left(ui);
-            });
-        egui::SidePanel::right("base-requirements")
-            .default_width(360.)
-            .width_range(280.0..=580.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("base-right")
-                    .show(ui, |ui| self.right(ui));
-            });
+        let import = self.sidebars(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             self.view.controls(ui);
             let mut instances = self.instances();
@@ -2179,6 +2181,128 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }
     }
+    #[test]
+    fn planner_sidebars_can_be_dragged_smaller_with_large_text() {
+        fn draw(app: &mut Planner, ctx: &egui::Context, events: Vec<egui::Event>) {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 850.),
+                    )),
+                    time: Some(ctx.input(|i| i.time) + 1. / 60.),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.sidebars(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("3D canvas");
+                    });
+                },
+            );
+        }
+        fn panel(ctx: &egui::Context, id: &str) -> egui::Rect {
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new(id))
+                .unwrap()
+                .rect
+        }
+        fn drag(app: &mut Planner, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+            draw(app, ctx, vec![egui::Event::PointerMoved(from)]);
+            draw(
+                app,
+                ctx,
+                vec![egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            draw(app, ctx, vec![egui::Event::PointerMoved(to)]);
+            draw(app, ctx, vec![]);
+            draw(
+                app,
+                ctx,
+                vec![egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            draw(app, ctx, vec![]);
+            draw(app, ctx, vec![]);
+        }
+        let root =
+            std::env::temp_dir().join(format!("atlas-sidebar-resize-{}", std::process::id()));
+        let mut app = Planner::new(root.join("data"), root.join("state"));
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        crate::configure_reading_text(&ctx, 26.);
+        draw(&mut app, &ctx, vec![]);
+        draw(&mut app, &ctx, vec![]);
+        let left = panel(&ctx, "base-options");
+        drag(
+            &mut app,
+            &ctx,
+            egui::pos2(left.right(), 200.),
+            egui::pos2(240., 200.),
+        );
+        let left = panel(&ctx, "base-options");
+        assert!(
+            (left.width() - 240.).abs() <= 1.,
+            "Left sidebar snapped to content width: {left:?}"
+        );
+        let right = panel(&ctx, "base-requirements");
+        drag(
+            &mut app,
+            &ctx,
+            egui::pos2(right.left(), 200.),
+            egui::pos2(1400. - 280., 200.),
+        );
+        let right = panel(&ctx, "base-requirements");
+        assert!(
+            (right.width() - 280.).abs() <= 1.,
+            "Right sidebar snapped to content width: {right:?}"
+        );
+        // Resizing remains bidirectional after the content has been narrowed.
+        drag(
+            &mut app,
+            &ctx,
+            egui::pos2(left.right(), 200.),
+            egui::pos2(400., 200.),
+        );
+        assert!((panel(&ctx, "base-options").width() - 400.).abs() <= 1.);
+        drag(
+            &mut app,
+            &ctx,
+            egui::pos2(400., 200.),
+            egui::pos2(240., 200.),
+        );
+        drag(
+            &mut app,
+            &ctx,
+            egui::pos2(right.left(), 200.),
+            egui::pos2(1400. - 480., 200.),
+        );
+        assert!((panel(&ctx, "base-requirements").width() - 480.).abs() <= 1.);
+        drag(
+            &mut app,
+            &ctx,
+            egui::pos2(1400. - 480., 200.),
+            egui::pos2(1400. - 280., 200.),
+        );
+        // The chosen widths persist through redraws and changes in reading size.
+        crate::configure_reading_text(&ctx, 18.);
+        draw(&mut app, &ctx, vec![]);
+        crate::configure_reading_text(&ctx, 26.);
+        draw(&mut app, &ctx, vec![]);
+        assert!((panel(&ctx, "base-options").width() - 240.).abs() <= 1.);
+        assert!((panel(&ctx, "base-requirements").width() - 280.).abs() <= 1.);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn selection_and_operating_assumptions_keep_cached_geometry() {
         let root = std::env::temp_dir().join(format!("atlas-planner-cache-{}", std::process::id()));

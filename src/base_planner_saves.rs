@@ -357,7 +357,7 @@ impl Planner {
         egui::CollapsingHeader::new("Base Plans")
             .default_open(false)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Save whole plan…").clicked() {
                         self.library
                             .begin_save("My base plan".into(), self.snapshot(None));
@@ -399,8 +399,10 @@ impl Planner {
                                         if ui
                                             .add_sized(
                                                 [ui.available_width(), 20.],
-                                                egui::Button::selectable(false, name),
+                                                egui::Button::selectable(false, name.clone())
+                                                    .truncate(),
                                             )
+                                            .on_hover_text(name.as_ref())
                                             .clicked()
                                         {
                                             if let Err(error) = self.library.open(&path) {

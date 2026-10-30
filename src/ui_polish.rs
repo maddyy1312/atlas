@@ -79,3 +79,25 @@ pub fn coordinates(ui: &mut egui::Ui, p: [f32; 3]) {
         );
     }
 }
+
+/// Keep a resizable sidebar's outer viewport independent of its content width.
+/// Text wraps first; unusually wide controls remain reachable by scrolling.
+pub fn sidebar_scroll<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let width = ui.available_width();
+    egui::ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .max_width(width)
+        .max_height(ui.available_height())
+        .show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.spacing_mut().text_edit_width = (width - 24.).max(24.);
+            ui.spacing_mut().slider_width = (width - 110.).clamp(32., 160.);
+            content(ui)
+        })
+        .inner
+}
