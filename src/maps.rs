@@ -1,10 +1,10 @@
 //! Build terrain textures and smoothed biome boundaries from imported raster data.
+use atlas_core::*;
 use eframe::egui::{self, Color32};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-use atlas_core::*;
 pub struct MapView {
     pub names: Vec<String>,
     pub regions: Vec<u16>,
@@ -355,11 +355,21 @@ fn relief(heights: &[f32], meta: &Metadata, x: usize, y: usize, range: [f32; 2])
 fn local_height_relief(h: f32, pixel: f32, sample: impl Fn(f32, f32) -> f32) -> f32 {
     const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const DIRECTIONS: [(f32, f32); 8] = [
-        (1., 0.), (DIAGONAL, DIAGONAL), (0., 1.), (-DIAGONAL, DIAGONAL),
-        (-1., 0.), (-DIAGONAL, -DIAGONAL), (0., -1.), (DIAGONAL, -DIAGONAL),
+        (1., 0.),
+        (DIAGONAL, DIAGONAL),
+        (0., 1.),
+        (-DIAGONAL, DIAGONAL),
+        (-1., 0.),
+        (-DIAGONAL, -DIAGONAL),
+        (0., -1.),
+        (DIAGONAL, -DIAGONAL),
     ];
     let radius = 12. / pixel;
-    let surroundings = DIRECTIONS.iter().map(|&(x, y)| sample(x * radius, y * radius)).sum::<f32>() / 8.;
+    let surroundings = DIRECTIONS
+        .iter()
+        .map(|&(x, y)| sample(x * radius, y * radius))
+        .sum::<f32>()
+        / 8.;
     ((h - surroundings) / 240.).clamp(-0.045, 0.04)
 }
 
@@ -1256,17 +1266,24 @@ mod tests {
     fn raised_terrain_does_not_cast_a_distant_cross_shaped_halo() {
         let meta = relief_metadata(128);
         let flat = vec![-100.; 128 * 128];
-        let raised: Vec<_> = (0..128 * 128).map(|i| {
-            let x = (i % 128) as f32 - 64.;
-            let y = (i / 128) as f32 - 64.;
-            if x*x + y*y <= 8.*8. { 0. } else { -100. }
-        }).collect();
-        for (x,y) in [(96,64),(32,64),(64,96),(64,32)] {
-            assert!((relief(&raised,&meta,x,y,[-200.,0.])-relief(&flat,&meta,x,y,[-200.,0.])).abs() < 0.001);
+        let raised: Vec<_> = (0..128 * 128)
+            .map(|i| {
+                let x = (i % 128) as f32 - 64.;
+                let y = (i / 128) as f32 - 64.;
+                if x * x + y * y <= 8. * 8. { 0. } else { -100. }
+            })
+            .collect();
+        for (x, y) in [(96, 64), (32, 64), (64, 96), (64, 32)] {
+            assert!(
+                (relief(&raised, &meta, x, y, [-200., 0.])
+                    - relief(&flat, &meta, x, y, [-200., 0.]))
+                .abs()
+                    < 0.001
+            );
         }
         // Neighbourhood contrast is bounded, even beside an extreme cliff.
-        assert_eq!(local_height_relief(-100.,1.,|_,_| 1000.),-0.045);
-        assert!(local_height_relief(0.,1.,|x,y| x*2.+y*3.).abs() < 0.00001);
+        assert_eq!(local_height_relief(-100., 1., |_, _| 1000.), -0.045);
+        assert!(local_height_relief(0., 1., |x, y| x * 2. + y * 3.).abs() < 0.00001);
     }
     // Optional visual fixture: render imported heights directly without building every map texture.
     #[test]

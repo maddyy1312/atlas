@@ -1,146 +1,258 @@
 """Independent map variants. Only validated, complete stages replace an active profile."""
+
 from __future__ import annotations
-import hashlib,json,os,shutil,time,uuid
+import hashlib, json, os, shutil, time, uuid
 from pathlib import Path
 import data_sections as sections
 
-OPTIONS=json.loads((Path(__file__).resolve().parents[1]/'distribution/map-import-options.json').read_text(encoding='utf-8-sig'))
-BY_ID={option['id']:option for option in OPTIONS}
-SEED=('metadata.json','biomes.bin','slots.bin','cave-batches.json')
-MAP_FILES=('metadata.json','biomes.bin',*sections.files('terrain'))
+OPTIONS = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "distribution/map-import-options.json"
+    ).read_text(encoding="utf-8-sig")
+)
+BY_ID = {option["id"]: option for option in OPTIONS}
+SEED = ("metadata.json", "biomes.bin", "slots.bin", "cave-batches.json")
+MAP_FILES = ("metadata.json", "biomes.bin", *sections.files("terrain"))
+
 
 def selected(identity):
- if identity=='all':return OPTIONS
- if identity not in BY_ID:raise ValueError('Unknown map profile: '+identity)
- return [BY_ID[identity]]
+    if identity == "all":
+        return OPTIONS
+    if identity not in BY_ID:
+        raise ValueError("Unknown map profile: " + identity)
+    return [BY_ID[identity]]
+
 
 def status(root):
- """Read bounded manifests only; never walk large tile trees for UI status."""
- root=Path(root)
- legacy=dict(id='legacy',source='legacy',label='Existing map',mesh_ready=(root/'mesh3d/index.json').is_file(),textures_ready=(root/'terrain-colours/index.json').is_file(),bytes=0)
- result=[legacy]
- for option in OPTIONS:
-  item=dict(option,mesh_ready=False,textures_ready=False,bytes=0,mesh_bytes=0,textures_bytes=0)
-  try:
-   saved=json.loads((root/'map-imports'/option['id']/'profile.json').read_text(encoding='utf-8-sig'))
-   if saved.get('id')==option['id']:item.update({k:v for k,v in saved.items() if k not in option})
-  except (OSError,ValueError,TypeError):pass
-  result.append(item)
- return result
+    """Read bounded manifests only; never walk large tile trees for UI status."""
+    root = Path(root)
+    legacy = dict(
+        id="legacy",
+        source="legacy",
+        label="Existing map",
+        mesh_ready=(root / "mesh3d/index.json").is_file(),
+        textures_ready=(root / "terrain-colours/index.json").is_file(),
+        bytes=0,
+    )
+    result = [legacy]
+    for option in OPTIONS:
+        item = dict(
+            option,
+            mesh_ready=False,
+            textures_ready=False,
+            bytes=0,
+            mesh_bytes=0,
+            textures_bytes=0,
+        )
+        try:
+            saved = json.loads(
+                (root / "map-imports" / option["id"] / "profile.json").read_text(
+                    encoding="utf-8-sig"
+                )
+            )
+            if saved.get("id") == option["id"]:
+                item.update({k: v for k, v in saved.items() if k not in option})
+        except (OSError, ValueError, TypeError):
+            pass
+        result.append(item)
+    return result
+
 
 def safe_tree(root):
- if root.is_symlink() or (root.exists() and any(p.is_symlink() for p in root.rglob('*'))):raise ValueError('Map profile contains a symbolic link')
+    if root.is_symlink() or (
+        root.exists() and any(p.is_symlink() for p in root.rglob("*"))
+    ):
+        raise ValueError("Map profile contains a symbolic link")
 
-def activate(stage,target):
- target.parent.mkdir(parents=True,exist_ok=True)
- backup=target.parent/('.'+target.name+'.previous-'+uuid.uuid4().hex)
- if target.exists():target.replace(backup)
- try:stage.replace(target)
- except BaseException:
-  if backup.exists():backup.replace(target)
-  raise
- if backup.exists():shutil.rmtree(backup)
 
-def describe(folder,option,fingerprint=None):
- mesh_bytes=texture_bytes=total=0
- for p in folder.rglob('*'):
-  if not p.is_file() or p.name=='profile.json':continue
-  size=p.stat().st_size;total+=size
-  if 'terrain-colours' in p.relative_to(folder).parts:texture_bytes+=size
-  else:mesh_bytes+=size
- doc=dict(option,version=1,mesh_ready=(folder/'mesh3d/index.json').is_file(),textures_ready=(folder/'terrain-colours/index.json').is_file(),bytes=total,mesh_bytes=mesh_bytes,textures_bytes=texture_bytes,updated_at=time.time(),source_fingerprint=fingerprint)
- (folder/'profile.json').write_text(json.dumps(doc,indent=2)+'\n', encoding='utf-8')
- return doc
+def activate(stage, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    backup = target.parent / ("." + target.name + ".previous-" + uuid.uuid4().hex)
+    if target.exists():
+        target.replace(backup)
+    try:
+        stage.replace(target)
+    except BaseException:
+        if backup.exists():
+            backup.replace(target)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup)
 
-def delete(root,identity,part='all'):
- for option in selected(identity):
-  target=Path(root)/'map-imports'/option['id']
-  if not target.exists():continue
-  safe_tree(target)
-  if part in ('all','mesh'):
-   # Geometry deletion also removes bindings that depend on that exact mesh.
-   shutil.rmtree(target);continue
-  stage=target.parent/('.'+target.name+'.ready-'+uuid.uuid4().hex)
-  try:
-   shutil.copytree(target,stage)
-   shutil.rmtree(stage/'terrain-colours',ignore_errors=True)
-   previous=json.loads((stage/'profile.json').read_text(encoding='utf-8-sig'))
-   describe(stage,option,previous.get('source_fingerprint'));activate(stage,target)
-  finally:
-   if stage.exists():shutil.rmtree(stage)
 
-def deduplicate_textures(folder,pool):
- """Immutable content-addressed PNG hardlinks, with cross-volume copy fallback."""
- pool.mkdir(parents=True,exist_ok=True)
- for image in folder.rglob('*.png'):
-  key=hashlib.sha256(image.read_bytes()).hexdigest()+'.png';shared=pool/key
-  if not shared.exists():
-   temporary=pool/(key+'.'+uuid.uuid4().hex);shutil.copy2(image,temporary);temporary.replace(shared)
-  image.unlink()
-  try:os.link(shared,image)
-  except OSError:shutil.copy2(shared,image)
+def describe(folder, option, fingerprint=None):
+    mesh_bytes = texture_bytes = total = 0
+    for p in folder.rglob("*"):
+        if not p.is_file() or p.name == "profile.json":
+            continue
+        size = p.stat().st_size
+        total += size
+        if "terrain-colours" in p.relative_to(folder).parts:
+            texture_bytes += size
+        else:
+            mesh_bytes += size
+    doc = dict(
+        option,
+        version=1,
+        mesh_ready=(folder / "mesh3d/index.json").is_file(),
+        textures_ready=(folder / "terrain-colours/index.json").is_file(),
+        bytes=total,
+        mesh_bytes=mesh_bytes,
+        textures_bytes=texture_bytes,
+        updated_at=time.time(),
+        source_fingerprint=fingerprint,
+    )
+    (folder / "profile.json").write_text(
+        json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+    )
+    return doc
 
-def execute(importer,identity,part='all',action='import'):
- from import_game import validate_view_mesh,validate_terrain_colours,emit
- core=importer.output
- fingerprint=hashlib.sha256((importer.scratch/'source-fingerprint.json').read_bytes()).hexdigest()
- for option in selected(identity):
-  importer.check_cancel()
-  importer.args.terrain_source=option['source'];importer.args.terrain_resolution=option['raster_resolution'];importer.args.mesh_detail=option['cell_metres'];importer.args.tiled_mesh=True
-  target=core/'map-imports'/option['id'];safe_tree(target)
-  previous={}
-  if (target/'profile.json').is_file():previous=json.loads((target/'profile.json').read_text(encoding='utf-8-sig'))
-  if previous.get('source_fingerprint') not in (None,fingerprint):raise ValueError('This profile belongs to another game installation; delete it before importing from this installation.')
-  want_mesh=part in ('all','mesh') and (action=='reimport' or not previous.get('mesh_ready'))
-  want_textures=part in ('all','textures') and (action=='reimport' or not previous.get('textures_ready') or want_mesh)
-  if not want_mesh and not want_textures:continue
-  if want_textures and not want_mesh and not previous.get('mesh_ready'):
-   if identity=='all':continue
-   raise ValueError('Import this profile mesh before its textures')
-  stage=core.parent/('map-profile.ready-'+uuid.uuid4().hex)
-  data=importer.build/'data'
-  try:
-   if data.exists():shutil.rmtree(data)
-   data.mkdir()
-   if target.exists():shutil.copytree(target,data,dirs_exist_ok=True)
-   if want_mesh:
-    for name in SEED:
-     if not (core/name).is_file():raise ValueError('Import core map data before adding map profiles: missing '+name)
-     shutil.copy2(core/name,data/name)
-    shutil.rmtree(data/'mesh3d',ignore_errors=True);shutil.rmtree(data/'terrain-colours',ignore_errors=True)
-    importer.args.terrain_source=option['source'];importer.args.terrain_resolution=option['raster_resolution'];importer.args.mesh_detail=option['cell_metres'];importer.args.tiled_mesh=True
-    importer.rasterize()
-    validate_view_mesh(data/'mesh3d')
-   if want_textures:
-    importer.terrain_colours(data);importer.finalising('Validating terrain textures',.1);validate_terrain_colours(data)
-    importer.finalising('Deduplicating terrain textures',.25)
-    deduplicate_textures(data/'terrain-colours',importer.scratch/'texture-pool')
-   importer.finalising('Preparing saved map files',.45)
-   stage.mkdir()
-   for name in (*MAP_FILES,'mesh3d','terrain-colours'):
-    source=data/name
-    if source.is_dir():shutil.copytree(source,stage/name,copy_function=os.link)
-    elif source.is_file():shutil.copy2(source,stage/name)
-   importer.finalising('Writing map profile index',.75)
-   describe(stage,option,fingerprint)
-   importer.finalising('Activating saved map',.85)
-   importer.check_cancel();activate(stage,target)
-   importer.finalising('Saved map is ready',.98)
-   emit(event='progress',stage='Saved map profile',profile=option['id'])
-  finally:
-   if stage.exists():shutil.rmtree(stage)
- emit(event='complete',stage='Map profiles ready',profiles=status(core))
+
+def delete(root, identity, part="all"):
+    for option in selected(identity):
+        target = Path(root) / "map-imports" / option["id"]
+        if not target.exists():
+            continue
+        safe_tree(target)
+        if part in ("all", "mesh"):
+            # Geometry deletion also removes bindings that depend on that exact mesh.
+            shutil.rmtree(target)
+            continue
+        stage = target.parent / ("." + target.name + ".ready-" + uuid.uuid4().hex)
+        try:
+            shutil.copytree(target, stage)
+            shutil.rmtree(stage / "terrain-colours", ignore_errors=True)
+            previous = json.loads(
+                (stage / "profile.json").read_text(encoding="utf-8-sig")
+            )
+            describe(stage, option, previous.get("source_fingerprint"))
+            activate(stage, target)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+
+
+def deduplicate_textures(folder, pool):
+    """Immutable content-addressed PNG hardlinks, with cross-volume copy fallback."""
+    pool.mkdir(parents=True, exist_ok=True)
+    for image in folder.rglob("*.png"):
+        key = hashlib.sha256(image.read_bytes()).hexdigest() + ".png"
+        shared = pool / key
+        if not shared.exists():
+            temporary = pool / (key + "." + uuid.uuid4().hex)
+            shutil.copy2(image, temporary)
+            temporary.replace(shared)
+        image.unlink()
+        try:
+            os.link(shared, image)
+        except OSError:
+            shutil.copy2(shared, image)
+
+
+def execute(importer, identity, part="all", action="import"):
+    from import_game import validate_view_mesh, validate_terrain_colours, emit
+
+    core = importer.output
+    fingerprint = hashlib.sha256(
+        (importer.scratch / "source-fingerprint.json").read_bytes()
+    ).hexdigest()
+    for option in selected(identity):
+        importer.check_cancel()
+        importer.args.terrain_source = option["source"]
+        importer.args.terrain_resolution = option["raster_resolution"]
+        importer.args.mesh_detail = option["cell_metres"]
+        importer.args.tiled_mesh = True
+        target = core / "map-imports" / option["id"]
+        safe_tree(target)
+        previous = {}
+        if (target / "profile.json").is_file():
+            previous = json.loads(
+                (target / "profile.json").read_text(encoding="utf-8-sig")
+            )
+        if previous.get("source_fingerprint") not in (None, fingerprint):
+            raise ValueError(
+                "This profile belongs to another game installation; delete it before importing from this installation."
+            )
+        want_mesh = part in ("all", "mesh") and (
+            action == "reimport" or not previous.get("mesh_ready")
+        )
+        want_textures = part in ("all", "textures") and (
+            action == "reimport" or not previous.get("textures_ready") or want_mesh
+        )
+        if not want_mesh and not want_textures:
+            continue
+        if want_textures and not want_mesh and not previous.get("mesh_ready"):
+            if identity == "all":
+                continue
+            raise ValueError("Import this profile mesh before its textures")
+        stage = core.parent / ("map-profile.ready-" + uuid.uuid4().hex)
+        data = importer.build / "data"
+        try:
+            if data.exists():
+                shutil.rmtree(data)
+            data.mkdir()
+            if target.exists():
+                shutil.copytree(target, data, dirs_exist_ok=True)
+            if want_mesh:
+                for name in SEED:
+                    if not (core / name).is_file():
+                        raise ValueError(
+                            "Import core map data before adding map profiles: missing "
+                            + name
+                        )
+                    shutil.copy2(core / name, data / name)
+                shutil.rmtree(data / "mesh3d", ignore_errors=True)
+                shutil.rmtree(data / "terrain-colours", ignore_errors=True)
+                importer.args.terrain_source = option["source"]
+                importer.args.terrain_resolution = option["raster_resolution"]
+                importer.args.mesh_detail = option["cell_metres"]
+                importer.args.tiled_mesh = True
+                importer.rasterize()
+                validate_view_mesh(data / "mesh3d")
+            if want_textures:
+                importer.terrain_colours(data)
+                importer.finalising("Validating terrain textures", 0.1)
+                validate_terrain_colours(data)
+                importer.finalising("Deduplicating terrain textures", 0.25)
+                deduplicate_textures(
+                    data / "terrain-colours", importer.scratch / "texture-pool"
+                )
+            importer.finalising("Preparing saved map files", 0.45)
+            stage.mkdir()
+            for name in (*MAP_FILES, "mesh3d", "terrain-colours"):
+                source = data / name
+                if source.is_dir():
+                    shutil.copytree(source, stage / name, copy_function=os.link)
+                elif source.is_file():
+                    shutil.copy2(source, stage / name)
+            importer.finalising("Writing map profile index", 0.75)
+            describe(stage, option, fingerprint)
+            importer.finalising("Activating saved map", 0.85)
+            importer.check_cancel()
+            activate(stage, target)
+            importer.finalising("Saved map is ready", 0.98)
+            emit(event="progress", stage="Saved map profile", profile=option["id"])
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+    emit(event="complete", stage="Map profiles ready", profiles=status(core))
+
 
 def compress_tiles(folder):
- import zlib
- index_path=folder/'index.json'
- doc=json.loads(index_path.read_text(encoding='utf-8-sig'))
- for tile in doc.get('tiles',[]):
-  name=tile.get('file')
-  if not name or tile.get('compression')=='zlib':continue
-  source=folder/name
-  if source.suffix!='.bin' or not source.is_file():continue
-  destination=source.with_suffix('.bin.z')
-  destination.write_bytes(zlib.compress(source.read_bytes(),1));source.unlink()
-  tile['file']=destination.relative_to(folder).as_posix();tile['compression']='zlib'
- index_path.write_text(json.dumps(doc,indent=2)+'\n', encoding='utf-8')
+    import zlib
+
+    index_path = folder / "index.json"
+    doc = json.loads(index_path.read_text(encoding="utf-8-sig"))
+    for tile in doc.get("tiles", []):
+        name = tile.get("file")
+        if not name or tile.get("compression") == "zlib":
+            continue
+        source = folder / name
+        if source.suffix != ".bin" or not source.is_file():
+            continue
+        destination = source.with_suffix(".bin.z")
+        destination.write_bytes(zlib.compress(source.read_bytes(), 1))
+        source.unlink()
+        tile["file"] = destination.relative_to(folder).as_posix()
+        tile["compression"] = "zlib"
+    index_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")

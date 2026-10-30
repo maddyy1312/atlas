@@ -13,14 +13,25 @@ fn numeric(v: &Value) -> Option<f64> {
 /// through the game's localization table, never through English resource guesses.
 pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield> {
     let resolve = |name: &str| {
-        let name=name.trim();
+        let name = name.trim();
         // Deposit TechTypes share localized names with their loose materials.
         // Prefer a literal TechType; localized resource labels resolve only to
         // a unique non-deposit item, never the first alphabetical match.
-        if let Some((tech,_))=names.iter().find(|(tech,_)|tech.eq_ignore_ascii_case(name)) {return Some(tech.clone());}
-        let mut matches=names.iter().filter(|(tech,title)| !tech.starts_with("Drillable") && title.eq_ignore_ascii_case(name));
-        let (tech,_)=matches.next()?;
-        if matches.next().is_some() {None} else {Some(tech.clone())}
+        if let Some((tech, _)) = names
+            .iter()
+            .find(|(tech, _)| tech.eq_ignore_ascii_case(name))
+        {
+            return Some(tech.clone());
+        }
+        let mut matches = names.iter().filter(|(tech, title)| {
+            !tech.starts_with("Drillable") && title.eq_ignore_ascii_case(name)
+        });
+        let (tech, _) = matches.next()?;
+        if matches.next().is_some() {
+            None
+        } else {
+            Some(tech.clone())
+        }
     };
     if let Some(parameters) = info["Drop chance parameters"].as_str() {
         let mut remaining = 1.;
@@ -34,7 +45,9 @@ pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield
             }
             let tech = resolve(name)?;
             let chance = value.trim().parse::<f64>().ok()?;
-            if !chance.is_finite() || !(0.0..=1.0).contains(&chance) {return None;}
+            if !chance.is_finite() || !(0.0..=1.0).contains(&chance) {
+                return None;
+            }
             *outputs.entry(tech).or_default() += remaining * chance;
             remaining *= 1. - chance;
         }
@@ -59,9 +72,11 @@ pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield
     let tech = resolve(resource)?;
     let range = info["Whole deposit yield"].as_str()?;
     let (low, high) = range.split_once('–')?;
-    let (low,high)=(low.parse::<f64>().ok()?,high.parse::<f64>().ok()?);
-    if !low.is_finite() || !high.is_finite() || low<0. || high<low {return None;}
-    let expected=(low+high)*0.5;
+    let (low, high) = (low.parse::<f64>().ok()?, high.parse::<f64>().ok()?);
+    if !low.is_finite() || !high.is_finite() || low < 0. || high < low {
+        return None;
+    }
+    let expected = (low + high) * 0.5;
     Some(Yield {
         outputs: BTreeMap::from([(tech, expected)]),
     })
@@ -84,9 +99,16 @@ mod tests {
     }
     #[test]
     fn localized_deposit_names_never_replace_loose_resource() {
-        let names=BTreeMap::from([("Titanium".into(),"Titanium".into()),("DrillableTitanium".into(),"Titanium".into()),("Copper".into(),"Copper ore".into()),("DrillableCopper".into(),"Copper ore".into())]);
+        let names = BTreeMap::from([
+            ("Titanium".into(), "Titanium".into()),
+            ("DrillableTitanium".into(), "Titanium".into()),
+            ("Copper".into(), "Copper ore".into()),
+            ("DrillableCopper".into(), "Copper ore".into()),
+        ]);
         let y=from_info(&json!({"Drop chance parameters":"Copper ore: 0.5; fallback: Titanium","Drop rolls":"1"}),&names).unwrap();
-        assert_eq!(y.outputs["Copper"],0.5);assert_eq!(y.outputs["Titanium"],0.5);assert!(!y.outputs.contains_key("DrillableTitanium"));
+        assert_eq!(y.outputs["Copper"], 0.5);
+        assert_eq!(y.outputs["Titanium"], 0.5);
+        assert!(!y.outputs.contains_key("DrillableTitanium"));
     }
     #[test]
     fn whole_deposit_average() {

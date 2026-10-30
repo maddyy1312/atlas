@@ -1,47 +1,117 @@
 """Synthetic material bindings verify mesh assembly without requiring game files."""
+
 import hashlib
 import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
-from base_planner_textures import write_bindings,combine_materials,planner_material
+from base_planner_textures import write_bindings, combine_materials, planner_material
+
 
 class PlannerTextureTests(unittest.TestCase):
-    def model(self,path,count=3):
-        path.write_bytes(b'ATLAS3D1'+struct.pack('<II6f',0,count,*([0.]*6))+struct.pack('<'+'I'*count,*([0]*count)))
+    def model(self, path, count=3):
+        path.write_bytes(
+            b"ATLAS3D1"
+            + struct.pack("<II6f", 0, count, *([0.0] * 6))
+            + struct.pack("<" + "I" * count, *([0] * count))
+        )
         return path
-    def binding(self,path):
-        write_bindings(path,dict(schema_version=1,uv=[[0,0],[1,0],[0,1]],materials=[dict(color=[1,1,1,.4],alpha_mode=2,depth_write=False,texture_id='17',texture_source='source')],batches=[dict(start=0,count=3,material=0)]),['bundle'])
+
+    def binding(self, path):
+        write_bindings(
+            path,
+            dict(
+                schema_version=1,
+                uv=[[0, 0], [1, 0], [0, 1]],
+                materials=[
+                    dict(
+                        color=[1, 1, 1, 0.4],
+                        alpha_mode=2,
+                        depth_write=False,
+                        texture_id="17",
+                        texture_source="source",
+                    )
+                ],
+                batches=[dict(start=0, count=3, material=0)],
+            ),
+            ["bundle"],
+        )
+
     def test_assembly_keeps_corner_uv_alpha_and_ranges(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);part=self.model(root/'part.bin');self.binding(part);combined=self.model(root/'combined.bin',6)
-            combine_materials([(part,[0,0,0],0),(part,[1,0,0],90)],combined)
-            doc=json.loads(combined.with_suffix('.materials.json').read_text())
-            self.assertEqual(len(doc['uv']),6);self.assertEqual(doc['materials'][1]['alpha_mode'],2)
-            self.assertFalse(doc['materials'][1]['depth_write'])
-            self.assertEqual(doc['batches'],[dict(start=0,count=3,material=0),dict(start=3,count=3,material=1)])
-            self.assertEqual(doc['mesh_sha256'],hashlib.sha256(combined.read_bytes()).hexdigest())
-            self.assertEqual(doc['bundles'],['bundle'])
+            root = Path(temporary)
+            part = self.model(root / "part.bin")
+            self.binding(part)
+            combined = self.model(root / "combined.bin", 6)
+            combine_materials([(part, [0, 0, 0], 0), (part, [1, 0, 0], 90)], combined)
+            doc = json.loads(combined.with_suffix(".materials.json").read_text())
+            self.assertEqual(len(doc["uv"]), 6)
+            self.assertEqual(doc["materials"][1]["alpha_mode"], 2)
+            self.assertFalse(doc["materials"][1]["depth_write"])
+            self.assertEqual(
+                doc["batches"],
+                [
+                    dict(start=0, count=3, material=0),
+                    dict(start=3, count=3, material=1),
+                ],
+            )
+            self.assertEqual(
+                doc["mesh_sha256"], hashlib.sha256(combined.read_bytes()).hexdigest()
+            )
+            self.assertEqual(doc["bundles"], ["bundle"])
+
     def test_native_additive_glass_uses_tint_opacity_in_simple_preview(self):
-        glass=dict(material_name='Base_interior_window_side_01_glass',color=[1,1,1,.1],alpha_mode=2,blend_src=1,blend_dst=1,depth_write=False,premultiply=False)
-        preview=planner_material(glass)
-        self.assertEqual((preview['blend_src'],preview['blend_dst']),(5,10))
-        self.assertEqual(preview['color'][3],.1)
-        self.assertEqual(preview['source_policy']['blend_src'],1)
-        self.assertNotIn('source_policy',glass)
+        glass = dict(
+            material_name="Base_interior_window_side_01_glass",
+            color=[1, 1, 1, 0.1],
+            alpha_mode=2,
+            blend_src=1,
+            blend_dst=1,
+            depth_write=False,
+            premultiply=False,
+        )
+        preview = planner_material(glass)
+        self.assertEqual((preview["blend_src"], preview["blend_dst"]), (5, 10))
+        self.assertEqual(preview["color"][3], 0.1)
+        self.assertEqual(preview["source_policy"]["blend_src"], 1)
+        self.assertNotIn("source_policy", glass)
+
     def test_blended_glass_does_not_use_stale_cutout_flag(self):
-        glass=dict(material_name='Base_exterior_Moon_Pool_glass',alpha_mode=1,blend_src=5,blend_dst=10,color=[.08,.15,.33,.4],cutoff=.5)
-        preview=planner_material(glass)
-        self.assertEqual(preview['alpha_mode'],2)
-        self.assertFalse(preview['depth_write'])
-        self.assertEqual(preview['source_policy']['alpha_mode'],1)
+        glass = dict(
+            material_name="Base_exterior_Moon_Pool_glass",
+            alpha_mode=1,
+            blend_src=5,
+            blend_dst=10,
+            color=[0.08, 0.15, 0.33, 0.4],
+            cutoff=0.5,
+        )
+        preview = planner_material(glass)
+        self.assertEqual(preview["alpha_mode"], 2)
+        self.assertFalse(preview["depth_write"])
+        self.assertEqual(preview["source_policy"]["alpha_mode"], 1)
+
     def test_decal_cutout_policy_is_preserved(self):
-        decal=dict(material_name='submarine_decal_02',alpha_mode=1,blend_src=1,blend_dst=0,cutoff=.5)
-        self.assertEqual(planner_material(decal),decal)
+        decal = dict(
+            material_name="submarine_decal_02",
+            alpha_mode=1,
+            blend_src=1,
+            blend_dst=0,
+            cutoff=0.5,
+        )
+        self.assertEqual(planner_material(decal), decal)
+
     def test_mismatching_geometry_rejects_binding(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);part=self.model(root/'part.bin');self.binding(part);part.write_bytes(part.read_bytes()+b'changed')
-            with self.assertRaisesRegex(ValueError,'does not match'):combine_materials([(part,[0]*3,0)],self.model(root/'combined.bin'))
+            root = Path(temporary)
+            part = self.model(root / "part.bin")
+            self.binding(part)
+            part.write_bytes(part.read_bytes() + b"changed")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                combine_materials(
+                    [(part, [0] * 3, 0)], self.model(root / "combined.bin")
+                )
 
-if __name__=='__main__':unittest.main()
+
+if __name__ == "__main__":
+    unittest.main()

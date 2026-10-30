@@ -172,10 +172,15 @@ impl Dashboard {
         if let Some(result) = crate::worker::poll(&mut self.site_receiver) {
             match result {
                 Ok(result) => {
-                    let matches = result.radius == self.site_radius
-                        && result.results.len() == self.sites.len()
-                        && result.results.iter().zip(&self.sites).all(|(a, b)| a.site.name == b.name && a.site.position == b.position);
-                    if matches { self.comparison = Some(result); }
+                    let matches =
+                        result.radius == self.site_radius
+                            && result.results.len() == self.sites.len()
+                            && result.results.iter().zip(&self.sites).all(|(a, b)| {
+                                a.site.name == b.name && a.site.position == b.position
+                            });
+                    if matches {
+                        self.comparison = Some(result);
+                    }
                 }
                 Err(error) => self.site_error = Some(error.into()),
             }
@@ -273,9 +278,11 @@ impl Dashboard {
             })
             .collect();
         self.site_error = None;
-        self.site_receiver = Some(crate::worker::spawn(ctx.clone(), move || compare(
-            sites, radius, entities, objects, slots, candidates, yields, names, background,
-        )));
+        self.site_receiver = Some(crate::worker::spawn(ctx.clone(), move || {
+            compare(
+                sites, radius, entities, objects, slots, candidates, yields, names, background,
+            )
+        }));
     }
 
     pub(super) fn sites_ui(

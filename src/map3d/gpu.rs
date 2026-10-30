@@ -19,7 +19,10 @@ pub(crate) struct RenderOptions<'a> {
 /// Resolve weighted terrain layers before rendering ordinary objects. Equal-depth
 /// duplicate triangles can contribute more than once; normalize their weights in
 /// a floating-point target instead of clipping their RGB sum to white.
-pub(crate) fn terrain_resolve_program(gl: &glow::Context, header: &str) -> Result<glow::Program, String> {
+pub(crate) fn terrain_resolve_program(
+    gl: &glow::Context,
+    header: &str,
+) -> Result<glow::Program, String> {
     unsafe {
         let program = gl.create_program()?;
         for (kind, body) in [
@@ -146,7 +149,11 @@ impl Gpu {
         self.view_key = None;
         Ok(())
     }
-    pub(crate) fn attach_surface(&mut self, gl: &glow::Context, surface: ModelSurface) -> Result<(), String> {
+    pub(crate) fn attach_surface(
+        &mut self,
+        gl: &glow::Context,
+        surface: ModelSurface,
+    ) -> Result<(), String> {
         self.attach_surface_cached(gl, surface, None)
     }
     pub(crate) fn attach_surface_cached(
@@ -239,7 +246,11 @@ impl Gpu {
         }
         Ok(())
     }
-    pub(crate) fn new(gl: &glow::Context, mesh: &Mesh, atlas: Option<&Atlas>) -> Result<Self, String> {
+    pub(crate) fn new(
+        gl: &glow::Context,
+        mesh: &Mesh,
+        atlas: Option<&Atlas>,
+    ) -> Result<Self, String> {
         unsafe {
             let version = egui_glow::ShaderVersion::get(gl);
             if !version.is_new_shader_interface() {
@@ -1268,4 +1279,3 @@ impl Gpu {
         }
     }
 }
-

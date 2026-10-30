@@ -227,7 +227,10 @@ impl Dashboard {
                                         } else {
                                             self.manual.remove(&key);
                                         }
-                                        if let Err(e) = crate::persistence::write_json(&self.manual_path, &self.manual) {
+                                        if let Err(e) = crate::persistence::write_json(
+                                            &self.manual_path,
+                                            &self.manual,
+                                        ) {
                                             self.status =
                                                 Some(format!("Cannot save checkmarks: {e}"));
                                         }

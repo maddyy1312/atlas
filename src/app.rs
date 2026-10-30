@@ -30,7 +30,7 @@ pub(crate) struct DistributionApp {
     pub(crate) encyclopedia: encyclopedia::Encyclopedia,
     pub(crate) crafting: crafting::Crafting,
     pub(crate) planning_tools: planning::Tools,
-    pub(crate) companion:companion::Dashboard,
+    pub(crate) companion: companion::Dashboard,
     pub(crate) base_planner: base_planner::Planner,
     pub(crate) events: events::Events,
     pub(crate) text_size: f32,
@@ -56,7 +56,9 @@ impl DistributionApp {
             }
             companion::Action::PickSite => {
                 if let Some(atlas) = &mut self.atlas {
-                    atlas.placing_site = true;atlas.planning.placing=false;atlas.placing_pin=false;
+                    atlas.placing_site = true;
+                    atlas.planning.placing = false;
+                    atlas.placing_pin = false;
                     self.screen = AppScreen::Map;
                 } else {
                     self.open_setup(setup::Setup::section_import("map".into()));
@@ -66,7 +68,8 @@ impl DistributionApp {
                 if let Some(atlas) = &mut self.atlas {
                     if let Some(p) = position {
                         atlas.center = [p[0], p[2]];
-                        atlas.goto_marker = Some([p[0], p[2]]);atlas.zoom=5.;
+                        atlas.goto_marker = Some([p[0], p[2]]);
+                        atlas.zoom = 5.;
                         if let Some(index) = map_index(&atlas.meta, p[0], p[2]) {
                             if let Some((layer, _)) = atlas
                                 .maps
@@ -86,16 +89,59 @@ impl DistributionApp {
                             }
                         }
                     }
-                    if let Some(tech)=tech{
-                        let mut available=atlas.object_counts.iter().enumerate().filter(|(_,n)|**n>0).map(|(i,_)|i).collect::<BTreeSet<_>>();
-                        for((biome,mask),count)in &atlas.global_slot_counts{if *count==0{continue}if let Some(entries)=atlas.meta.candidates.get(&biome.to_string()){for c in entries{if c.weight>0.&&1u32.checked_shl(c.slot).is_some_and(|m|mask&m!=0){available.insert(c.entity);}}}}
-                        let mut targets=BTreeSet::from([tech.clone()]);
-                        let select=|targets:&BTreeSet<String>|atlas.meta.types.iter().enumerate().filter(|(i,e)|available.contains(i)&&targets.contains(&e.tech)).map(|(i,_)|i).collect::<BTreeSet<_>>();
-                        let mut selected=select(&targets);
-                        if selected.is_empty(){targets=self.crafting.map_ingredients(&tech);selected=select(&targets);}
-                        if selected.is_empty(){self.companion.report("No imported world locations were found for this item or its ingredients.".into());return}
-                        atlas.selected=selected;atlas.filters.selected.clear();atlas.search.clear();atlas.placed=true;atlas.spawn=true;atlas.only_current_layer=false;atlas.dirty=true;
-                        if position.is_none(){atlas.center=[0.,0.];atlas.zoom=1.;}
+                    if let Some(tech) = tech {
+                        let mut available = atlas
+                            .object_counts
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| **n > 0)
+                            .map(|(i, _)| i)
+                            .collect::<BTreeSet<_>>();
+                        for ((biome, mask), count) in &atlas.global_slot_counts {
+                            if *count == 0 {
+                                continue;
+                            }
+                            if let Some(entries) = atlas.meta.candidates.get(&biome.to_string()) {
+                                for c in entries {
+                                    if c.weight > 0.
+                                        && 1u32.checked_shl(c.slot).is_some_and(|m| mask & m != 0)
+                                    {
+                                        available.insert(c.entity);
+                                    }
+                                }
+                            }
+                        }
+                        let mut targets = BTreeSet::from([tech.clone()]);
+                        let select = |targets: &BTreeSet<String>| {
+                            atlas
+                                .meta
+                                .types
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, e)| available.contains(i) && targets.contains(&e.tech))
+                                .map(|(i, _)| i)
+                                .collect::<BTreeSet<_>>()
+                        };
+                        let mut selected = select(&targets);
+                        if selected.is_empty() {
+                            targets = self.crafting.map_ingredients(&tech);
+                            selected = select(&targets);
+                        }
+                        if selected.is_empty() {
+                            self.companion.report("No imported world locations were found for this item or its ingredients.".into());
+                            return;
+                        }
+                        atlas.selected = selected;
+                        atlas.filters.selected.clear();
+                        atlas.search.clear();
+                        atlas.placed = true;
+                        atlas.spawn = true;
+                        atlas.only_current_layer = false;
+                        atlas.dirty = true;
+                        if position.is_none() {
+                            atlas.center = [0., 0.];
+                            atlas.zoom = 1.;
+                        }
                     }
                     self.screen = AppScreen::Map;
                 } else {
@@ -108,7 +154,6 @@ impl DistributionApp {
                     Err(e) => self.companion.report(e),
                 }
             }
-
         }
     }
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -174,7 +219,7 @@ impl DistributionApp {
             encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
             crafting: crafting::Crafting::new(data.clone(), setup::app_dir()),
             planning_tools: Default::default(),
-            companion:Default::default(),
+            companion: Default::default(),
             base_planner: base_planner::Planner::new(data.clone(), setup::app_dir()),
             events: events::Events::new(data),
             text_size,
@@ -495,7 +540,11 @@ impl DistributionApp {
             .clicked()
         {
             self.show_setup = false;
-            if self.screen!=AppScreen::Map{if let Some(atlas)=&mut self.atlas{atlas.placing_site=false;}}
+            if self.screen != AppScreen::Map {
+                if let Some(atlas) = &mut self.atlas {
+                    atlas.placing_site = false;
+                }
+            }
         }
     }
     pub(crate) fn tabs(&mut self, ctx: &egui::Context) {
@@ -536,7 +585,9 @@ impl DistributionApp {
                 });
             });
         });
-        if previous == AppScreen::Encyclopedia && self.screen != previous {self.encyclopedia.stop_audio();}
+        if previous == AppScreen::Encyclopedia && self.screen != previous {
+            self.encyclopedia.stop_audio();
+        }
         if previous == AppScreen::Events && self.screen != previous {
             self.events.stop_audio();
         }
@@ -544,20 +595,53 @@ impl DistributionApp {
 }
 impl eframe::App for DistributionApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        #[cfg(all(debug_assertions,feature="game-data-tests"))]
-        if let Some(path)=std::env::var_os("ATLAS_REVIEW_STATE"){
-            if let Ok(bytes)=std::fs::read(path){if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&bytes){
-                self.show_setup=false;
-                let id=value["entry"].as_str().unwrap_or("");
-                match value["screen"].as_str().unwrap_or("tools") {
-                    "encyclopedia"=>{self.screen=AppScreen::Encyclopedia;self.encyclopedia.review_select(id);},
-                    "events"=>{self.screen=AppScreen::Events;self.events.review_select(id);},
-                    "crafting"=>{self.screen=AppScreen::Crafting;self.crafting.review_select(id);},
-                    "base"=>{self.screen=AppScreen::BasePlanning;},
-                    "map"=>{self.screen=AppScreen::Map;if let Some(atlas)=&mut self.atlas {if atlas.pick.is_none(){atlas.pick=atlas.objects.iter().position(|o|atlas.meta.types[o.entity].tech==id).map(Pick::Object);}}},
-                    _=>{self.screen=AppScreen::PlanningTools;self.companion.review_state(&value,ctx,self.atlas.as_ref(),self.saves.snapshot.as_deref());}
+        #[cfg(all(debug_assertions, feature = "game-data-tests"))]
+        if let Some(path) = std::env::var_os("ATLAS_REVIEW_STATE") {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    self.show_setup = false;
+                    let id = value["entry"].as_str().unwrap_or("");
+                    match value["screen"].as_str().unwrap_or("tools") {
+                        "encyclopedia" => {
+                            self.screen = AppScreen::Encyclopedia;
+                            self.encyclopedia.review_select(id);
+                        }
+                        "events" => {
+                            self.screen = AppScreen::Events;
+                            self.events.review_select(id);
+                        }
+                        "crafting" => {
+                            self.screen = AppScreen::Crafting;
+                            self.crafting.review_select(id);
+                        }
+                        "base" => {
+                            self.screen = AppScreen::BasePlanning;
+                        }
+                        "map" => {
+                            self.screen = AppScreen::Map;
+                            if let Some(atlas) = &mut self.atlas {
+                                if atlas.pick.is_none() {
+                                    atlas.pick = atlas
+                                        .objects
+                                        .iter()
+                                        .position(|o| atlas.meta.types[o.entity].tech == id)
+                                        .map(Pick::Object);
+                                }
+                            }
+                        }
+                        _ => {
+                            self.screen = AppScreen::PlanningTools;
+                            self.companion.review_state(
+                                &value,
+                                ctx,
+                                self.atlas.as_ref(),
+                                self.saves.snapshot.as_deref(),
+                            );
+                        }
+                    }
                 }
-            }}ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 
         if !self.map3d.background_export_ui(ctx)
@@ -629,8 +713,9 @@ impl eframe::App for DistributionApp {
         }
         self.encyclopedia.display = self.display;
         self.events.display = self.display;
-        if let Some(position)=self.atlas.as_mut().and_then(|a|a.picked_site.take()){
-            self.companion.add_site(position);self.screen=AppScreen::PlanningTools;
+        if let Some(position) = self.atlas.as_mut().and_then(|a| a.picked_site.take()) {
+            self.companion.add_site(position);
+            self.screen = AppScreen::PlanningTools;
         }
         match self.screen {
             AppScreen::BasePlanning => {
@@ -718,26 +803,84 @@ impl eframe::App for DistributionApp {
             }
             AppScreen::PlanningTools => {
                 self.companion.sidebar(ctx);
-                if !matches!(self.companion.view,companion::View::Blueprints|companion::View::Fuel){
-                    let share=(self.companion.view==companion::View::Sharing).then(||companion::ShareInput{
-                        base:self.base_planner.share_plan(),
+                if !matches!(
+                    self.companion.view,
+                    companion::View::Blueprints | companion::View::Fuel
+                ) {
+                    let share = (self.companion.view == companion::View::Sharing).then(|| {
+                        companion::ShareInput {
+                            base: self.base_planner.share_plan(),
+                        }
                     });
-                    if let Some(action)=self.companion.ui(ctx,&storage::data_dir(),self.saves.snapshot.as_deref(),self.atlas.as_ref(),share){self.companion_action(action);}
-                }else{
-                let base_load=self.base_planner.summary().consumption;
-                if let Some(action)=self.planning_tools.ui(ctx,&storage::data_dir(),self.saves.snapshot.as_deref(),base_load,if self.companion.view==companion::View::Fuel{planning::ToolPage::Fuel}else{planning::ToolPage::Blueprints}){match action{
-                    planning::Action::Import=>self.open_setup(setup::Setup::section_import("planning".into())),
-                    planning::Action::Map(tech)=>{
-                        if let Some(atlas)=&mut self.atlas{
-                            let prefab=tech.strip_prefix("site:").and_then(|id|atlas.overlays.sites.iter().enumerate().find(|(_,site)|site.id==id)).map(|(index,site)|{
-                                atlas.center=[site.position_xyz[0],site.position_xyz[2]];atlas.pick=Some(Pick::Site(index));site.prefab.clone()
-                            });
-                            atlas.selected=atlas.meta.types.iter().enumerate().filter(|(_,e)|prefab.as_ref().map(|p|e.prefab==*p).unwrap_or(e.tech==tech)).map(|(i,_)|i).collect();
-                            atlas.placed=true;atlas.spawn=true;atlas.only_current_layer=false;atlas.dirty=true;self.screen=AppScreen::Map;
-                        }else{self.open_setup(setup::Setup::section_import("map".into()));}
-                    },
-                }}
-            }
+                    if let Some(action) = self.companion.ui(
+                        ctx,
+                        &storage::data_dir(),
+                        self.saves.snapshot.as_deref(),
+                        self.atlas.as_ref(),
+                        share,
+                    ) {
+                        self.companion_action(action);
+                    }
+                } else {
+                    let base_load = self.base_planner.summary().consumption;
+                    if let Some(action) = self.planning_tools.ui(
+                        ctx,
+                        &storage::data_dir(),
+                        self.saves.snapshot.as_deref(),
+                        base_load,
+                        if self.companion.view == companion::View::Fuel {
+                            planning::ToolPage::Fuel
+                        } else {
+                            planning::ToolPage::Blueprints
+                        },
+                    ) {
+                        match action {
+                            planning::Action::Import => {
+                                self.open_setup(setup::Setup::section_import("planning".into()))
+                            }
+                            planning::Action::Map(tech) => {
+                                if let Some(atlas) = &mut self.atlas {
+                                    let prefab = tech
+                                        .strip_prefix("site:")
+                                        .and_then(|id| {
+                                            atlas
+                                                .overlays
+                                                .sites
+                                                .iter()
+                                                .enumerate()
+                                                .find(|(_, site)| site.id == id)
+                                        })
+                                        .map(|(index, site)| {
+                                            atlas.center =
+                                                [site.position_xyz[0], site.position_xyz[2]];
+                                            atlas.pick = Some(Pick::Site(index));
+                                            site.prefab.clone()
+                                        });
+                                    atlas.selected = atlas
+                                        .meta
+                                        .types
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, e)| {
+                                            prefab
+                                                .as_ref()
+                                                .map(|p| e.prefab == *p)
+                                                .unwrap_or(e.tech == tech)
+                                        })
+                                        .map(|(i, _)| i)
+                                        .collect();
+                                    atlas.placed = true;
+                                    atlas.spawn = true;
+                                    atlas.only_current_layer = false;
+                                    atlas.dirty = true;
+                                    self.screen = AppScreen::Map;
+                                } else {
+                                    self.open_setup(setup::Setup::section_import("map".into()));
+                                }
+                            }
+                        }
+                    }
+                }
             }
             AppScreen::Crafting => {
                 if self.crafting.ui(ctx) {
@@ -764,7 +907,10 @@ impl eframe::App for DistributionApp {
             setup.cancel();
         }
         self.crafting.save();
-        persistence::save(&setup::app_dir().join("preferences.json"), &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}));
+        persistence::save(
+            &setup::app_dir().join("preferences.json"),
+            &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
+        );
         persistence::report_errors();
     }
 }

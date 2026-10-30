@@ -63,9 +63,7 @@ fn frame(
                 path,
                 Some(&save),
                 None,
-                Some(ShareInput {
-                    base: Value::Null,
-                }),
+                Some(ShareInput { base: Value::Null }),
             );
         },
     );

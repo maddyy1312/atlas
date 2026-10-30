@@ -1,6 +1,6 @@
 //! Resolve display names and optional TechType identifiers from imported metadata.
-use std::collections::BTreeMap;
 use atlas_core::Entity;
+use std::collections::BTreeMap;
 #[derive(serde::Deserialize)]
 pub struct Identifier {
     pub tech_name: Option<String>,
@@ -51,10 +51,8 @@ impl Names {
             show_techtype_id: false,
             show_prefab: false,
             show_paths: false,
-            entries: serde_json::from_str(atlas_core::assets::text(
-                "entity-identifiers.json",
-            ))
-            .expect("Game TechType identifiers"),
+            entries: serde_json::from_str(atlas_core::assets::text("entity-identifiers.json"))
+                .expect("Game TechType identifiers"),
         }
     }
     pub fn tech_name<'a>(&'a self, entity: &Entity) -> Option<&'a str> {

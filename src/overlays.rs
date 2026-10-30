@@ -1,8 +1,8 @@
 //! Optional authored geometry and point overlays, independent of object selection.
+use atlas_core::{Metadata, Placement, classify_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use atlas_core::{Metadata, Placement, classify_layer};
 
 #[derive(Deserialize)]
 struct Radiation {
@@ -132,13 +132,11 @@ pub struct Overlays {
 }
 impl Overlays {
     pub fn new(ctx: &egui::Context, meta: &Metadata, batches: &BTreeMap<[i32; 3], String>) -> Self {
-        let mut sites: Sites =
-            serde_json::from_str(atlas_core::assets::text("overlay-sites.json"))
-                .expect("Authored overlay sites");
-        let features: WorldFeatures =
-            atlas_core::assets::optional_bytes("world-features.json")
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_default();
+        let mut sites: Sites = serde_json::from_str(atlas_core::assets::text("overlay-sites.json"))
+            .expect("Authored overlay sites");
+        let features: WorldFeatures = atlas_core::assets::optional_bytes("world-features.json")
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_default();
         let arch_layers = features
             .arches
             .iter()
@@ -803,8 +801,7 @@ mod tests {
         }
         let meta: Metadata =
             serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
-        let objects =
-            atlas_core::placements(atlas_core::assets::bytes("objects.bin")).unwrap();
+        let objects = atlas_core::placements(atlas_core::assets::bytes("objects.bin")).unwrap();
         let mut overlays = Overlays::new(&egui::Context::default(), &meta, &BTreeMap::new());
         let site = overlays
             .sites

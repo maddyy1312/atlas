@@ -4,6 +4,7 @@ Keys include source identity, processor code, selected mesher, quality, and cave
 inputs. Files are copied on restore: later imports must never mutate a cache entry
 through a shared inode. No source game files are written or packaged.
 """
+
 import hashlib
 import json
 import os
@@ -14,75 +15,144 @@ import uuid
 
 VERSION = 1
 
+
 def digest(path):
-    with Path(path).open('rb') as stream:
-        value=hashlib.sha256()
-        for block in iter(lambda:stream.read(1024*1024),b''):value.update(block)
+    with Path(path).open("rb") as stream:
+        value = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(block)
         return value.hexdigest()
+
 
 class TerrainCache:
     def __init__(self, importer, mesh_only, width):
-        self.output = importer.build/'data'
-        self.root = importer.build/'work/terrain-cache'
-        kind = getattr(importer.args, 'terrain_source', 'mini2')
-        metadata = json.loads((self.output/'metadata.json').read_text(encoding='utf-8-sig'))
-        inputs = dict(version=VERSION, source=kind, mesh_only=mesh_only,
-                      resolution=None if mesh_only else width,
-                      mesh_detail=getattr(importer.args,'mesh_detail',8),tiled_mesh=getattr(importer.args,'tiled_mesh',False),
-                      origin=metadata['origin'], world_size=metadata['world_size'])
-        tools = importer.build/'tools'
-        names = ['build_view_mesh.cpp', 'terrain_mesh_io.h','extract_full_terrain.py']
-        inputs['driver']=digest(Path(__file__).with_name('import_game.py'))
-        if getattr(importer.args,'tiled_mesh',False):inputs['profile_driver']=digest(Path(__file__).with_name('map_profiles.py'))
+        self.output = importer.build / "data"
+        self.root = importer.build / "work/terrain-cache"
+        kind = getattr(importer.args, "terrain_source", "mini2")
+        metadata = json.loads(
+            (self.output / "metadata.json").read_text(encoding="utf-8-sig")
+        )
+        inputs = dict(
+            version=VERSION,
+            source=kind,
+            mesh_only=mesh_only,
+            resolution=None if mesh_only else width,
+            mesh_detail=getattr(importer.args, "mesh_detail", 8),
+            tiled_mesh=getattr(importer.args, "tiled_mesh", False),
+            origin=metadata["origin"],
+            world_size=metadata["world_size"],
+        )
+        tools = importer.build / "tools"
+        names = ["build_view_mesh.cpp", "terrain_mesh_io.h", "extract_full_terrain.py"]
+        inputs["driver"] = digest(Path(__file__).with_name("import_game.py"))
+        if getattr(importer.args, "tiled_mesh", False):
+            inputs["profile_driver"] = digest(
+                Path(__file__).with_name("map_profiles.py")
+            )
         if not mesh_only:
-            names += ['raster_mesh_depth.cpp', 'raster_cave_intervals.cpp',
-                      'build_small_caves.cpp', 'build_small_caves.py']
-            inputs['slot_biomes']=metadata.get('slot_biomes',{})
-            inputs['caves'] = {name:digest(self.output/name) for name in ('slots.bin','cave-batches.json')}
-        inputs['processors'] = {name:digest(tools/name) for name in names if (tools/name).is_file()}
-        native=getattr(importer.args,'rasterizers',None)
+            names += [
+                "raster_mesh_depth.cpp",
+                "raster_cave_intervals.cpp",
+                "build_small_caves.cpp",
+                "build_small_caves.py",
+            ]
+            inputs["slot_biomes"] = metadata.get("slot_biomes", {})
+            inputs["caves"] = {
+                name: digest(self.output / name)
+                for name in ("slots.bin", "cave-batches.json")
+            }
+        inputs["processors"] = {
+            name: digest(tools / name) for name in names if (tools / name).is_file()
+        }
+        native = getattr(importer.args, "rasterizers", None)
         if native:
-            suffix='.exe' if os.name=='nt' else ''
-            inputs['native']={name:digest(native/(name+suffix)) for name in ['build_view_mesh']+([] if mesh_only else ['raster_mesh_depth','raster_cave_intervals','build_small_caves']) if (native/(name+suffix)).is_file()}
-        if kind == 'full':
-            here=Path(__file__).resolve().parent
-            helper = getattr(importer.args, 'terrain_probe', None) or here/'TerrainProbe/published/TerrainProbe.dll'
-            inputs['mesher'] = digest(helper)
-            inputs['game_mesher'] = digest(importer.game/'Managed/Assembly-CSharp-firstpass.dll')
-            worlds = [p/'CompiledOctreesCache' for p in (importer.game/'StreamingAssets/SNUnmanagedData').iterdir() if (p/'CompiledOctreesCache').is_dir()]
-            if len(worlds) != 1:raise ValueError('Expected one source terrain world')
-            sources = sorted(worlds[0].glob('*.optoctrees'))
-            sources += [worlds[0].parent/'index.txt']
+            suffix = ".exe" if os.name == "nt" else ""
+            inputs["native"] = {
+                name: digest(native / (name + suffix))
+                for name in ["build_view_mesh"]
+                + (
+                    []
+                    if mesh_only
+                    else [
+                        "raster_mesh_depth",
+                        "raster_cave_intervals",
+                        "build_small_caves",
+                    ]
+                )
+                if (native / (name + suffix)).is_file()
+            }
+        if kind == "full":
+            here = Path(__file__).resolve().parent
+            helper = (
+                getattr(importer.args, "terrain_probe", None)
+                or here / "TerrainProbe/published/TerrainProbe.dll"
+            )
+            inputs["mesher"] = digest(helper)
+            inputs["game_mesher"] = digest(
+                importer.game / "Managed/Assembly-CSharp-firstpass.dll"
+            )
+            worlds = [
+                p / "CompiledOctreesCache"
+                for p in (importer.game / "StreamingAssets/SNUnmanagedData").iterdir()
+                if (p / "CompiledOctreesCache").is_dir()
+            ]
+            if len(worlds) != 1:
+                raise ValueError("Expected one source terrain world")
+            sources = sorted(worlds[0].glob("*.optoctrees"))
+            sources += [worlds[0].parent / "index.txt"]
         else:
-            sources = [importer.bundle('main-discrete_assets_worldmeshes_')]
-        if kind=='mini2':inputs['exporter']=digest(importer.args.assetstudio)
-        inputs['files'] = [(str(p.resolve()),p.stat().st_size,p.stat().st_mtime_ns) for p in sources]
-        self.key = hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
-        self.entry = self.root/self.key
-        self.required = ['mesh3d/terrain.bin','mesh3d/index.json']
+            sources = [importer.bundle("main-discrete_assets_worldmeshes_")]
+        if kind == "mini2":
+            inputs["exporter"] = digest(importer.args.assetstudio)
+        inputs["files"] = [
+            (str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns) for p in sources
+        ]
+        self.key = hashlib.sha256(
+            json.dumps(inputs, sort_keys=True).encode()
+        ).hexdigest()
+        self.entry = self.root / self.key
+        self.required = ["mesh3d/terrain.bin", "mesh3d/index.json"]
         if not mesh_only:
             import data_sections
-            self.required += data_sections.files('terrain')
-        self.extras = ([] if mesh_only else ['terrain-raster-stats.json','cave-interval-stats.json']) + (['full-terrain-report.json'] if kind=='full' else [])
+
+            self.required += data_sections.files("terrain")
+        self.extras = (
+            []
+            if mesh_only
+            else ["terrain-raster-stats.json", "cave-interval-stats.json"]
+        ) + (["full-terrain-report.json"] if kind == "full" else [])
 
     def restore(self):
         try:
-            manifest = json.loads((self.entry/'cache.json').read_text(encoding='utf-8-sig'))
-            files = manifest['files']
-            if manifest['key'] != self.key or not all(name in files for name in self.required):return False
-            for name,info in files.items():
+            manifest = json.loads(
+                (self.entry / "cache.json").read_text(encoding="utf-8-sig")
+            )
+            files = manifest["files"]
+            if manifest["key"] != self.key or not all(
+                name in files for name in self.required
+            ):
+                return False
+            for name, info in files.items():
                 relative = Path(name)
-                if relative.is_absolute() or '..' in relative.parts:return False
-                source = self.entry/relative
-                if source.is_symlink() or not source.is_file() or source.stat().st_size != info['bytes'] or digest(source) != info['sha256']:return False
+                if relative.is_absolute() or ".." in relative.parts:
+                    return False
+                source = self.entry / relative
+                if (
+                    source.is_symlink()
+                    or not source.is_file()
+                    or source.stat().st_size != info["bytes"]
+                    or digest(source) != info["sha256"]
+                ):
+                    return False
             for name in files:
-                target = self.output/name
-                target.parent.mkdir(parents=True,exist_ok=True)
-                if target.exists():target.unlink()
-                shutil.copy2(self.entry/name,target)
+                target = self.output / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    target.unlink()
+                shutil.copy2(self.entry / name, target)
             self.entry.touch()
             return True
-        except (OSError,ValueError,KeyError,TypeError):
+        except (OSError, ValueError, KeyError, TypeError):
             return False
 
     def store(self):
@@ -94,22 +164,48 @@ class TerrainCache:
             return False
 
     def _store(self):
-        if not all((self.output/name).is_file() for name in self.required):return
-        self.root.mkdir(parents=True,exist_ok=True)
-        temporary = self.root/(self.key+'.ready-'+uuid.uuid4().hex)
+        if not all((self.output / name).is_file() for name in self.required):
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        temporary = self.root / (self.key + ".ready-" + uuid.uuid4().hex)
         temporary.mkdir()
         try:
             files = {}
-            for name in list(dict.fromkeys(self.required+[n for n in self.extras if (self.output/n).is_file()]+[p.relative_to(self.output).as_posix() for p in (self.output/'mesh3d').rglob('*') if p.is_file()])):
-                source = self.output/name;target = temporary/name
-                target.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copy2(source,target)
-                files[name] = dict(bytes=target.stat().st_size,sha256=digest(target))
-            (temporary/'cache.json').write_text(json.dumps(dict(key=self.key,created=time.time(),files=files)), encoding='utf-8')
-            if self.entry.exists():shutil.rmtree(self.entry)
+            for name in list(
+                dict.fromkeys(
+                    self.required
+                    + [n for n in self.extras if (self.output / n).is_file()]
+                    + [
+                        p.relative_to(self.output).as_posix()
+                        for p in (self.output / "mesh3d").rglob("*")
+                        if p.is_file()
+                    ]
+                )
+            ):
+                source = self.output / name
+                target = temporary / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                files[name] = dict(bytes=target.stat().st_size, sha256=digest(target))
+            (temporary / "cache.json").write_text(
+                json.dumps(dict(key=self.key, created=time.time(), files=files)),
+                encoding="utf-8",
+            )
+            if self.entry.exists():
+                shutil.rmtree(self.entry)
             temporary.replace(self.entry)
             # Bound disk use when trying different sources and qualities.
-            entries = sorted((p for p in self.root.iterdir() if p.is_dir() and (p/'cache.json').is_file()),key=lambda p:p.stat().st_mtime,reverse=True)
-            for old in entries[12:]:shutil.rmtree(old)
+            entries = sorted(
+                (
+                    p
+                    for p in self.root.iterdir()
+                    if p.is_dir() and (p / "cache.json").is_file()
+                ),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old in entries[12:]:
+                shutil.rmtree(old)
         finally:
-            if temporary.exists():shutil.rmtree(temporary)
+            if temporary.exists():
+                shutil.rmtree(temporary)

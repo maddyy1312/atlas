@@ -1,98 +1,272 @@
-import importlib.util,json,sys,tempfile,unittest,hashlib
+import importlib.util, json, sys, tempfile, unittest, hashlib
 from pathlib import Path
-BASE=Path(__file__).resolve().parents[1];sys.path.insert(0,str(BASE))
+
+BASE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BASE))
 import data_sections as sections
 import manage_data
+
+
 class DataManagerTests(unittest.TestCase):
- def fixture(self,root):
-  root.mkdir();(root/'crafting-icons').mkdir();(root/'crafting-icons/icon.png').write_bytes(b'icon')
-  (root/'event-audio').mkdir();(root/'event-audio/a.wav').write_bytes(b'audio')
-  (root/'encyclopedia-images').mkdir();(root/'encyclopedia-images/a.png').write_bytes(b'image')
-  for name,doc in [('recipes.json',[{'tech_type':'Titanium','icon':'crafting-icons/icon.png'}]),('events.json',{'media_version':2,'events':[{'id':'a','audio':[{'path':'event-audio/a.wav'}]}]}),('encyclopedia.json',{'entries':[{'id':'a','image':'encyclopedia-images/a.png'}]}),('manifest.json',{'schema_version':1,'source_assembly_sha256':'same'})]:
-   (root/name).write_text(json.dumps(doc))
- def test_ownership_is_disjoint_and_rejects_unknown_sections(self):
-  names=[f for p in sections.CATALOG for f in p['files']];self.assertEqual(len(names),len(set(names)))
-  self.assertIn('depth-surface.bin',sections.files('terrain'))
-  with self.assertRaises(ValueError):sections.files('../')
- def test_delete_each_media_subtype_preserves_entries_and_other_sections(self):
-  for key,folder,doc,field in [('icons','crafting-icons','recipes.json','icon'),('audio','event-audio','events.json','audio'),('encyclopedia-images','encyclopedia-images','encyclopedia.json','image')]:
-   with self.subTest(key=key),tempfile.TemporaryDirectory() as temp:
-    root=Path(temp)/'data';self.fixture(root);state=Path(temp)/'crafting.json';state.write_text('keep')
-    manage_data.delete(root,key);self.assertFalse((root/folder).exists());self.assertTrue((root/doc).is_file());self.assertEqual(state.read_text(),'keep')
-    data=json.loads((root/doc).read_text());row=data[0] if isinstance(data,list) else data.get('entries',data.get('events'))[0]
-    self.assertFalse(row.get(field))
-    manifest=json.loads((root/'manifest.json').read_text())
-    for name,info in manifest['files'].items():self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(),info['sha256'])
- def test_delete_entries_keeps_media_and_all_keeps_personal_state(self):
-  with tempfile.TemporaryDirectory() as temp:
-   root=Path(temp)/'data';self.fixture(root);state=Path(temp)/'pins.json';state.write_text('keep')
-   manage_data.delete(root,'recipes');self.assertTrue((root/'crafting-icons/icon.png').is_file())
-   self.assertEqual(sections.icon_index(root)['Titanium'],'crafting-icons/icon.png')
-   manage_data.delete(root,'event-entries');self.assertEqual(sections.read(root,'event-audio.json')['tracks']['a']['audio'][0]['path'],'event-audio/a.wav')
-   manage_data.delete(root,'all');self.assertEqual(list(root.iterdir()),[]);self.assertEqual(state.read_text(),'keep')
- def test_audio_links_and_extra_events_survive_entry_replacement(self):
-  with tempfile.TemporaryDirectory() as temp:
-   root=Path(temp);(root/'event-audio').mkdir();(root/'event-audio/a.wav').write_bytes(b'a')
-   old={'media_version':2,'events':[{'id':'a','audio':[{'path':'event-audio/a.wav'}]},{'id':'runtime:X','title':'X','audio':[]}]}
-   doc=sections.apply_audio({'events':[{'id':'a','message':'new'}]},sections.audio_index(old),root)
-   self.assertEqual(doc['events'][0]['message'],'new');self.assertEqual(len(doc['events'][0]['audio']),1);self.assertEqual(doc['events'][1]['id'],'runtime:X')
- def test_delete_rolls_back_if_activation_fails(self):
-  from unittest.mock import patch
-  with tempfile.TemporaryDirectory() as temp:
-   root=(Path(temp)/'data').resolve();self.fixture(root);before=(root/'recipes.json').read_bytes();replace=Path.replace
-   def fail(source,target):
-    if '.delete-' in source.name and '.delete-backup-' not in source.name and target==root:raise OSError('simulated activation failure')
-    return replace(source,target)
-   with patch.object(Path,'replace',fail),self.assertRaises(OSError):manage_data.delete(root,'recipes')
-   self.assertEqual((root/'recipes.json').read_bytes(),before)
- def test_individual_overlay_import_does_not_rebuild_world_or_require_a_map(self):
-  import argparse
-  spec=importlib.util.spec_from_file_location('manager_importer',BASE/'import_game.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-  with tempfile.TemporaryDirectory() as temp:
-   root=Path(temp);obj=object.__new__(module.Importer);obj.output=root/'data';obj.build=root/'build';(obj.build/'data').mkdir(parents=True);obj.game=root/'game';(obj.game/'Managed').mkdir(parents=True);(obj.game/'Managed/Assembly-CSharp.dll').write_bytes(b'assembly');obj.args=argparse.Namespace(keep_work=True,cancel_file=None);obj.schema=lambda:None
-   obj.spawn_area=lambda:(obj.build/'data/lifepod-start-mask.bin').write_bytes(b'mask')
-   obj.world_data=lambda:self.fail('Unrelated world rebuild')
-   obj.execute_addon('lifepod');self.assertEqual((obj.output/'lifepod-start-mask.bin').read_bytes(),b'mask');self.assertFalse((obj.output/'metadata.json').exists())
-if __name__=='__main__':unittest.main()
+    def fixture(self, root):
+        root.mkdir()
+        (root / "crafting-icons").mkdir()
+        (root / "crafting-icons/icon.png").write_bytes(b"icon")
+        (root / "event-audio").mkdir()
+        (root / "event-audio/a.wav").write_bytes(b"audio")
+        (root / "encyclopedia-images").mkdir()
+        (root / "encyclopedia-images/a.png").write_bytes(b"image")
+        for name, doc in [
+            (
+                "recipes.json",
+                [{"tech_type": "Titanium", "icon": "crafting-icons/icon.png"}],
+            ),
+            (
+                "events.json",
+                {
+                    "media_version": 2,
+                    "events": [{"id": "a", "audio": [{"path": "event-audio/a.wav"}]}],
+                },
+            ),
+            (
+                "encyclopedia.json",
+                {"entries": [{"id": "a", "image": "encyclopedia-images/a.png"}]},
+            ),
+            ("manifest.json", {"schema_version": 1, "source_assembly_sha256": "same"}),
+        ]:
+            (root / name).write_text(json.dumps(doc))
+
+    def test_ownership_is_disjoint_and_rejects_unknown_sections(self):
+        names = [f for p in sections.CATALOG for f in p["files"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertIn("depth-surface.bin", sections.files("terrain"))
+        with self.assertRaises(ValueError):
+            sections.files("../")
+
+    def test_delete_each_media_subtype_preserves_entries_and_other_sections(self):
+        for key, folder, doc, field in [
+            ("icons", "crafting-icons", "recipes.json", "icon"),
+            ("audio", "event-audio", "events.json", "audio"),
+            (
+                "encyclopedia-images",
+                "encyclopedia-images",
+                "encyclopedia.json",
+                "image",
+            ),
+        ]:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / "data"
+                self.fixture(root)
+                state = Path(temp) / "crafting.json"
+                state.write_text("keep")
+                manage_data.delete(root, key)
+                self.assertFalse((root / folder).exists())
+                self.assertTrue((root / doc).is_file())
+                self.assertEqual(state.read_text(), "keep")
+                data = json.loads((root / doc).read_text())
+                row = (
+                    data[0]
+                    if isinstance(data, list)
+                    else data.get("entries", data.get("events"))[0]
+                )
+                self.assertFalse(row.get(field))
+                manifest = json.loads((root / "manifest.json").read_text())
+                for name, info in manifest["files"].items():
+                    self.assertEqual(
+                        hashlib.sha256((root / name).read_bytes()).hexdigest(),
+                        info["sha256"],
+                    )
+
+    def test_delete_entries_keeps_media_and_all_keeps_personal_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "data"
+            self.fixture(root)
+            state = Path(temp) / "pins.json"
+            state.write_text("keep")
+            manage_data.delete(root, "recipes")
+            self.assertTrue((root / "crafting-icons/icon.png").is_file())
+            self.assertEqual(
+                sections.icon_index(root)["Titanium"], "crafting-icons/icon.png"
+            )
+            manage_data.delete(root, "event-entries")
+            self.assertEqual(
+                sections.read(root, "event-audio.json")["tracks"]["a"]["audio"][0][
+                    "path"
+                ],
+                "event-audio/a.wav",
+            )
+            manage_data.delete(root, "all")
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertEqual(state.read_text(), "keep")
+
+    def test_audio_links_and_extra_events_survive_entry_replacement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "event-audio").mkdir()
+            (root / "event-audio/a.wav").write_bytes(b"a")
+            old = {
+                "media_version": 2,
+                "events": [
+                    {"id": "a", "audio": [{"path": "event-audio/a.wav"}]},
+                    {"id": "runtime:X", "title": "X", "audio": []},
+                ],
+            }
+            doc = sections.apply_audio(
+                {"events": [{"id": "a", "message": "new"}]},
+                sections.audio_index(old),
+                root,
+            )
+            self.assertEqual(doc["events"][0]["message"], "new")
+            self.assertEqual(len(doc["events"][0]["audio"]), 1)
+            self.assertEqual(doc["events"][1]["id"], "runtime:X")
+
+    def test_delete_rolls_back_if_activation_fails(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = (Path(temp) / "data").resolve()
+            self.fixture(root)
+            before = (root / "recipes.json").read_bytes()
+            replace = Path.replace
+
+            def fail(source, target):
+                if (
+                    ".delete-" in source.name
+                    and ".delete-backup-" not in source.name
+                    and target == root
+                ):
+                    raise OSError("simulated activation failure")
+                return replace(source, target)
+
+            with patch.object(Path, "replace", fail), self.assertRaises(OSError):
+                manage_data.delete(root, "recipes")
+            self.assertEqual((root / "recipes.json").read_bytes(), before)
+
+    def test_individual_overlay_import_does_not_rebuild_world_or_require_a_map(self):
+        import argparse
+
+        spec = importlib.util.spec_from_file_location(
+            "manager_importer", BASE / "import_game.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            obj = object.__new__(module.Importer)
+            obj.output = root / "data"
+            obj.build = root / "build"
+            (obj.build / "data").mkdir(parents=True)
+            obj.game = root / "game"
+            (obj.game / "Managed").mkdir(parents=True)
+            (obj.game / "Managed/Assembly-CSharp.dll").write_bytes(b"assembly")
+            obj.args = argparse.Namespace(keep_work=True, cancel_file=None)
+            obj.schema = lambda: None
+            obj.spawn_area = lambda: (
+                obj.build / "data/lifepod-start-mask.bin"
+            ).write_bytes(b"mask")
+            obj.world_data = lambda: self.fail("Unrelated world rebuild")
+            obj.execute_addon("lifepod")
+            self.assertEqual(
+                (obj.output / "lifepod-start-mask.bin").read_bytes(), b"mask"
+            )
+            self.assertFalse((obj.output / "metadata.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 class ReferenceMediaTests(unittest.TestCase):
- def test_staging_links_unchanged_files_but_manifest_and_replacements_are_isolated(self):
-  import hashlib
-  with tempfile.TemporaryDirectory() as t:
-   source=Path(t)/'data';source.mkdir();(source/'large.bin').write_bytes(b'original');(source/'manifest.json').write_text('{}')
-   ready=Path(t)/'ready';sections.clone_unchanged(source,ready)
-   (ready/'manifest.json').write_text('{"new":true}');self.assertEqual((source/'manifest.json').read_text(),'{}')
-   previous={'large.bin':{'bytes':8,'sha256':hashlib.sha256(b'original').hexdigest()}}
-   profile=ready/'map-imports/full-quarter';profile.mkdir(parents=True);(profile/'tile.bin.z').write_bytes(b'independent')
-   self.assertEqual(sections.staged_hashes(ready,source,previous),previous)
-   self.assertTrue((profile/'tile.bin.z').is_file())
-   (ready/'large.bin').unlink();(ready/'large.bin').write_bytes(b'replaced')
-   self.assertEqual((source/'large.bin').read_bytes(),b'original')
-   self.assertNotEqual(sections.staged_hashes(ready,source,previous)['large.bin']['sha256'],previous['large.bin']['sha256'])
+    def test_staging_links_unchanged_files_but_manifest_and_replacements_are_isolated(
+        self,
+    ):
+        import hashlib
 
- def test_success_cleanup_preserves_reusable_caches_and_removes_other_exports(self):
-  with tempfile.TemporaryDirectory() as t:
-   scratch=Path(t)/'data.import-work';build=scratch/'build'
-   for name in ['work/encyclopedia-prefabs/bundle-cache/a','work/encyclopedia-prefabs/parsed-prefabs/a.json','work/encyclopedia-prefabs/views/temp.txt','work/encyclopedia-textures/texture-batches/a','work/terrain/large.obj','data/encyclopedia-models/a.bin','data/unrelated.png','evidence/TechType.cs']:
-    p=build/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'fixture')
-   (scratch/'source-fingerprint.json').write_text('{}')
-   sections.cleanup_import_work(scratch,build)
-   self.assertTrue((build/'work/encyclopedia-prefabs/bundle-cache/a').is_file())
-   self.assertTrue((build/'work/encyclopedia-prefabs/parsed-prefabs/a.json').is_file())
-   self.assertTrue((build/'data/encyclopedia-models/a.bin').is_file())
-   self.assertTrue((scratch/'source-fingerprint.json').is_file())
-   self.assertFalse((build/'work/terrain').exists());self.assertFalse((build/'data/unrelated.png').exists());self.assertFalse((build/'evidence').exists());self.assertFalse((build/'work/encyclopedia-prefabs/views').exists())
+        with tempfile.TemporaryDirectory() as t:
+            source = Path(t) / "data"
+            source.mkdir()
+            (source / "large.bin").write_bytes(b"original")
+            (source / "manifest.json").write_text("{}")
+            ready = Path(t) / "ready"
+            sections.clone_unchanged(source, ready)
+            (ready / "manifest.json").write_text('{"new":true}')
+            self.assertEqual((source / "manifest.json").read_text(), "{}")
+            previous = {
+                "large.bin": {
+                    "bytes": 8,
+                    "sha256": hashlib.sha256(b"original").hexdigest(),
+                }
+            }
+            profile = ready / "map-imports/full-quarter"
+            profile.mkdir(parents=True)
+            (profile / "tile.bin.z").write_bytes(b"independent")
+            self.assertEqual(sections.staged_hashes(ready, source, previous), previous)
+            self.assertTrue((profile / "tile.bin.z").is_file())
+            (ready / "large.bin").unlink()
+            (ready / "large.bin").write_bytes(b"replaced")
+            self.assertEqual((source / "large.bin").read_bytes(), b"original")
+            self.assertNotEqual(
+                sections.staged_hashes(ready, source, previous)["large.bin"]["sha256"],
+                previous["large.bin"]["sha256"],
+            )
+
+    def test_success_cleanup_preserves_reusable_caches_and_removes_other_exports(self):
+        with tempfile.TemporaryDirectory() as t:
+            scratch = Path(t) / "data.import-work"
+            build = scratch / "build"
+            for name in [
+                "work/encyclopedia-prefabs/bundle-cache/a",
+                "work/encyclopedia-prefabs/parsed-prefabs/a.json",
+                "work/encyclopedia-prefabs/views/temp.txt",
+                "work/encyclopedia-textures/texture-batches/a",
+                "work/terrain/large.obj",
+                "data/encyclopedia-models/a.bin",
+                "data/unrelated.png",
+                "evidence/TechType.cs",
+            ]:
+                p = build / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"fixture")
+            (scratch / "source-fingerprint.json").write_text("{}")
+            sections.cleanup_import_work(scratch, build)
+            self.assertTrue(
+                (build / "work/encyclopedia-prefabs/bundle-cache/a").is_file()
+            )
+            self.assertTrue(
+                (build / "work/encyclopedia-prefabs/parsed-prefabs/a.json").is_file()
+            )
+            self.assertTrue((build / "data/encyclopedia-models/a.bin").is_file())
+            self.assertTrue((scratch / "source-fingerprint.json").is_file())
+            self.assertFalse((build / "work/terrain").exists())
+            self.assertFalse((build / "data/unrelated.png").exists())
+            self.assertFalse((build / "evidence").exists())
+            self.assertFalse((build / "work/encyclopedia-prefabs/views").exists())
+
 
 class MeasuredPublicationTests(unittest.TestCase):
- def test_copy_and_hash_report_actual_bytes_without_modifying_source(self):
-  import hashlib
-  with tempfile.TemporaryDirectory() as t:
-   source=Path(t)/'source';source.mkdir();payload=b'abcd'*600000
-   (source/'large.bin').write_bytes(payload);ready=Path(t)/'ready';copied=[];hashed=[]
-   sections.copy_progress(source,ready,lambda fraction,name:copied.append(fraction))
-   result=sections.staged_hashes(ready,source,{},lambda fraction,name:hashed.append(fraction))
-   self.assertEqual((source/'large.bin').read_bytes(),payload)
-   self.assertEqual((ready/'large.bin').read_bytes(),payload)
-   self.assertEqual(result['large.bin']['sha256'],hashlib.sha256(payload).hexdigest())
-   self.assertEqual(copied[-1],1.);self.assertEqual(hashed[-1],1.)
-   self.assertEqual(copied,sorted(copied));self.assertEqual(hashed,sorted(hashed))
+    def test_copy_and_hash_report_actual_bytes_without_modifying_source(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as t:
+            source = Path(t) / "source"
+            source.mkdir()
+            payload = b"abcd" * 600000
+            (source / "large.bin").write_bytes(payload)
+            ready = Path(t) / "ready"
+            copied = []
+            hashed = []
+            sections.copy_progress(
+                source, ready, lambda fraction, name: copied.append(fraction)
+            )
+            result = sections.staged_hashes(
+                ready, source, {}, lambda fraction, name: hashed.append(fraction)
+            )
+            self.assertEqual((source / "large.bin").read_bytes(), payload)
+            self.assertEqual((ready / "large.bin").read_bytes(), payload)
+            self.assertEqual(
+                result["large.bin"]["sha256"], hashlib.sha256(payload).hexdigest()
+            )
+            self.assertEqual(copied[-1], 1.0)
+            self.assertEqual(hashed[-1], 1.0)
+            self.assertEqual(copied, sorted(copied))
+            self.assertEqual(hashed, sorted(hashed))

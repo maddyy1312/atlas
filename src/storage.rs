@@ -48,8 +48,13 @@ fn save_location(home: &Path, directory: &Path) -> Result<(), String> {
         .map_err(|e| format!("Data folder is not writable: {e}"))?;
     drop(file);
     std::fs::remove_file(probe).map_err(|e| e.to_string())?;
-    crate::persistence::write_json(&home.join("storage.json"), &Config { data_directory: directory })
-        .map_err(|e| format!("Cannot save storage setting: {e}"))
+    crate::persistence::write_json(
+        &home.join("storage.json"),
+        &Config {
+            data_directory: directory,
+        },
+    )
+    .map_err(|e| format!("Cannot save storage setting: {e}"))
 }
 
 pub struct Settings {
@@ -76,7 +81,10 @@ impl Settings {
                 Err(error) => self.error = Some(error),
             }
         }
-        if self.picker.is_some() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
+        if self.picker.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         ui.strong("Game data storage");
         ui.label(
             egui::RichText::new(format!("Current folder: {}", data_dir().display()))
@@ -89,7 +97,10 @@ impl Settings {
                 .add_enabled(self.picker.is_none(), egui::Button::new("Choose folder…"))
                 .clicked()
             {
-                self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::DataFolder, ui.ctx().clone()));
+                self.picker = Some(crate::dialogs::spawn(
+                    crate::dialogs::Kind::DataFolder,
+                    ui.ctx().clone(),
+                ));
             }
             if ui.button("Default").clicked() {
                 self.path = crate::setup::app_dir().join("data").display().to_string();

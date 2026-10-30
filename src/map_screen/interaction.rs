@@ -43,7 +43,12 @@ impl Atlas {
                 ui.add_space(4.);
                 ui.toggle_value(&mut self.left_open, "Explore panel");
                 ui.toggle_value(&mut self.right_open, "Information panel");
-                if self.placing_site{ui.colored_label(GOLD,"Choose a base site on the map");if ui.button("Cancel").clicked(){self.placing_site=false;}}
+                if self.placing_site {
+                    ui.colored_label(GOLD, "Choose a base site on the map");
+                    if ui.button("Cancel").clicked() {
+                        self.placing_site = false;
+                    }
+                }
                 if ui.button("Fit map").clicked() {
                     self.center = [0.0, 0.0];
                     self.zoom = 1.0;
@@ -406,7 +411,9 @@ impl Atlas {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::CollapsingHeader::new("Biome")
                         .default_open(true)
-                        .show(ui, |ui| crate::ui_polish::card(ui, |ui| self.biome_panel(ui)));
+                        .show(ui, |ui| {
+                            crate::ui_polish::card(ui, |ui| self.biome_panel(ui))
+                        });
                     ui.separator();
                     egui::CollapsingHeader::new("Object Data")
                         .default_open(true)
@@ -581,7 +588,17 @@ impl Atlas {
                         Color32::WHITE,
                     );
                 }
-                self.planning.paint(ctx,&painter,screen,scale,&self.meta,&self.maps[self.layer],self.layer,&self.objects,&self.slots);
+                self.planning.paint(
+                    ctx,
+                    &painter,
+                    screen,
+                    scale,
+                    &self.meta,
+                    &self.maps[self.layer],
+                    self.layer,
+                    &self.objects,
+                    &self.slots,
+                );
                 self.overlays.marker_scale = self.marker_scale;
                 self.overlays.paint(&painter, screen, scale, self.layer);
                 if self.aurora_visible && self.layer <= 1 {
@@ -904,16 +921,25 @@ impl Atlas {
                     });
                 }
                 if response.clicked() && self.placing_site {
-                    if let Some(mouse)=mouse{
-                        let xz=unproject([(mouse-mid).x,(mouse-mid).y],self.center,scale);
-                        let y=map_index(&self.meta,xz[0],xz[1]).and_then(|i|self.maps[self.layer].heights.get(i)).copied().filter(|v|v.is_finite()).unwrap_or(0.);
-                        self.picked_site=Some([xz[0],y,xz[1]]);self.placing_site=false;
+                    if let Some(mouse) = mouse {
+                        let xz = unproject([(mouse - mid).x, (mouse - mid).y], self.center, scale);
+                        let y = map_index(&self.meta, xz[0], xz[1])
+                            .and_then(|i| self.maps[self.layer].heights.get(i))
+                            .copied()
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(0.);
+                        self.picked_site = Some([xz[0], y, xz[1]]);
+                        self.placing_site = false;
                     }
                 } else if response.clicked() && self.planning.placing {
-                    if let Some(mouse)=mouse{
-                        let xz=unproject([(mouse-mid).x,(mouse-mid).y],self.center,scale);
-                        let height=map_index(&self.meta,xz[0],xz[1]).and_then(|i|self.maps[self.layer].heights.get(i)).copied().filter(|h|h.is_finite()).unwrap_or(0.);
-                        self.planning.add([xz[0],height,xz[1]]);
+                    if let Some(mouse) = mouse {
+                        let xz = unproject([(mouse - mid).x, (mouse - mid).y], self.center, scale);
+                        let height = map_index(&self.meta, xz[0], xz[1])
+                            .and_then(|i| self.maps[self.layer].heights.get(i))
+                            .copied()
+                            .filter(|h| h.is_finite())
+                            .unwrap_or(0.);
+                        self.planning.add([xz[0], height, xz[1]]);
                     }
                 } else if response.clicked() && self.placing_pin {
                     if let Some(mouse) = mouse {
@@ -1015,16 +1041,30 @@ impl Atlas {
                             .unwrap_or([0.0; 3]),
                     };
                     let point = screen(p[0], p[2]);
-                    let radius=6.+2.*self.marker_scale;
-                    painter.circle_stroke(point,radius,Stroke::new(4_f32,Color32::from_rgba_unmultiplied(0,12,20,220)));
-                    painter.circle_stroke(point,radius,Stroke::new(2_f32,crate::ui_polish::ACCENT));
-                    for dir in [Vec2::X,Vec2::Y] {
-                        let points=[point-dir*4.,point+dir*4.];
-                        painter.line_segment(points,Stroke::new(3_f32,Color32::BLACK));
-                        painter.line_segment(points,Stroke::new(1_f32,Color32::WHITE));
+                    let radius = 6. + 2. * self.marker_scale;
+                    painter.circle_stroke(
+                        point,
+                        radius,
+                        Stroke::new(4_f32, Color32::from_rgba_unmultiplied(0, 12, 20, 220)),
+                    );
+                    painter.circle_stroke(
+                        point,
+                        radius,
+                        Stroke::new(2_f32, crate::ui_polish::ACCENT),
+                    );
+                    for dir in [Vec2::X, Vec2::Y] {
+                        let points = [point - dir * 4., point + dir * 4.];
+                        painter.line_segment(points, Stroke::new(3_f32, Color32::BLACK));
+                        painter.line_segment(points, Stroke::new(1_f32, Color32::WHITE));
                     }
                 }
-                crate::ui_polish::map_caption(&painter,rect.left_top()+Vec2::new(14.,14.),egui::Align2::LEFT_TOP,"+Z / NORTH",egui::TextStyle::Body.resolve(ui.style()));
+                crate::ui_polish::map_caption(
+                    &painter,
+                    rect.left_top() + Vec2::new(14., 14.),
+                    egui::Align2::LEFT_TOP,
+                    "+Z / NORTH",
+                    egui::TextStyle::Body.resolve(ui.style()),
+                );
                 let bar = 100.0 * scale;
                 if bar < rect.width() * 0.8 {
                     let a = rect.left_bottom() + Vec2::new(16.0, -25.0);
@@ -1032,7 +1072,13 @@ impl Atlas {
                         [a, a + Vec2::new(bar, 0.0)],
                         Stroke::new(2.0_f32, Color32::WHITE),
                     );
-                    crate::ui_polish::map_caption(&painter,a+Vec2::new(0.,-5.),egui::Align2::LEFT_BOTTOM,"100 m",egui::TextStyle::Small.resolve(ui.style()));
+                    crate::ui_polish::map_caption(
+                        &painter,
+                        a + Vec2::new(0., -5.),
+                        egui::Align2::LEFT_BOTTOM,
+                        "100 m",
+                        egui::TextStyle::Small.resolve(ui.style()),
+                    );
                 }
                 let coords =
                     mouse.map(|m| unproject([(m - mid).x, (m - mid).y], self.center, scale));

@@ -29,19 +29,43 @@ impl Saves {
         let folder = self.folder.trim().to_owned();
         self.error = None;
         self.receiver = Some(crate::worker::spawn(ctx.clone(), move || {
-            let script=format!("{}\n{}",include_str!("../tools/save_base_plans.py"),include_str!("../tools/read_save.py"));
-            let result=(||->Result<Value,String>{
+            let script = format!(
+                "{}\n{}",
+                include_str!("../tools/save_base_plans.py"),
+                include_str!("../tools/read_save.py")
+            );
+            let result = (|| -> Result<Value, String> {
                 use std::io::Write;
-                let mut child=crate::process::command(crate::setup::local_python())
-                    .args(["-","--save",&folder,"--data",&crate::storage::data_dir().to_string_lossy()])
-                    .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-                    .spawn().map_err(|e|format!("Cannot start the save reader: {e}"))?;
-                if let Err(e)=child.stdin.take().ok_or("Save reader input unavailable")?.write_all(script.as_bytes()){
-                    let _=child.kill();let _=child.wait();return Err(format!("Cannot send save reader: {e}"));
+                let mut child = crate::process::command(crate::setup::local_python())
+                    .args([
+                        "-",
+                        "--save",
+                        &folder,
+                        "--data",
+                        &crate::storage::data_dir().to_string_lossy(),
+                    ])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Cannot start the save reader: {e}"))?;
+                if let Err(e) = child
+                    .stdin
+                    .take()
+                    .ok_or("Save reader input unavailable")?
+                    .write_all(script.as_bytes())
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Cannot send save reader: {e}"));
                 }
-                let output=child.wait_with_output().map_err(|e|e.to_string())?;
-                if output.status.success(){serde_json::from_slice(&output.stdout).map_err(|e|format!("Invalid snapshot: {e}"))}
-                else{Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())}
+                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                if output.status.success() {
+                    serde_json::from_slice(&output.stdout)
+                        .map_err(|e| format!("Invalid snapshot: {e}"))
+                } else {
+                    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+                }
             })();
             result
         }));
@@ -103,12 +127,17 @@ impl Saves {
     pub fn ui(&mut self, ctx: &egui::Context) {
         if let Some(result) = crate::worker::poll(&mut self.picker) {
             match result.map_err(str::to_owned).and_then(|r| r) {
-                Ok(Some(path)) => { self.folder = path; self.read(ctx); }
+                Ok(Some(path)) => {
+                    self.folder = path;
+                    self.read(ctx);
+                }
                 Ok(None) => {}
                 Err(error) => self.error = Some(error),
             }
         }
-        if self.picker.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        if self.picker.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Save game");
             ui.label("Select a slot folder containing gameinfo.json. Saves are read-only; refresh after saving in-game.");

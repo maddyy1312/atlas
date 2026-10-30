@@ -124,7 +124,8 @@ pub(crate) fn read_mesh_data(path: &Path, clean_terrain: bool) -> Result<Mesh, S
 }
 
 // A dropped profile receiver cannot leave another decoder competing for the memory budget.
-pub(crate) static TILE_DECODING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static TILE_DECODING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 pub(crate) struct TileDecodeGuard;
 impl Drop for TileDecodeGuard {
     fn drop(&mut self) {
@@ -352,7 +353,10 @@ impl LoadPriority {
 pub(crate) type TerrainLoad = Result<terrain_colours::Data, String>;
 pub(crate) type DetailLoad = (TileEntry, Result<(Mesh, Option<Vec<u8>>), String>);
 
-pub(crate) fn read_detail(root: &Path, entry: &TileEntry) -> Result<(Mesh, Option<Vec<u8>>), String> {
+pub(crate) fn read_detail(
+    root: &Path,
+    entry: &TileEntry,
+) -> Result<(Mesh, Option<Vec<u8>>), String> {
     read_detail_for_export(root, entry, None, true)
 }
 pub(crate) fn read_detail_for_export(
@@ -401,4 +405,3 @@ pub(crate) fn read_detail_for_export(
     seams::weld(root, entry, &mut mesh)?;
     Ok((mesh, types))
 }
-

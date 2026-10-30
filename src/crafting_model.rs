@@ -133,29 +133,85 @@ impl Catalog {
     }
     /// Allocate actual owned items once across the complete plan. Finished
     /// intermediates replace their ingredients; spare batch output is reused.
-    pub fn with_inventory(&self,plan:&Plan,stock:&BTreeMap<String,u64>)->Result<Vec<Node>,String>{
-        fn walk(catalog:&Catalog,id:&str,wanted:u64,stock:&mut BTreeMap<String,u64>,path:&mut BTreeSet<String>)->Result<Option<Node>,String>{
-            let have=stock.entry(id.into()).or_default();
-            let used=wanted.min(*have);*have-=used;let quantity=wanted-used;
-            if quantity==0{return Ok(None)}
-            if !path.insert(id.into()){return Err(format!("Recipe cycle at {id}"))}
-            let item=catalog.items.get(id).ok_or_else(||format!("Unknown ingredient {id}"))?;
-            let batches=quantity.div_ceil(item.output);let mut children=vec![];
-            for ingredient in &item.ingredients{
-                let count=batches.checked_mul(ingredient.quantity).ok_or("Quantity overflow")?;
-                if let Some(node)=walk(catalog,&ingredient.item,count,stock,path)?{children.push(node)}
+    pub fn with_inventory(
+        &self,
+        plan: &Plan,
+        stock: &BTreeMap<String, u64>,
+    ) -> Result<Vec<Node>, String> {
+        fn walk(
+            catalog: &Catalog,
+            id: &str,
+            wanted: u64,
+            stock: &mut BTreeMap<String, u64>,
+            path: &mut BTreeSet<String>,
+        ) -> Result<Option<Node>, String> {
+            let have = stock.entry(id.into()).or_default();
+            let used = wanted.min(*have);
+            *have -= used;
+            let quantity = wanted - used;
+            if quantity == 0 {
+                return Ok(None);
             }
-            if !item.ingredients.is_empty(){
-                let spare=batches.checked_mul(item.output).ok_or("Quantity overflow")?-quantity;
-                let owned=stock.entry(id.into()).or_default();*owned=owned.checked_add(spare).ok_or("Quantity overflow")?;
-                let linked_ids = if item.linked_item_ids.is_empty() { item.linked_items.iter().filter_map(|label| catalog.items.values().find(|i| i.id == *label || i.name == *label || i.tech_type == *label).map(|i| i.id.clone())).collect::<Vec<_>>() } else { item.linked_item_ids.clone() };
-                for linked in linked_ids{let owned=stock.entry(linked).or_default();*owned=owned.checked_add(batches).ok_or("Quantity overflow")?;}
+            if !path.insert(id.into()) {
+                return Err(format!("Recipe cycle at {id}"));
+            }
+            let item = catalog
+                .items
+                .get(id)
+                .ok_or_else(|| format!("Unknown ingredient {id}"))?;
+            let batches = quantity.div_ceil(item.output);
+            let mut children = vec![];
+            for ingredient in &item.ingredients {
+                let count = batches
+                    .checked_mul(ingredient.quantity)
+                    .ok_or("Quantity overflow")?;
+                if let Some(node) = walk(catalog, &ingredient.item, count, stock, path)? {
+                    children.push(node)
+                }
+            }
+            if !item.ingredients.is_empty() {
+                let spare = batches
+                    .checked_mul(item.output)
+                    .ok_or("Quantity overflow")?
+                    - quantity;
+                let owned = stock.entry(id.into()).or_default();
+                *owned = owned.checked_add(spare).ok_or("Quantity overflow")?;
+                let linked_ids = if item.linked_item_ids.is_empty() {
+                    item.linked_items
+                        .iter()
+                        .filter_map(|label| {
+                            catalog
+                                .items
+                                .values()
+                                .find(|i| {
+                                    i.id == *label || i.name == *label || i.tech_type == *label
+                                })
+                                .map(|i| i.id.clone())
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    item.linked_item_ids.clone()
+                };
+                for linked in linked_ids {
+                    let owned = stock.entry(linked).or_default();
+                    *owned = owned.checked_add(batches).ok_or("Quantity overflow")?;
+                }
             }
             path.remove(id);
-            Ok(Some(Node{id:id.into(),quantity,batches,children}))
+            Ok(Some(Node {
+                id: id.into(),
+                quantity,
+                batches,
+                children,
+            }))
         }
-        let mut stock=stock.clone();let mut result=vec![];
-        for (id,count) in &plan.selected{if let Some(node)=walk(self,id,*count,&mut stock,&mut BTreeSet::new())?{result.push(node)}}
+        let mut stock = stock.clone();
+        let mut result = vec![];
+        for (id, count) in &plan.selected {
+            if let Some(node) = walk(self, id, *count, &mut stock, &mut BTreeSet::new())? {
+                result.push(node)
+            }
+        }
         Ok(result)
     }
     /// Groups all required items by their longest recipe path from a raw material.
@@ -180,12 +236,33 @@ impl Catalog {
         }
         levels
     }
-    pub fn remaining_levels(&self,nodes:&[Node])->BTreeMap<usize,BTreeMap<String,u64>>{
-        fn visit(catalog:&Catalog,node:&Node,out:&mut BTreeMap<usize,BTreeMap<String,u64>>)->usize{
-            let step=if catalog.items[&node.id].ingredients.is_empty(){0}else{node.children.iter().map(|c|visit(catalog,c,out)).max().unwrap_or(0)+1};
-            *out.entry(step).or_default().entry(node.id.clone()).or_default()+=node.quantity;step
+    pub fn remaining_levels(&self, nodes: &[Node]) -> BTreeMap<usize, BTreeMap<String, u64>> {
+        fn visit(
+            catalog: &Catalog,
+            node: &Node,
+            out: &mut BTreeMap<usize, BTreeMap<String, u64>>,
+        ) -> usize {
+            let step = if catalog.items[&node.id].ingredients.is_empty() {
+                0
+            } else {
+                node.children
+                    .iter()
+                    .map(|c| visit(catalog, c, out))
+                    .max()
+                    .unwrap_or(0)
+                    + 1
+            };
+            *out.entry(step)
+                .or_default()
+                .entry(node.id.clone())
+                .or_default() += node.quantity;
+            step
         }
-        let mut out=BTreeMap::new();for node in nodes{visit(self,node,&mut out);}out
+        let mut out = BTreeMap::new();
+        for node in nodes {
+            visit(self, node, &mut out);
+        }
+        out
     }
     #[cfg(test)]
     pub fn totals(nodes: &[Node]) -> BTreeMap<String, u64> {
@@ -235,15 +312,33 @@ mod tests {
     }
     #[test]
     fn owned_intermediates_and_shared_stock_are_allocated_once() {
-        let c=catalog();let mut p=Plan::default();p.selected.insert("part".into(),2);
-        let nodes=c.with_inventory(&p,&BTreeMap::from([("alloy".into(),6),("ore".into(),3)])).unwrap();
-        let totals=Catalog::totals(&nodes);
-        assert_eq!(nodes[0].children[0].quantity,4);assert_eq!(totals["salvage"],1);assert_eq!(totals["ore"],1);
-        p.selected.insert("alloy".into(),1);
-        let nodes=c.with_inventory(&p,&BTreeMap::from([("salvage".into(),1)])).unwrap();
+        let c = catalog();
+        let mut p = Plan::default();
+        p.selected.insert("part".into(), 2);
+        let nodes = c
+            .with_inventory(
+                &p,
+                &BTreeMap::from([("alloy".into(), 6), ("ore".into(), 3)]),
+            )
+            .unwrap();
+        let totals = Catalog::totals(&nodes);
+        assert_eq!(nodes[0].children[0].quantity, 4);
+        assert_eq!(totals["salvage"], 1);
+        assert_eq!(totals["ore"], 1);
+        p.selected.insert("alloy".into(), 1);
+        let nodes = c
+            .with_inventory(&p, &BTreeMap::from([("salvage".into(), 1)]))
+            .unwrap();
         // Batch surplus from the first selected output is reused by the next.
-        assert_eq!(Catalog::totals(&nodes)["salvage"],2);
-        assert!(c.with_inventory(&p,&BTreeMap::from([("alloy".into(),1),("part".into(),2)])).unwrap().is_empty());
+        assert_eq!(Catalog::totals(&nodes)["salvage"], 2);
+        assert!(
+            c.with_inventory(
+                &p,
+                &BTreeMap::from([("alloy".into(), 1), ("part".into(), 2)])
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
     #[test]
     fn shared_batch_surplus_and_linked_outputs_are_reused() {
@@ -254,12 +349,16 @@ mod tests {
         let nodes = c.with_inventory(&p, &BTreeMap::new()).unwrap();
         assert_eq!(Catalog::totals(&nodes)["salvage"], 2);
         for field in [r#""linked_item_ids":["ore"]"#, r#""linked_items":["Ore"]"#] {
-            let json = format!(r#"[{{"id":"a","name":"A","category":"x","ingredients":[{{"item":"raw","quantity":1}}],{field}}},{{"id":"ore","name":"Ore","category":"x"}},{{"id":"raw","name":"Raw","category":"x"}}]"#);
+            let json = format!(
+                r#"[{{"id":"a","name":"A","category":"x","ingredients":[{{"item":"raw","quantity":1}}],{field}}},{{"id":"ore","name":"Ore","category":"x"}},{{"id":"raw","name":"Raw","category":"x"}}]"#
+            );
             let c = Catalog::parse(&json).unwrap();
-            let mut p = Plan::default(); p.selected.insert("a".into(),1); p.selected.insert("ore".into(),1);
+            let mut p = Plan::default();
+            p.selected.insert("a".into(), 1);
+            p.selected.insert("ore".into(), 1);
             let nodes = c.with_inventory(&p, &BTreeMap::new()).unwrap();
-            assert_eq!(nodes.len(),1);
-            assert_eq!(Catalog::totals(&nodes)["raw"],1);
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(Catalog::totals(&nodes)["raw"], 1);
         }
     }
     #[test]

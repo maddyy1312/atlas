@@ -1598,10 +1598,14 @@ mod private_directory_tests {
     use std::os::unix::fs::PermissionsExt;
     #[test]
     fn export_directory_is_owner_only_and_not_reused() {
-        let root=std::env::temp_dir().join(format!("atlas-private-permission-{}",std::process::id()));
-        let _=std::fs::remove_dir_all(&root);
+        let root =
+            std::env::temp_dir().join(format!("atlas-private-permission-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         create_private_export_directory(&root).unwrap();
-        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,0o700);
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         assert!(create_private_export_directory(&root).is_err());
         std::fs::remove_dir(root).unwrap();
     }

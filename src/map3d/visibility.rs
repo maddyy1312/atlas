@@ -89,4 +89,3 @@ pub(crate) fn top_down_in_view(a: &Atlas, p: V3) -> bool {
                 .floor_cut(z as usize * a.meta.width + x as usize, floor)
                 + 8.0
 }
-

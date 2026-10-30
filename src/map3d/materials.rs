@@ -329,4 +329,3 @@ pub(crate) fn normalize_model(mut mesh: Mesh) -> Result<Mesh, String> {
     mesh.bounds = std::array::from_fn(|i| (mesh.bounds[i] - center[i % 3]) * 200.0 / span);
     Ok(mesh)
 }
-

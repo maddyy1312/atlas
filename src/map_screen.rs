@@ -20,8 +20,8 @@ pub(crate) struct CustomPin {
 // Map state owns precomputed visibility/name indexes; avoid rescanning save records during each frame.
 pub(crate) struct Atlas {
     pub(crate) planning: planning::MapTools,
-    pub(crate) placing_site:bool,
-    pub(crate) picked_site:Option<[f32;3]>,
+    pub(crate) placing_site: bool,
+    pub(crate) picked_site: Option<[f32; 3]>,
     pub(crate) loaded_search: String,
     pub(crate) marker_scale: f32,
     pub(crate) names: identifiers::Names,
@@ -413,7 +413,8 @@ impl Atlas {
         overlays.link_placements(&meta, &objects, &mut visited);
         Self {
             planning: Default::default(),
-            placing_site:false,picked_site:None,
+            placing_site: false,
+            picked_site: None,
             names: identifiers::Names::load(),
             save: None,
             loaded_search: String::new(),
@@ -672,7 +673,12 @@ impl Atlas {
         }
     }
     // Apply depth/layer rules consistently to saved objects and authored placements.
-    pub(crate) fn saved_position_visible(&self, position: [f32; 3], layer: usize, kind: &str) -> bool {
+    pub(crate) fn saved_position_visible(
+        &self,
+        position: [f32; 3],
+        layer: usize,
+        kind: &str,
+    ) -> bool {
         position[1] >= self.min_y
             && position[1] <= self.max_y
             && ((self.locators_across_layers && matches!(kind, "Player" | "Vehicle"))
@@ -739,7 +745,12 @@ impl Atlas {
         self.floating_island_bounds = Some(bounds);
     }
 
-    pub(crate) fn in_layer(&self, position: [f32; 3], layer: usize, slot_tag: Option<&str>) -> bool {
+    pub(crate) fn in_layer(
+        &self,
+        position: [f32; 3],
+        layer: usize,
+        slot_tag: Option<&str>,
+    ) -> bool {
         if !self.only_current_layer {
             return true;
         }
@@ -917,7 +928,13 @@ impl Atlas {
             )
         })
     }
-    pub(crate) fn filtered_row(&self, name: &str, ids: &[usize], placed: usize, slots: usize) -> ObjectRow {
+    pub(crate) fn filtered_row(
+        &self,
+        name: &str,
+        ids: &[usize],
+        placed: usize,
+        slots: usize,
+    ) -> ObjectRow {
         let matching: Vec<_> = ids
             .iter()
             .copied()
@@ -1234,7 +1251,7 @@ impl Atlas {
             let site = &self.overlays.sites[i];
             ui.heading(self.site_name(site));
             let [x, y, z] = site.position_xyz;
-            crate::ui_polish::coordinates(ui,[x,y,z]);
+            crate::ui_polish::coordinates(ui, [x, y, z]);
             let key = site.visit_key();
             let mut seen = self.visited.contains(&key);
             if ui.checkbox(&mut seen, "Visited / collected").changed() {
@@ -1288,7 +1305,14 @@ impl Atlas {
                 ui.label(object["category"].as_str().unwrap_or("Saved object"));
             }
             let p = &object["position"];
-            crate::ui_polish::coordinates(ui,[p[0].as_f64().unwrap_or_default() as f32,p[1].as_f64().unwrap_or_default() as f32,p[2].as_f64().unwrap_or_default() as f32]);
+            crate::ui_polish::coordinates(
+                ui,
+                [
+                    p[0].as_f64().unwrap_or_default() as f32,
+                    p[1].as_f64().unwrap_or_default() as f32,
+                    p[2].as_f64().unwrap_or_default() as f32,
+                ],
+            );
             if object["category"].as_str() == Some("Player") {
                 if let Some(condition) = save["condition"].as_object() {
                     ui.strong("Condition");
@@ -1361,7 +1385,7 @@ impl Atlas {
             Pick::Object(i) => {
                 let p = self.objects[i];
                 ui.heading(self.names.label(&self.meta.types[p.entity]));
-                crate::ui_polish::badge(ui,"Placed object",crate::ui_polish::MUTED);
+                crate::ui_polish::badge(ui, "Placed object", crate::ui_polish::MUTED);
                 if self.names.show_paths {
                     ui.label(
                         egui::RichText::new(&self.meta.types[p.entity].prefab)
@@ -1395,7 +1419,7 @@ impl Atlas {
                 (s.position, s.source, format!("slot:{i}"))
             }
         };
-        crate::ui_polish::coordinates(ui,pos);
+        crate::ui_polish::coordinates(ui, pos);
         let mut seen = self.visited.contains(&key);
         if ui.checkbox(&mut seen, "Visited / collected").changed() {
             if seen {

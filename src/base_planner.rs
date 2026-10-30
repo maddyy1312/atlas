@@ -64,7 +64,13 @@ struct DerivedCache {
     instances: Option<Vec<Instance>>,
     groups: Option<Vec<(u64, Vec<u64>)>>,
     summary: Option<crate::base_planner_energy::Summary>,
-    power_curves: Option<Vec<(String,crate::base_planner_energy::Summary,crate::base_planner_energy::Summary)>>,
+    power_curves: Option<
+        Vec<(
+            String,
+            crate::base_planner_energy::Summary,
+            crate::base_planner_energy::Summary,
+        )>,
+    >,
 }
 pub struct Planner {
     power_simulation: crate::planning::PowerSimulation,
@@ -509,24 +515,72 @@ impl Planner {
         self.derived.borrow_mut().summary = Some(summary.clone());
         summary
     }
-    fn power_curves(&self)->Vec<(String,crate::base_planner_energy::Summary,crate::base_planner_energy::Summary)>{
-        self.sync_derived();if let Some(curves)=&self.derived.borrow().power_curves{return curves.clone()}
-        let mut curves=vec![];
-        for (id,members) in self.base_groups(){
-            let ids:BTreeSet<_>=members.iter().copied().collect();
-            let placed:Vec<_>=self.plan.placements.iter().filter(|p|ids.contains(&p.id)).cloned().collect();
-            let attachments:Vec<_>=self.plan.attachments.iter().filter(|a|ids.contains(&a.parent_id)).cloned().collect();
-            let compute=|sun|crate::base_planner_energy::totals(&self.data.rules,&self.data.pieces,&placed,&attachments,self.plan.depth,sun);
-            curves.push((self.plan.base_names.get(&id).cloned().unwrap_or_else(||format!("Base {id}")),compute(0.),compute(self.plan.daylight)));
+    fn power_curves(
+        &self,
+    ) -> Vec<(
+        String,
+        crate::base_planner_energy::Summary,
+        crate::base_planner_energy::Summary,
+    )> {
+        self.sync_derived();
+        if let Some(curves) = &self.derived.borrow().power_curves {
+            return curves.clone();
         }
-        self.derived.borrow_mut().power_curves=Some(curves.clone());curves
+        let mut curves = vec![];
+        for (id, members) in self.base_groups() {
+            let ids: BTreeSet<_> = members.iter().copied().collect();
+            let placed: Vec<_> = self
+                .plan
+                .placements
+                .iter()
+                .filter(|p| ids.contains(&p.id))
+                .cloned()
+                .collect();
+            let attachments: Vec<_> = self
+                .plan
+                .attachments
+                .iter()
+                .filter(|a| ids.contains(&a.parent_id))
+                .cloned()
+                .collect();
+            let compute = |sun| {
+                crate::base_planner_energy::totals(
+                    &self.data.rules,
+                    &self.data.pieces,
+                    &placed,
+                    &attachments,
+                    self.plan.depth,
+                    sun,
+                )
+            };
+            curves.push((
+                self.plan
+                    .base_names
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Base {id}")),
+                compute(0.),
+                compute(self.plan.daylight),
+            ));
+        }
+        self.derived.borrow_mut().power_curves = Some(curves.clone());
+        curves
     }
     fn component_tree(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.weak(format!("{} pieces", self.plan.placements.len()+self.plan.attachments.len()));
+            ui.weak(format!(
+                "{} pieces",
+                self.plan.placements.len() + self.plan.attachments.len()
+            ));
         });
         ui.add_space(5.);
-        if ui.add_enabled(!self.plan.placements.is_empty(),egui::Button::new(egui::RichText::new("Remove all").color(crate::ui_polish::RED))).clicked() {
+        if ui
+            .add_enabled(
+                !self.plan.placements.is_empty(),
+                egui::Button::new(egui::RichText::new("Remove all").color(crate::ui_polish::RED)),
+            )
+            .clicked()
+        {
             self.plan.placements.clear();
             self.plan.attachments.clear();
             self.plan.disabled_partitions.clear();
@@ -557,7 +611,19 @@ impl Planner {
                 true,
             )
             .show_header(ui, |ui| {
-                if ui.add_sized([(ui.available_width()-145.).max(45.),ui.spacing().interact_size.y],egui::Button::selectable(selected, &name).right_text("").truncate()).on_hover_text(&name).clicked() {
+                if ui
+                    .add_sized(
+                        [
+                            (ui.available_width() - 145.).max(45.),
+                            ui.spacing().interact_size.y,
+                        ],
+                        egui::Button::selectable(selected, &name)
+                            .right_text("")
+                            .truncate(),
+                    )
+                    .on_hover_text(&name)
+                    .clicked()
+                {
                     self.selected_piece = None;
                     self.inspect = true;
                     self.toggle_list_components(
@@ -587,7 +653,15 @@ impl Planner {
                     let snapshot = self.snapshot(Some(&members));
                     self.library.begin_save(name.clone(), snapshot);
                 }
-                if ui.add(egui::Button::new(egui::RichText::new("Remove").color(crate::ui_polish::RED)).small()).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Remove").color(crate::ui_polish::RED),
+                        )
+                        .small(),
+                    )
+                    .clicked()
+                {
                     remove.extend(ids.clone());
                 }
             })
@@ -615,7 +689,19 @@ impl Planner {
                     )
                     .show_header(ui, |ui| {
                         if ui
-                            .add_sized([(ui.available_width()-65.).max(40.),ui.spacing().interact_size.y],egui::Button::selectable(self.plan.selected_ids.contains(&id), &name).right_text("").truncate()).on_hover_text(&name)
+                            .add_sized(
+                                [
+                                    (ui.available_width() - 65.).max(40.),
+                                    ui.spacing().interact_size.y,
+                                ],
+                                egui::Button::selectable(
+                                    self.plan.selected_ids.contains(&id),
+                                    &name,
+                                )
+                                .right_text("")
+                                .truncate(),
+                            )
+                            .on_hover_text(&name)
                             .clicked()
                         {
                             self.selected_piece = None;
@@ -626,7 +712,15 @@ impl Planner {
                                 Some(id),
                             );
                         }
-                        if ui.add(egui::Button::new(egui::RichText::new("Remove").color(crate::ui_polish::RED)).small()).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Remove").color(crate::ui_polish::RED),
+                                )
+                                .small(),
+                            )
+                            .clicked()
+                        {
                             remove.extend(ids.clone());
                         }
                     })
@@ -637,7 +731,19 @@ impl Planner {
                                 .unwrap_or(tech);
                             ui.horizontal(|ui| {
                                 if ui
-                                    .add_sized([(ui.available_width()-65.).max(40.),ui.spacing().interact_size.y],egui::Button::selectable(self.plan.selected_ids.contains(&child), &name).right_text("").truncate()).on_hover_text(&name)
+                                    .add_sized(
+                                        [
+                                            (ui.available_width() - 65.).max(40.),
+                                            ui.spacing().interact_size.y,
+                                        ],
+                                        egui::Button::selectable(
+                                            self.plan.selected_ids.contains(&child),
+                                            &name,
+                                        )
+                                        .right_text("")
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&name)
                                     .clicked()
                                 {
                                     self.selected_piece = None;
@@ -648,7 +754,16 @@ impl Planner {
                                         Some(id),
                                     );
                                 }
-                                if ui.add(egui::Button::new(egui::RichText::new("Remove").color(crate::ui_polish::RED)).small()).clicked() {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Remove")
+                                                .color(crate::ui_polish::RED),
+                                        )
+                                        .small(),
+                                    )
+                                    .clicked()
+                                {
                                     remove.insert(child);
                                 }
                             });
@@ -867,7 +982,15 @@ impl Planner {
                             .map(|p| p.name.as_str())
                             .unwrap_or(&attachment.tech),
                     );
-                    if ui.add(egui::Button::new(egui::RichText::new("Remove").color(crate::ui_polish::RED)).small()).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Remove").color(crate::ui_polish::RED),
+                            )
+                            .small(),
+                        )
+                        .clicked()
+                    {
                         remove = Some(attachment.id);
                     }
                 });
@@ -929,7 +1052,16 @@ impl Planner {
                     .changed();
                 let summary = self.summary();
                 crate::ui_polish::card(ui, |ui| {
-                    crate::ui_polish::stat(ui,"Total integrity",format!("{:.2}",summary.integrity + 0.),if summary.integrity>=0. {crate::ui_polish::GREEN}else{crate::ui_polish::RED});
+                    crate::ui_polish::stat(
+                        ui,
+                        "Total integrity",
+                        format!("{:.2}", summary.integrity + 0.),
+                        if summary.integrity >= 0. {
+                            crate::ui_polish::GREEN
+                        } else {
+                            crate::ui_polish::RED
+                        },
+                    );
                 });
                 if summary.networks.len() > 1 {
                     for (i, network) in summary.networks.iter().enumerate() {
@@ -993,14 +1125,39 @@ impl Planner {
                 }
                 let summary = self.summary();
                 crate::ui_polish::card(ui, |ui| {
-                    crate::ui_polish::stat(ui,"Production",format!("{:.2} /s",summary.production),crate::ui_polish::GREEN);
-                    crate::ui_polish::stat(ui,"Consumption",format!("{:.2} /s",summary.consumption),crate::ui_polish::GOLD);
-                    crate::ui_polish::stat(ui,"Capacity",format!("{:.0} power",summary.capacity),crate::ui_polish::ACCENT);
+                    crate::ui_polish::stat(
+                        ui,
+                        "Production",
+                        format!("{:.2} /s", summary.production),
+                        crate::ui_polish::GREEN,
+                    );
+                    crate::ui_polish::stat(
+                        ui,
+                        "Consumption",
+                        format!("{:.2} /s", summary.consumption),
+                        crate::ui_polish::GOLD,
+                    );
+                    crate::ui_polish::stat(
+                        ui,
+                        "Capacity",
+                        format!("{:.0} power", summary.capacity),
+                        crate::ui_polish::ACCENT,
+                    );
                     ui.separator();
-                    crate::ui_polish::stat(ui,"Balance",format!("{:+.2} /s",summary.production-summary.consumption),if summary.production>=summary.consumption {crate::ui_polish::GREEN}else{crate::ui_polish::RED});
+                    crate::ui_polish::stat(
+                        ui,
+                        "Balance",
+                        format!("{:+.2} /s", summary.production - summary.consumption),
+                        if summary.production >= summary.consumption {
+                            crate::ui_polish::GREEN
+                        } else {
+                            crate::ui_polish::RED
+                        },
+                    );
                 });
-                let curves=self.power_curves();
-                self.power_simulation.ui(ui,&crate::planning::load(&self.root),&curves);
+                let curves = self.power_curves();
+                self.power_simulation
+                    .ui(ui, &crate::planning::load(&self.root), &curves);
                 for unknown in summary.unknown {
                     ui.weak(unknown);
                 }
@@ -1409,10 +1566,30 @@ impl Planner {
                     ui.selectable_value(&mut self.inspect, false, "Place");
                     ui.selectable_value(&mut self.inspect, true, "Inspect");
                 });
-                if let Some(piece)=self.selected_piece.as_deref().and_then(|key|rules::find_piece(&self.data.pieces,key)) {
-                    crate::ui_polish::badge(ui,&format!("{} · {}",if self.inspect {"Inspecting"} else {"Placing"},piece.name),crate::ui_polish::ACCENT);
+                if let Some(piece) = self
+                    .selected_piece
+                    .as_deref()
+                    .and_then(|key| rules::find_piece(&self.data.pieces, key))
+                {
+                    crate::ui_polish::badge(
+                        ui,
+                        &format!(
+                            "{} · {}",
+                            if self.inspect {
+                                "Inspecting"
+                            } else {
+                                "Placing"
+                            },
+                            piece.name
+                        ),
+                        crate::ui_polish::ACCENT,
+                    );
                 } else if !self.plan.selected_ids.is_empty() {
-                    crate::ui_polish::badge(ui,&format!("{} selected",self.plan.selected_ids.len()),crate::ui_polish::ACCENT);
+                    crate::ui_polish::badge(
+                        ui,
+                        &format!("{} selected", self.plan.selected_ids.len()),
+                        crate::ui_polish::ACCENT,
+                    );
                 }
                 ui.checkbox(&mut self.show_ghost, "Placement preview");
                 ui.checkbox(&mut self.show_icons, "Show icons");
@@ -1435,7 +1612,9 @@ impl Planner {
                 if ui
                     .add_enabled(
                         !self.plan.selected_ids.is_empty(),
-                        egui::Button::new(egui::RichText::new("Remove selected").color(crate::ui_polish::RED)),
+                        egui::Button::new(
+                            egui::RichText::new("Remove selected").color(crate::ui_polish::RED),
+                        ),
                     )
                     .clicked()
                 {

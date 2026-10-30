@@ -1,118 +1,254 @@
 """Authored dataset ownership and metadata links for independent cache updates."""
+
 import json
 from pathlib import Path
+
 # This catalog mirrors distribution/data-sections.json, which the Rust manager embeds.
 # Keep keys, groups, prerequisites, and owned files aligned across both consumers.
-CATALOG=json.loads((Path(__file__).resolve().parents[1]/'distribution/data-sections.json').read_text(encoding='utf-8-sig'))
-GROUPS={'map':'Map','crafting':'Crafting','encyclopedia':'Encyclopedia','events':'Events','base planning':'Base Planning'}
+CATALOG = json.loads(
+    (Path(__file__).resolve().parents[1] / "distribution/data-sections.json").read_text(
+        encoding="utf-8-sig"
+    )
+)
+GROUPS = {
+    "map": "Map",
+    "crafting": "Crafting",
+    "encyclopedia": "Encyclopedia",
+    "events": "Events",
+    "base planning": "Base Planning",
+}
+
+
 # Use the authored ownership catalog as the single source of truth for import and deletion boundaries.
 def selected(key):
- if key=='all':return CATALOG
- if key in GROUPS:return [p for p in CATALOG if p['group']==GROUPS[key]]
- parts=[p for p in CATALOG if p['key']==key]
- if not parts:raise ValueError('Unknown game dataset: '+key)
- return parts
-def files(key):return [name for part in selected(key) for name in part['files']]
-def read(root,name,default=None):
- file=root/name
- return json.loads(file.read_text(encoding='utf-8-sig')) if file.is_file() else default
+    if key == "all":
+        return CATALOG
+    if key in GROUPS:
+        return [p for p in CATALOG if p["group"] == GROUPS[key]]
+    parts = [p for p in CATALOG if p["key"] == key]
+    if not parts:
+        raise ValueError("Unknown game dataset: " + key)
+    return parts
+
+
+def files(key):
+    return [name for part in selected(key) for name in part["files"]]
+
+
+def read(root, name, default=None):
+    file = root / name
+    return (
+        json.loads(file.read_text(encoding="utf-8-sig")) if file.is_file() else default
+    )
+
+
 def icon_index(root):
- index=read(root,'crafting-icons.json')
- if index is not None:return index
- return {i['tech_type']:i['icon'] for i in read(root,'recipes.json',[]) if i.get('icon')}
-def apply_icons(items,index,root):
- for item in items:
-  value=index.get(item.get('tech_type'))
-  item.pop('icon',None)
-  if value and (root/value).is_file():item['icon']=value
- return items
+    index = read(root, "crafting-icons.json")
+    if index is not None:
+        return index
+    return {
+        i["tech_type"]: i["icon"]
+        for i in read(root, "recipes.json", [])
+        if i.get("icon")
+    }
+
+
+def apply_icons(items, index, root):
+    for item in items:
+        value = index.get(item.get("tech_type"))
+        item.pop("icon", None)
+        if value and (root / value).is_file():
+            item["icon"] = value
+    return items
+
+
 def audio_index(doc):
- return dict(tracks={e['id']:{k:e[k] for k in ['audio','unavailable_audio'] if k in e} for e in doc['events']},extra_events=[{k:v for k,v in e.items() if k not in ['audio','unavailable_audio']} for e in doc['events'] if e['id'].startswith(('runtime:','music:','bank-audio:')) or ' @' in e.get('source','')],media_version=doc.get('media_version',0))
+    return dict(
+        tracks={
+            e["id"]: {k: e[k] for k in ["audio", "unavailable_audio"] if k in e}
+            for e in doc["events"]
+        },
+        extra_events=[
+            {k: v for k, v in e.items() if k not in ["audio", "unavailable_audio"]}
+            for e in doc["events"]
+            if e["id"].startswith(("runtime:", "music:", "bank-audio:"))
+            or " @" in e.get("source", "")
+        ],
+        media_version=doc.get("media_version", 0),
+    )
+
+
 # Reconnect optional media to event records without requiring the event text to be extracted again.
-def apply_audio(doc,index,root):
- ids={e['id'] for e in doc['events']}
- for extra in index.get('extra_events',[]):
-  if extra['id'] not in ids:doc['events'].append(extra.copy());ids.add(extra['id'])
- for event in doc['events']:
-  value=index.get('tracks',{}).get(event['id'],{})
-  event['audio']=[t for t in value.get('audio',[]) if (root/t['path']).is_file()]
-  event['unavailable_audio']=value.get('unavailable_audio',[])
- doc['media_version']=index.get('media_version',0) if (root/'event-audio').is_dir() else 0
- return doc
-
-def clone_unchanged(source,destination,progress=None):
- """Link immutable datasets into staging; replacements must unlink before writing.
-
-The manifest is copied because the staging manifest is edited in place. No
-unchanged dataset is opened for writing by the import activation path.
- """
- import os,shutil,time
- last=0.;count=0
- def link(src,dst):
-  nonlocal last,count
-  count+=1
-  if progress and time.monotonic()-last>=.5:progress(count,Path(src).name);last=time.monotonic()
-  if Path(src).name=='manifest.json':return shutil.copy2(src,dst)
-  try:os.link(src,dst)
-  except OSError:shutil.copy2(src,dst)
-  return dst
- shutil.copytree(source,destination,copy_function=link)
-
-def staged_hashes(ready,source,previous,progress=None):
- """Stream checksums; reuse unchanged inodes and report bytes actually checked."""
- import hashlib,time
- paths=[p for p in sorted(ready.rglob('*')) if p.relative_to(ready).parts[0]!='map-imports' and p.is_file() and p.name!='manifest.json']
- total=sum(p.stat().st_size for p in paths);done=0;last=0.;result={}
- def report(name,force=False):
-  nonlocal last
-  if progress and (force or time.monotonic()-last>=.5):progress(done/max(1,total),name);last=time.monotonic()
- for path in paths:
-  name=path.relative_to(ready).as_posix();old=source/name;stat=path.stat();entry=previous.get(name)
-  same=old.is_file() and old.stat().st_ino==stat.st_ino and old.stat().st_dev==stat.st_dev
-  if same and entry and entry.get('bytes')==stat.st_size:result[name]=entry;done+=stat.st_size
-  else:
-   digest=hashlib.sha256()
-   with path.open('rb') as stream:
-    while block:=stream.read(1024*1024):digest.update(block);done+=len(block);report(name)
-   result[name]={'bytes':stat.st_size,'sha256':digest.hexdigest()}
-  report(name)
- if progress:progress(1.,'Checksums complete')
- return result
+def apply_audio(doc, index, root):
+    ids = {e["id"] for e in doc["events"]}
+    for extra in index.get("extra_events", []):
+        if extra["id"] not in ids:
+            doc["events"].append(extra.copy())
+            ids.add(extra["id"])
+    for event in doc["events"]:
+        value = index.get("tracks", {}).get(event["id"], {})
+        event["audio"] = [
+            t for t in value.get("audio", []) if (root / t["path"]).is_file()
+        ]
+        event["unavailable_audio"] = value.get("unavailable_audio", [])
+    doc["media_version"] = (
+        index.get("media_version", 0) if (root / "event-audio").is_dir() else 0
+    )
+    return doc
 
 
-def copy_progress(source,target,progress):
- """Copy a staged dataset with byte progress, including large individual files."""
- import shutil,time
- paths=[p for p in source.rglob('*') if p.is_file()] if source.is_dir() else [source]
- total=sum(p.stat().st_size for p in paths);done=0;last=0.
- if source.is_dir():target.mkdir(parents=True,exist_ok=True)
- for path in paths:
-  destination=target/path.relative_to(source) if source.is_dir() else target
-  destination.parent.mkdir(parents=True,exist_ok=True)
-  with path.open('rb') as reader,destination.open('wb') as writer:
-   while block:=reader.read(1024*1024):
-    writer.write(block);done+=len(block)
-    if time.monotonic()-last>=.5:progress(done/max(1,total),path.name);last=time.monotonic()
-  shutil.copystat(path,destination)
- progress(1.,source.name)
+def clone_unchanged(source, destination, progress=None):
+    """Link immutable datasets into staging; replacements must unlink before writing.
 
-def cleanup_import_work(scratch,build):
- """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
- import shutil
- work=build/'work';data=build/'data'
- reusable=any((work/name).exists() for name in ('encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models','base-planner'))
- if not reusable:
-  shutil.rmtree(scratch);return
- def prune(folder,keep):
-  if not folder.is_dir():return
-  for path in folder.iterdir():
-   if path.name in keep:continue
-   if path.is_dir():shutil.rmtree(path)
-   else:path.unlink()
- prune(scratch,{'build','source-fingerprint.json','import.log'})
- prune(build,{'work','data'})
- prune(work,{'encyclopedia-prefabs','encyclopedia-textures','terrain-cache','base-models','object-models','base-planner'})
- prune(work/'encyclopedia-prefabs',{'bundle-cache','parsed-prefabs','parsed-models'})
- prune(work/'encyclopedia-textures',{'texture-batches','bindings'})
- # Cached parsed records point at these immutable geometry outputs on reimport.
- prune(data,{'encyclopedia-models','encyclopedia-prefab-data.json'})
+    The manifest is copied because the staging manifest is edited in place. No
+    unchanged dataset is opened for writing by the import activation path.
+    """
+    import os, shutil, time
+
+    last = 0.0
+    count = 0
+
+    def link(src, dst):
+        nonlocal last, count
+        count += 1
+        if progress and time.monotonic() - last >= 0.5:
+            progress(count, Path(src).name)
+            last = time.monotonic()
+        if Path(src).name == "manifest.json":
+            return shutil.copy2(src, dst)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+        return dst
+
+    shutil.copytree(source, destination, copy_function=link)
+
+
+def staged_hashes(ready, source, previous, progress=None):
+    """Stream checksums; reuse unchanged inodes and report bytes actually checked."""
+    import hashlib, time
+
+    paths = [
+        p
+        for p in sorted(ready.rglob("*"))
+        if p.relative_to(ready).parts[0] != "map-imports"
+        and p.is_file()
+        and p.name != "manifest.json"
+    ]
+    total = sum(p.stat().st_size for p in paths)
+    done = 0
+    last = 0.0
+    result = {}
+
+    def report(name, force=False):
+        nonlocal last
+        if progress and (force or time.monotonic() - last >= 0.5):
+            progress(done / max(1, total), name)
+            last = time.monotonic()
+
+    for path in paths:
+        name = path.relative_to(ready).as_posix()
+        old = source / name
+        stat = path.stat()
+        entry = previous.get(name)
+        same = (
+            old.is_file()
+            and old.stat().st_ino == stat.st_ino
+            and old.stat().st_dev == stat.st_dev
+        )
+        if same and entry and entry.get("bytes") == stat.st_size:
+            result[name] = entry
+            done += stat.st_size
+        else:
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                while block := stream.read(1024 * 1024):
+                    digest.update(block)
+                    done += len(block)
+                    report(name)
+            result[name] = {"bytes": stat.st_size, "sha256": digest.hexdigest()}
+        report(name)
+    if progress:
+        progress(1.0, "Checksums complete")
+    return result
+
+
+def copy_progress(source, target, progress):
+    """Copy a staged dataset with byte progress, including large individual files."""
+    import shutil, time
+
+    paths = (
+        [p for p in source.rglob("*") if p.is_file()] if source.is_dir() else [source]
+    )
+    total = sum(p.stat().st_size for p in paths)
+    done = 0
+    last = 0.0
+    if source.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        destination = target / path.relative_to(source) if source.is_dir() else target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("rb") as reader, destination.open("wb") as writer:
+            while block := reader.read(1024 * 1024):
+                writer.write(block)
+                done += len(block)
+                if time.monotonic() - last >= 0.5:
+                    progress(done / max(1, total), path.name)
+                    last = time.monotonic()
+        shutil.copystat(path, destination)
+    progress(1.0, source.name)
+
+
+def cleanup_import_work(scratch, build):
+    """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
+    import shutil
+
+    work = build / "work"
+    data = build / "data"
+    reusable = any(
+        (work / name).exists()
+        for name in (
+            "encyclopedia-prefabs",
+            "encyclopedia-textures",
+            "terrain-cache",
+            "base-models",
+            "object-models",
+            "base-planner",
+        )
+    )
+    if not reusable:
+        shutil.rmtree(scratch)
+        return
+
+    def prune(folder, keep):
+        if not folder.is_dir():
+            return
+        for path in folder.iterdir():
+            if path.name in keep:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+
+    prune(scratch, {"build", "source-fingerprint.json", "import.log"})
+    prune(build, {"work", "data"})
+    prune(
+        work,
+        {
+            "encyclopedia-prefabs",
+            "encyclopedia-textures",
+            "terrain-cache",
+            "base-models",
+            "object-models",
+            "base-planner",
+        },
+    )
+    prune(
+        work / "encyclopedia-prefabs",
+        {"bundle-cache", "parsed-prefabs", "parsed-models"},
+    )
+    prune(work / "encyclopedia-textures", {"texture-batches", "bindings"})
+    # Cached parsed records point at these immutable geometry outputs on reimport.
+    prune(data, {"encyclopedia-models", "encyclopedia-prefab-data.json"})

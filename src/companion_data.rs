@@ -211,7 +211,10 @@ mod tests {
     use super::*;
     #[test]
     fn missing_survival_rates_remain_unknown() {
-        let guide: Guide = serde_json::from_value(serde_json::json!({"survival":{"decay_floor":-25,"future_rate":1}})).unwrap();
+        let guide: Guide = serde_json::from_value(
+            serde_json::json!({"survival":{"decay_floor":-25,"future_rate":1}}),
+        )
+        .unwrap();
         assert_eq!(guide.survival.decay_floor, Some(-25.));
         assert!(guide.survival.food_per_second.is_none());
         assert!(guide.survival.water_per_second.is_none());

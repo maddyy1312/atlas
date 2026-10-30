@@ -21,9 +21,13 @@ impl Dashboard {
         ui.horizontal(|ui| {
             ui.label("Hours");
             ui.add(
-                egui::DragValue::new(if self.food_mode == 0 { &mut self.farm.hours } else { &mut self.garden_hours })
-                    .range(0.1..=10000.)
-                    .speed(0.1),
+                egui::DragValue::new(if self.food_mode == 0 {
+                    &mut self.farm.hours
+                } else {
+                    &mut self.garden_hours
+                })
+                .range(0.1..=10000.)
+                .speed(0.1),
             );
         });
         self.farm.people = 1; // Preserve old share-file schema while planning for one player.

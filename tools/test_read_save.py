@@ -1,4 +1,5 @@
 """Synthetic save fixtures only; never include a player's save in source control."""
+
 import math
 import sys
 import subprocess
@@ -19,29 +20,48 @@ class PrefabNameTests(unittest.TestCase):
     def test_inventory_only_prefabs_use_localized_game_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            unmanaged = root / 'game/StreamingAssets/SNUnmanagedData'
-            language = unmanaged / 'LanguageFiles'
+            unmanaged = root / "game/StreamingAssets/SNUnmanagedData"
+            language = unmanaged / "LanguageFiles"
             language.mkdir(parents=True)
-            (language / 'English.json').write_text('{// comment\n"NutrientBlock":"Nutrient block", "Flare":"Flare"}')
-            (unmanaged / 'prefabs.db').write_bytes(struct.pack('<i', 2) +
-                record(b'food-id') + record(b'WorldEntities/Natural/nutrientblock.prefab') +
-                record(b'flare-id') + record(b'WorldEntities/Tools/Flare.prefab'))
-            (root / 'manifest.json').write_text(json.dumps({'source_game': str(root / 'game')}))
+            (language / "English.json").write_text(
+                '{// comment\n"NutrientBlock":"Nutrient block", "Flare":"Flare"}'
+            )
+            (unmanaged / "prefabs.db").write_bytes(
+                struct.pack("<i", 2)
+                + record(b"food-id")
+                + record(b"WorldEntities/Natural/nutrientblock.prefab")
+                + record(b"flare-id")
+                + record(b"WorldEntities/Tools/Flare.prefab")
+            )
+            (root / "manifest.json").write_text(
+                json.dumps({"source_game": str(root / "game")})
+            )
             labels = reader.metadata_labels(root)
-            self.assertEqual(labels['food-id']['name'], 'Nutrient block')
-            self.assertEqual(labels['flare-id']['name'], 'Flare')
+            self.assertEqual(labels["food-id"]["name"], "Nutrient block")
+            self.assertEqual(labels["flare-id"]["name"], "Flare")
             # Match the app's embedded -c invocation, with no repository imports.
-            save = root / 'save'
+            save = root / "save"
             save.mkdir()
             fixture(save)
             result = subprocess.run(
-                [sys.executable, '-I', '-c', Path(reader.__file__).read_text(),
-                 '--save', str(save), '--data', str(root)],
-                cwd=root, capture_output=True, text=True, timeout=30,
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    Path(reader.__file__).read_text(),
+                    "--save",
+                    str(save),
+                    "--data",
+                    str(root),
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)['snapshot_version'], 2)
-            (unmanaged / 'prefabs.db').unlink()
+            self.assertEqual(json.loads(result.stdout)["snapshot_version"], 2)
+            (unmanaged / "prefabs.db").unlink()
             self.assertEqual(reader.metadata_labels(root), {})
 
 
@@ -70,106 +90,142 @@ def component(name, value):
 
 
 def fixture(folder):
-    player = field(1, 5) + field(8, field(1, 'Scanner') + field(2, b''))
-    obj = record(field(6, 'player')) + record(field(1, 1)) + component('Player', player)
+    player = field(1, 5) + field(8, field(1, "Scanner") + field(2, b""))
+    obj = record(field(6, "player")) + record(field(1, 1)) + component("Player", player)
     scene = field(1, 2) + field(3, obj)
-    dataset = field(1, 1) + field(2, field(1, 'Player') + field(2, scene))
-    (folder / 'gameinfo.json').write_text(json.dumps({'protoBufVersion': 13, 'gameTime': 60}))
-    (folder / 'scene-objects.bin').write_bytes(record(dataset))
-    (folder / 'global-objects.bin').write_bytes(record(field(1, 1369164567) + field(2, 4)) + record(field(1, 0)))
+    dataset = field(1, 1) + field(2, field(1, "Player") + field(2, scene))
+    (folder / "gameinfo.json").write_text(
+        json.dumps({"protoBufVersion": 13, "gameTime": 60})
+    )
+    (folder / "scene-objects.bin").write_bytes(record(dataset))
+    (folder / "global-objects.bin").write_bytes(
+        record(field(1, 1369164567) + field(2, 4)) + record(field(1, 0))
+    )
 
 
-def saved_object(uid, class_id='', parent='', extra=None):
+def saved_object(uid, class_id="", parent="", extra=None):
     extra = extra or {}
     descriptor = field(6, uid) + field(7, class_id) + field(8, parent)
     data = record(descriptor) + record(field(1, len(extra) + 1))
-    data += component('UnityEngine.Transform', field(1, b''))
-    return data + b''.join(component(name, value) for name, value in extra.items())
+    data += component("UnityEngine.Transform", field(1, b""))
+    return data + b"".join(component(name, value) for name, value in extra.items())
 
 
 def write_cells(folder, payload, waiter=False):
-    cells = folder / 'CellsCache'
+    cells = folder / "CellsCache"
     cells.mkdir(exist_ok=True)
-    raw = record(field(1, 10) + field(2, 1)) + record(field(5 if waiter else 3, len(payload))) + payload
-    with zipfile.ZipFile(cells / 'synthetic.zip', 'w') as archive:
-        archive.writestr('cell.bin', b'CMP\x00' + zlib.compress(raw))
+    raw = (
+        record(field(1, 10) + field(2, 1))
+        + record(field(5 if waiter else 3, len(payload)))
+        + payload
+    )
+    with zipfile.ZipFile(cells / "synthetic.zip", "w") as archive:
+        archive.writestr("cell.bin", b"CMP\x00" + zlib.compress(raw))
 
 
 class ReaderTests(unittest.TestCase):
     def test_nested_rotations_and_missing_parents(self):
         def obj(uid, parent, pos, rotation=(0, 0, 0, 1)):
-            return {'id': uid, 'parent': parent, 'local': {'position': pos, 'rotation': rotation, 'scale': [1, 1, 1]}}
-        root = obj('root', '', [100, 0, 0], [0, 0, math.sqrt(.5), math.sqrt(.5)])
-        middle = obj('middle', 'root', [10, 0, 0])
-        child = obj('child', 'middle', [1, 0, 0])
-        index = {o['id']: o for o in (root, middle, child)}
+            return {
+                "id": uid,
+                "parent": parent,
+                "local": {"position": pos, "rotation": rotation, "scale": [1, 1, 1]},
+            }
+
+        root = obj("root", "", [100, 0, 0], [0, 0, math.sqrt(0.5), math.sqrt(0.5)])
+        middle = obj("middle", "root", [10, 0, 0])
+        child = obj("child", "middle", [1, 0, 0])
+        index = {o["id"]: o for o in (root, middle, child)}
         for a, b in zip(reader.world_position(child, index), [100, 11, 0]):
             self.assertAlmostEqual(a, b)
-        self.assertIsNone(reader.world_position(obj('orphan', 'missing', [1, 2, 3]), index))
-        root['parent'] = 'child'
+        self.assertIsNone(
+            reader.world_position(obj("orphan", "missing", [1, 2, 3]), index)
+        )
+        root["parent"] = "child"
         self.assertIsNone(reader.world_position(child, index))
 
     def test_waiter_forest_and_cached_inventory_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fixture(folder)
-            locker = record(field(1, 1)) + saved_object('locker', 'locker-class', extra={'StorageContainer': b''})
-            item = record(field(1, 1)) + saved_object('item', 'quartz-class', parent='locker', extra={'Pickupable': b''})
+            locker = record(field(1, 1)) + saved_object(
+                "locker", "locker-class", extra={"StorageContainer": b""}
+            )
+            item = record(field(1, 1)) + saved_object(
+                "item", "quartz-class", parent="locker", extra={"Pickupable": b""}
+            )
             self.assertEqual(len(reader.forest(locker + item)), 2)
             with self.assertRaises(ValueError):
                 reader.tree(locker + item)
             write_cells(folder, locker + item, waiter=True)
-            data = folder / 'data'
+            data = folder / "data"
             data.mkdir()
-            (data / 'metadata.json').write_text(json.dumps({'types': [{'id': 'quartz-class', 'name': 'Quartz'}]}))
+            (data / "metadata.json").write_text(
+                json.dumps({"types": [{"id": "quartz-class", "name": "Quartz"}]})
+            )
             value = reader.read_save(folder, data)
-            marker = next(o for o in value['map_objects'] if o['id'] == 'locker')
-            self.assertEqual(marker['inventory'], ['Quartz'])
-            self.assertEqual(marker['object_kind'], 'Storage')
-            self.assertFalse(any(o['id'] == 'item' for o in value['map_objects']))
-            self.assertEqual(value['coverage']['skipped_records'], 0)
+            marker = next(o for o in value["map_objects"] if o["id"] == "locker")
+            self.assertEqual(marker["inventory"], ["Quartz"])
+            self.assertEqual(marker["object_kind"], "Storage")
+            self.assertFalse(any(o["id"] == "item" for o in value["map_objects"]))
+            self.assertEqual(value["coverage"]["skipped_records"], 0)
 
     def test_bounded_inner_decompression(self):
-        data = b'CMP\x00' + zlib.compress(b'x' * 1000)
-        with patch.object(reader, 'LIMIT', 100), self.assertRaisesRegex(ValueError, 'Decompressed cell'):
+        data = b"CMP\x00" + zlib.compress(b"x" * 1000)
+        with (
+            patch.object(reader, "LIMIT", 100),
+            self.assertRaisesRegex(ValueError, "Decompressed cell"),
+        ):
             reader.unpack_cell(data)
-        with self.assertRaisesRegex(ValueError, 'Invalid compressed'):
+        with self.assertRaisesRegex(ValueError, "Invalid compressed"):
             reader.unpack_cell(data[:-2])
 
     def test_partial_cache_read_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fixture(folder)
-            write_cells(folder, b'unsupported record')
+            write_cells(folder, b"unsupported record")
             value = reader.read_save(folder)
-            self.assertEqual(value['coverage']['skipped_records'], 1)
-            self.assertTrue(value['coverage']['partial'])
-            self.assertTrue(value['coverage']['warnings'])
+            self.assertEqual(value["coverage"]["skipped_records"], 1)
+            self.assertTrue(value["coverage"]["partial"])
+            self.assertTrue(value["coverage"]["warnings"])
 
     def test_invalid_zip_is_an_actionable_reader_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fixture(folder)
-            (folder / 'CellsCache').mkdir()
-            (folder / 'CellsCache' / 'bad.zip').write_bytes(b'broken')
-            result = subprocess.run([sys.executable, str(Path(reader.__file__)), '--save', str(folder)], capture_output=True, text=True)
+            (folder / "CellsCache").mkdir()
+            (folder / "CellsCache" / "bad.zip").write_bytes(b"broken")
+            result = subprocess.run(
+                [sys.executable, str(Path(reader.__file__)), "--save", str(folder)],
+                capture_output=True,
+                text=True,
+            )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('Cannot read save:', result.stderr)
-            self.assertNotIn('Traceback', result.stderr)
+            self.assertIn("Cannot read save:", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
     def test_read_is_read_only_and_parses_discoveries(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fixture(folder)
+
             def digest():
-                return {p.name: (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns) for p in folder.iterdir()}
+                return {
+                    p.name: (
+                        hashlib.sha256(p.read_bytes()).hexdigest(),
+                        p.stat().st_mtime_ns,
+                    )
+                    for p in folder.iterdir()
+                }
+
             before = digest()
             value = reader.read_save(folder)
-            self.assertEqual(value['encyclopedia'], ['Scanner'])
+            self.assertEqual(value["encyclopedia"], ["Scanner"])
             self.assertEqual(before, digest())
 
     def test_truncated_and_invalid_wire_rejected(self):
-        for data in (b'\x80', b'\x0a\x05x', b'\x0d\x00', b'\x0b', b'\x00'):
+        for data in (b"\x80", b"\x0a\x05x", b"\x0d\x00", b"\x0b", b"\x00"):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 reader.fields(data)
 
@@ -177,19 +233,26 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(reader.numbers([var(1119) + var(1132), 1119]), [1119, 1132])
 
     def test_unknown_components_can_be_skipped(self):
-        obj = record(field(6, 'test')) + record(field(1, 1)) + component('UnknownType', field(99, 'unknown'))
-        self.assertEqual(reader.tree(obj, single=True)[0]['id'], 'test')
+        obj = (
+            record(field(6, "test"))
+            + record(field(1, 1))
+            + component("UnknownType", field(99, "unknown"))
+        )
+        self.assertEqual(reader.tree(obj, single=True)[0]["id"], "test")
 
     def test_rejects_trailing_tree_bytes(self):
         with self.assertRaises(ValueError):
-            reader.tree(record(field(1, 0)) + b'extra')
+            reader.tree(record(field(1, 0)) + b"extra")
 
     def test_rejects_version_and_corruption(self):
-        for info in ({'protoBufVersion': 999}, {'protoBufVersion': 13, 'corrupted': True}):
+        for info in (
+            {"protoBufVersion": 999},
+            {"protoBufVersion": 13, "corrupted": True},
+        ):
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 fixture(folder)
-                (folder / 'gameinfo.json').write_text(json.dumps(info))
+                (folder / "gameinfo.json").write_text(json.dumps(info))
                 with self.assertRaises(ValueError):
                     reader.read_save(folder)
 
@@ -197,7 +260,7 @@ class ReaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fixture(folder)
-            with patch.object(reader, 'LIMIT', 10), self.assertRaises(ValueError):
+            with patch.object(reader, "LIMIT", 10), self.assertRaises(ValueError):
                 reader.read_save(folder)
 
     def test_changed_save_rejected(self):
@@ -205,28 +268,56 @@ class ReaderTests(unittest.TestCase):
             folder = Path(tmp)
             fixture(folder)
             original = reader.tree
+
             def changing(*args, **kwargs):
                 result = original(*args, **kwargs)
-                (folder / 'gameinfo.json').write_text('{"changed":true}')
+                (folder / "gameinfo.json").write_text('{"changed":true}')
                 return result
-            with patch.object(reader, 'tree', changing), self.assertRaisesRegex(ValueError, 'changed while reading'):
+
+            with (
+                patch.object(reader, "tree", changing),
+                self.assertRaisesRegex(ValueError, "changed while reading"),
+            ):
                 reader.read_save(folder)
 
-    @unittest.skipUnless(os.environ.get('ATLAS_TEST_SAVE'), 'Optional local save test')
+    @unittest.skipUnless(os.environ.get("ATLAS_TEST_SAVE"), "Optional local save test")
     def test_real_save(self):
-        value = reader.read_save(os.environ['ATLAS_TEST_SAVE'])
-        self.assertTrue(value['locations'])
-        self.assertTrue(value['encyclopedia'])
+        value = reader.read_save(os.environ["ATLAS_TEST_SAVE"])
+        self.assertTrue(value["locations"])
+        self.assertTrue(value["encyclopedia"])
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()
 
 
 class InventoryLedgerTests(unittest.TestCase):
     def test_nearest_container_capsule_exclusion_and_player_deduplication(self):
-        def obj(uid,parent='',pickup=False):return dict(id=uid,parent=parent,class_id='ore',components={'Pickupable':{}} if pickup else {})
-        objects={o['id']:o for o in [obj('vehicle'),obj('locker','vehicle'),obj('ore','locker',True),obj('capsule'),obj('hidden','capsule',True),obj('player-item','',True),obj('loose','',True)]}
-        rows=reader.inventory_ledger(objects,{'vehicle':'Vehicle','locker':'Storage','capsule':'Time capsule'},{'ore':{'tech':'Ore','name':'Ore'}},[objects['player-item'],objects['player-item']])
-        self.assertEqual({r['id'] for r in rows},{'ore','player-item'})
-        self.assertEqual(next(r['owner'] for r in rows if r['id']=='ore'),'locker')
+        def obj(uid, parent="", pickup=False):
+            return dict(
+                id=uid,
+                parent=parent,
+                class_id="ore",
+                components={"Pickupable": {}} if pickup else {},
+            )
+
+        objects = {
+            o["id"]: o
+            for o in [
+                obj("vehicle"),
+                obj("locker", "vehicle"),
+                obj("ore", "locker", True),
+                obj("capsule"),
+                obj("hidden", "capsule", True),
+                obj("player-item", "", True),
+                obj("loose", "", True),
+            ]
+        }
+        rows = reader.inventory_ledger(
+            objects,
+            {"vehicle": "Vehicle", "locker": "Storage", "capsule": "Time capsule"},
+            {"ore": {"tech": "Ore", "name": "Ore"}},
+            [objects["player-item"], objects["player-item"]],
+        )
+        self.assertEqual({r["id"] for r in rows}, {"ore", "player-item"})
+        self.assertEqual(next(r["owner"] for r in rows if r["id"] == "ore"), "locker")

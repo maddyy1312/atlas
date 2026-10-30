@@ -374,7 +374,8 @@ impl Tools {
                                 if ui
                                     .add_sized(
                                         [left - 10., 34.],
-                                        egui::Button::selectable(self.selected == **tech, label).right_text(if known {"Available"} else {""}),
+                                        egui::Button::selectable(self.selected == **tech, label)
+                                            .right_text(if known { "Available" } else { "" }),
                                     )
                                     .clicked()
                                 {
@@ -481,7 +482,8 @@ impl Tools {
                                             egui::Button::selectable(
                                                 self.fuel == *tech,
                                                 data.name(tech),
-                                            ).right_text(format!("{energy:.0} power")),
+                                            )
+                                            .right_text(format!("{energy:.0} power")),
                                         )
                                         .clicked()
                                     {
@@ -663,10 +665,7 @@ fn blueprint_ui(
                             route.name.as_deref().unwrap_or("Data box")
                         ));
                         if ui.button("Show data box on map").clicked() {
-                            *action = Some(Action::Map(format!(
-                                "site:{}",
-                                route.id.as_str()
-                            )));
+                            *action = Some(Action::Map(format!("site:{}", route.id.as_str())));
                         }
                     }
                     "event" => {
@@ -675,10 +674,7 @@ fn blueprint_ui(
                             route.name.as_deref().unwrap_or("Unknown")
                         ));
                         if let Some(s) = save {
-                            ui.weak(crate::saves::event_status(
-                                s,
-                                route.id.as_str(),
-                            ));
+                            ui.weak(crate::saves::event_status(s, route.id.as_str()));
                         }
                     }
                     "compound" => {
@@ -885,12 +881,7 @@ impl MapTools {
             let candidates: BTreeMap<_, _> = meta
                 .candidates
                 .iter()
-                .map(|(id, entries)| {
-                    (
-                        id.parse::<u32>().unwrap_or(u32::MAX),
-                        entries.as_slice(),
-                    )
-                })
+                .map(|(id, entries)| (id.parse::<u32>().unwrap_or(u32::MAX), entries.as_slice()))
                 .collect();
             self.covered.clear();
             self.counts = (0, 0.);
@@ -903,11 +894,24 @@ impl MapTools {
                 }
             }
             for slot in slots {
-                if !covered(slot.position) { continue; }
-                let expected=candidates.get(&slot.biome).map(|entries| atlas_core::expected_candidates(entries,slot).into_iter().filter(|(c,_)| matching.contains(&c.entity)).map(|(_,n)|n).sum::<f64>()).unwrap_or(0.);
-                if expected>0. {
+                if !covered(slot.position) {
+                    continue;
+                }
+                let expected = candidates
+                    .get(&slot.biome)
+                    .map(|entries| {
+                        atlas_core::expected_candidates(entries, slot)
+                            .into_iter()
+                            .filter(|(c, _)| matching.contains(&c.entity))
+                            .map(|(_, n)| n)
+                            .sum::<f64>()
+                    })
+                    .unwrap_or(0.);
+                if expected > 0. {
                     self.counts.1 += expected;
-                    if self.covered.len()<5000 {self.covered.push((slot.position,true));}
+                    if self.covered.len() < 5000 {
+                        self.covered.push((slot.position, true));
+                    }
                 }
             }
             self.scene_key = scene;
@@ -1056,11 +1060,14 @@ mod tests {
         let data: Data = serde_json::from_value(serde_json::json!({
             "blueprints": {"Part": [{"kind": "future-route", "future_field": true}]},
             "scanner": {"range": null}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(data.blueprints["Part"][0].kind, "future-route");
         assert!(data.blueprints["Part"][0].count.is_none());
         assert!(data.scan_rules(0, 0).is_none());
-        assert!(serde_json::from_value::<Data>(serde_json::json!({"scanner":{"range":[1,2]}})).is_err());
+        assert!(
+            serde_json::from_value::<Data>(serde_json::json!({"scanner":{"range":[1,2]}})).is_err()
+        );
     }
     #[test]
     fn unlocks_scan_progress_and_temperature_follow_imported_rules() {

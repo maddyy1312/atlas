@@ -584,22 +584,36 @@ fn load_entry_audio(root: &Path) -> HashMap<String, Vec<crate::audio::Track>> {
     }
     // Narration is a separate FMOD bank event, not PDAData's pickup sound.
     // Match the authored Ency_ identifier exactly; never guess from display titles.
-    let narration: Vec<_> = result.values().flatten().filter_map(|track| {
-        let key = track.source_event.strip_prefix("event:/player/story/VO/Ency_")?;
-        if key.is_empty() || !crate::audio::valid_relative(&track.path) { return None; }
-        let mut voice = track.clone();
-        voice.label = "Voice log".into();
-        voice.kind = "voice".into();
-        Some((key.to_owned(), voice))
-    }).collect();
+    let narration: Vec<_> = result
+        .values()
+        .flatten()
+        .filter_map(|track| {
+            let key = track
+                .source_event
+                .strip_prefix("event:/player/story/VO/Ency_")?;
+            if key.is_empty() || !crate::audio::valid_relative(&track.path) {
+                return None;
+            }
+            let mut voice = track.clone();
+            voice.label = "Voice log".into();
+            voice.kind = "voice".into();
+            Some((key.to_owned(), voice))
+        })
+        .collect();
     for (key, track) in narration {
         let tracks = result.entry(key).or_default();
-        if !tracks.iter().any(|t| t.path == track.path) { tracks.push(track); }
+        if !tracks.iter().any(|t| t.path == track.path) {
+            tracks.push(track);
+        }
     }
     for tracks in result.values_mut() {
-        tracks.retain(|track| crate::audio::valid_relative(&track.path)
-            && !matches!(track.source_event.as_str(),
-                "event:/loot/new_PDA_data" | "event:/tools/scanner/new_PDA_data"));
+        tracks.retain(|track| {
+            crate::audio::valid_relative(&track.path)
+                && !matches!(
+                    track.source_event.as_str(),
+                    "event:/loot/new_PDA_data" | "event:/tools/scanner/new_PDA_data"
+                )
+        });
     }
     result.retain(|_, tracks| !tracks.is_empty());
     result
@@ -1142,7 +1156,8 @@ mod tests {
     }
     #[test]
     fn survivor_voice_logs_use_exact_bank_ids_and_exclude_pickup_cues() {
-        let root = std::env::temp_dir().join(format!("atlas-survivor-audio-{}",std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("atlas-survivor-audio-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("event-audio.json"), serde_json::json!({"tracks":{
             "Lifepod1":{"audio":[{"path":"event-audio/notification.wav","source_event":"event:/loot/new_PDA_data"}]},
@@ -1151,10 +1166,10 @@ mod tests {
             "text-only":{"audio":[{"path":"event-audio/notification.wav","source_event":"event:/tools/scanner/new_PDA_data"}]}
         }}).to_string()).unwrap();
         let map = load_entry_audio(&root);
-        assert_eq!(map["Lifepod1"].len(),1);
-        assert_eq!(map["Lifepod1"][0].path,"event-audio/aurora.wav");
-        assert_eq!(map["JellyPDAObservatory"][0].path,"event-audio/degasi.wav");
-        assert_eq!(map["JellyPDAObservatory"][0].kind,"voice");
+        assert_eq!(map["Lifepod1"].len(), 1);
+        assert_eq!(map["Lifepod1"][0].path, "event-audio/aurora.wav");
+        assert_eq!(map["JellyPDAObservatory"][0].path, "event-audio/degasi.wav");
+        assert_eq!(map["JellyPDAObservatory"][0].kind, "voice");
         assert!(!map.contains_key("text-only"));
         assert!(!map.contains_key("Lifepod12"));
         std::fs::remove_dir_all(root).unwrap();

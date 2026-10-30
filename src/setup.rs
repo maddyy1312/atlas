@@ -15,7 +15,9 @@ use std::{
 
 // Application identity is independent of the supported game.
 pub fn app_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("ATLAS_HOME").or_else(|| std::env::var_os("ATLAS_DISTRIBUTION_HOME")) {
+    if let Some(path) =
+        std::env::var_os("ATLAS_HOME").or_else(|| std::env::var_os("ATLAS_DISTRIBUTION_HOME"))
+    {
         return path.into();
     }
     #[cfg(target_os = "windows")]
@@ -43,7 +45,8 @@ pub fn app_dir() -> PathBuf {
         return migrate_home(&base);
         #[cfg(test)]
         base.join("Atlas")
-    }).clone()
+    })
+    .clone()
 }
 
 /// Rename only an unambiguous previous home. Never merge or overwrite an Atlas
@@ -51,7 +54,9 @@ pub fn app_dir() -> PathBuf {
 fn migrate_home(base: &Path) -> PathBuf {
     let current = base.join("Atlas");
     let legacy = base.join("Subnautica Atlas Distribution");
-    if !current.exists() && legacy.is_dir() && !legacy.is_symlink()
+    if !current.exists()
+        && legacy.is_dir()
+        && !legacy.is_symlink()
         && std::fs::rename(&legacy, &current).is_err()
     {
         return legacy;
@@ -62,13 +67,17 @@ fn migrate_home(base: &Path) -> PathBuf {
 /// Stored paths may still name the old home after the atomic directory rename.
 /// Custom external data folders and existing paths are left untouched.
 pub fn relocated_path(path: PathBuf) -> PathBuf {
-    if path.exists() { return path; }
+    if path.exists() {
+        return path;
+    }
     let home = app_dir();
     if let Some(base) = home.parent()
         && let Ok(relative) = path.strip_prefix(base.join("Subnautica Atlas Distribution"))
     {
         let relocated = home.join(relative);
-        if relocated.exists() { return relocated; }
+        if relocated.exists() {
+            return relocated;
+        }
     }
     path
 }
@@ -1187,9 +1196,7 @@ mod tests {
     #[test]
     fn separate_application_directory_never_uses_original_atlas_name() {
         assert!(
-            app_dir()
-                .to_string_lossy()
-                .ends_with("Atlas")
+            app_dir().to_string_lossy().ends_with("Atlas")
                 || std::env::var_os("ATLAS_DISTRIBUTION_HOME").is_some()
         );
     }
@@ -1241,9 +1248,19 @@ print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15
 "#]);
         run_command(&mut command, &tx).unwrap();
         let messages: Vec<_> = rx.try_iter().collect();
-        assert!(messages.iter().any(|m| matches!(m, Message::Scripts(v) if v["script_index"] == 2 && v["script_total"] == 3)));
-        assert!(messages.iter().any(|m| matches!(m, Message::Progress(v) if (*v-0.15).abs()<0.001)));
-        assert!(!messages.iter().any(|m| matches!(m, Message::Log(line) if line.contains("script-progress"))));
+        assert!(messages.iter().any(
+            |m| matches!(m, Message::Scripts(v) if v["script_index"] == 2 && v["script_total"] == 3)
+        ));
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::Progress(v) if (*v-0.15).abs()<0.001))
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::Log(line) if line.contains("script-progress")))
+        );
     }
 }
 
@@ -1252,17 +1269,21 @@ mod home_migration_tests {
     use super::*;
     #[test]
     fn legacy_home_moves_without_merging_existing_data() {
-        let base=std::env::temp_dir().join(format!("atlas-home-migration-{}",std::process::id()));
-        let _=std::fs::remove_dir_all(&base);
-        let legacy=base.join("Subnautica Atlas Distribution");
+        let base =
+            std::env::temp_dir().join(format!("atlas-home-migration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let legacy = base.join("Subnautica Atlas Distribution");
         std::fs::create_dir_all(legacy.join("data")).unwrap();
-        std::fs::write(legacy.join("data/retained"),b"original").unwrap();
-        let home=migrate_home(&base);
-        assert_eq!(home,base.join("Atlas"));
-        assert_eq!(std::fs::read(home.join("data/retained")).unwrap(),b"original");
+        std::fs::write(legacy.join("data/retained"), b"original").unwrap();
+        let home = migrate_home(&base);
+        assert_eq!(home, base.join("Atlas"));
+        assert_eq!(
+            std::fs::read(home.join("data/retained")).unwrap(),
+            b"original"
+        );
         std::fs::create_dir(&legacy).unwrap();
-        std::fs::write(legacy.join("untouched"),b"legacy").unwrap();
-        assert_eq!(migrate_home(&base),home);
+        std::fs::write(legacy.join("untouched"), b"legacy").unwrap();
+        assert_eq!(migrate_home(&base), home);
         assert!(legacy.join("untouched").exists());
         std::fs::remove_dir_all(base).unwrap();
     }

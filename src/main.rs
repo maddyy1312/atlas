@@ -4,27 +4,24 @@
 //! navigation and passes shared state (such as a save snapshot) to those screens.
 // Use the GUI subsystem in packaged Windows builds; diagnostics remain in
 // Atlas logs rather than a separate console window.
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
-mod resource_estimates;
-mod process;
-mod persistence;
-mod planning;
-mod companion;
-mod companion_data;
-mod companion_model;
-mod dialogs;
-mod worker;
 mod audio;
-mod ui_polish;
 mod aurora;
 mod base_planner;
 mod base_planner_collision;
 mod base_planner_energy;
 mod base_planner_rules;
+mod companion;
+mod companion_data;
+mod companion_model;
 mod crafting;
 mod crafting_model;
 mod data_manager;
+mod dialogs;
 mod encyclopedia;
 mod estimates;
 mod events;
@@ -35,15 +32,21 @@ mod map_imports;
 mod map_profile_view;
 mod maps;
 mod overlays;
+mod persistence;
+mod planning;
+mod process;
+mod resource_estimates;
 mod saves;
 mod setup;
 mod status_bar;
 mod storage;
 mod structures;
 mod terrain_colours;
+mod ui_polish;
+mod worker;
+use atlas_core::*;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
-use atlas_core::*;
 mod app;
 mod map_screen;
 use app::*;

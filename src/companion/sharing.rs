@@ -2,7 +2,8 @@ use super::*;
 use std::io::Read;
 impl Dashboard {
     pub(super) fn poll_picker(&mut self) {
-        let result = crate::worker::poll(&mut self.picker).map(|result| result.map_err(str::to_owned).and_then(|r| r));
+        let result = crate::worker::poll(&mut self.picker)
+            .map(|result| result.map_err(str::to_owned).and_then(|r| r));
         if let Some(result) = result {
             self.picker = None;
             match result {
@@ -76,18 +77,27 @@ impl Dashboard {
                                 .desired_width((ui.available_width() - 140.).max(120.)),
                         );
                         if ui
-                            .add_enabled(self.picker.is_none(), egui::Button::new("Choose export path…"))
+                            .add_enabled(
+                                self.picker.is_none(),
+                                egui::Button::new("Choose export path…"),
+                            )
                             .clicked()
                         {
                             self.picker_save = true;
-                            self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::SavePlan, ctx.clone()));
+                            self.picker = Some(crate::dialogs::spawn(
+                                crate::dialogs::Kind::SavePlan,
+                                ctx.clone(),
+                            ));
                         }
                         if ui
                             .add_enabled(self.picker.is_none(), egui::Button::new("Open…"))
                             .clicked()
                         {
                             self.picker_save = false;
-                            self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::OpenPlan, ctx.clone()));
+                            self.picker = Some(crate::dialogs::spawn(
+                                crate::dialogs::Kind::OpenPlan,
+                                ctx.clone(),
+                            ));
                         }
                     });
                     if self.picker.is_some() {
@@ -178,7 +188,8 @@ fn write_share(path: &Path, plan: &SharedPlan) -> Result<(), String> {
     if !parent.is_dir() {
         return Err("Choose an existing export folder.".into());
     }
-    crate::persistence::write_bytes(path, &bytes).map_err(|e| format!("Cannot export this plan: {e}"))
+    crate::persistence::write_bytes(path, &bytes)
+        .map_err(|e| format!("Cannot export this plan: {e}"))
 }
 
 pub(super) fn base_diagram(ui: &mut egui::Ui, plan: &Value) {
@@ -237,16 +248,24 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_shares_only_load_base_designs() {
-        let mut plan=SharedPlan::empty("Legacy".into());
-        plan.base=Some(serde_json::json!({"placements":[{"tech":"BaseRoom","position":[0,0,0]}]}));
-        plan.crafting.insert("recipe".into(),12);
+        let mut plan = SharedPlan::empty("Legacy".into());
+        plan.base =
+            Some(serde_json::json!({"placements":[{"tech":"BaseRoom","position":[0,0,0]}]}));
+        plan.crafting.insert("recipe".into(), 12);
         plan.markers.push(crate::companion_model::Marker::default());
         plan.sites.push(crate::companion_model::Site::default());
-        plan.farm=Some(Farm::default());
-        let plan=base_only(plan).unwrap();
-        assert!(plan.base.is_some());assert!(plan.crafting.is_empty());assert!(plan.markers.is_empty());assert!(plan.sites.is_empty());assert!(plan.farm.is_none());
-        let json:Value=serde_json::from_slice(&plan.encode().unwrap()).unwrap();
-        assert!(json.get("crafting").is_none());assert!(json.get("markers").is_none());assert!(json.get("sites").is_none());assert!(json.get("farm").is_none());
+        plan.farm = Some(Farm::default());
+        let plan = base_only(plan).unwrap();
+        assert!(plan.base.is_some());
+        assert!(plan.crafting.is_empty());
+        assert!(plan.markers.is_empty());
+        assert!(plan.sites.is_empty());
+        assert!(plan.farm.is_none());
+        let json: Value = serde_json::from_slice(&plan.encode().unwrap()).unwrap();
+        assert!(json.get("crafting").is_none());
+        assert!(json.get("markers").is_none());
+        assert!(json.get("sites").is_none());
+        assert!(json.get("farm").is_none());
         assert!(base_only(SharedPlan::empty("No base".into())).is_err());
     }
     #[test]

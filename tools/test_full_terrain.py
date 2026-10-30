@@ -1,4 +1,5 @@
 """Validate the bounded mesher/rasterizer protocol without redistributing game fixtures."""
+
 import argparse
 import json
 import os
@@ -14,66 +15,102 @@ from extract_full_terrain import extract
 
 class FullTerrainTests(unittest.TestCase):
     def options(self, root, bad=False):
-        helper = root / 'helper.py'
-        helper.write_text('''import json,pathlib,sys
+        helper = root / "helper.py"
+        helper.write_text("""import json,pathlib,sys
 folder=pathlib.Path(sys.argv[2])
 for i in range(2):
  assert not list(folder.glob('*.atlasmesh')), 'Previous mesh was retained'
  mesh=folder/f'batch-{i}.atlasmesh';mesh.write_bytes(b'test')
  print(json.dumps(dict(file=str(mesh),batch=i+1,batches=2,triangles=(i+1)*8)),flush=True)
  assert input()=='next'
-''')
-        consumer = root / 'consumer'
-        consumer.write_text('''import json,pathlib,sys
+""")
+        consumer = root / "consumer"
+        consumer.write_text(
+            """import json,pathlib,sys
 for line in sys.stdin:
  file=line.rstrip('\\n')
  assert pathlib.Path(file).is_file()
- print(json.dumps({'consumed':''' + ("'wrong-file'" if bad else 'file') + '''}),flush=True)
-''')
+ print(json.dumps({'consumed':"""
+            + ("'wrong-file'" if bad else "file")
+            + """}),flush=True)
+"""
+        )
         consumer.chmod(0o755)
-        return argparse.Namespace(work=root/'work', output=root/'output', dotnet=sys.executable,
-                                  helper=helper, game=root, metadata=root/'metadata.json',
-                                  tags=root/'tags.tsv', resolution=1024, batch=None,
-                                  depth_rasterizer=consumer, cave_rasterizer=consumer)
+        return argparse.Namespace(
+            work=root / "work",
+            output=root / "output",
+            dotnet=sys.executable,
+            helper=helper,
+            game=root,
+            metadata=root / "metadata.json",
+            tags=root / "tags.tsv",
+            resolution=1024,
+            batch=None,
+            depth_rasterizer=consumer,
+            cave_rasterizer=consumer,
+        )
 
     def test_each_batch_is_consumed_by_both_readers_then_removed(self):
         with tempfile.TemporaryDirectory() as folder:
             args = self.options(Path(folder))
             real_popen = subprocess.Popen
+
             def launch(command, **options):
                 if command[0] == str(args.depth_rasterizer):
                     command = [sys.executable, *command]
                 return real_popen(command, **options)
-            with patch('extract_full_terrain.subprocess.Popen', side_effect=launch):
+
+            with patch("extract_full_terrain.subprocess.Popen", side_effect=launch):
                 report = extract(args)
-            self.assertEqual(report['batches'], 2)
-            self.assertEqual(report['triangles'], 16)
+            self.assertEqual(report["batches"], 2)
+            self.assertEqual(report["triangles"], 16)
             self.assertEqual(list(args.work.iterdir()), [])
-            self.assertEqual(json.loads((args.output/'full-terrain-report.json').read_text()), report)
+            self.assertEqual(
+                json.loads((args.output / "full-terrain-report.json").read_text()),
+                report,
+            )
 
     def test_parallel_workers_are_bounded_and_keep_source_order(self):
         with tempfile.TemporaryDirectory() as folder:
-            args = self.options(Path(folder));args.workers=3
-            trace=Path(folder)/'order.txt'
-            text=args.depth_rasterizer.read_text().replace(" assert pathlib.Path(file).is_file()", " assert pathlib.Path(file).is_file()\n with pathlib.Path("+repr(str(trace))+").open('a') as log:log.write(pathlib.Path(file).parent.name+'/'+pathlib.Path(file).name+'\\n')")
+            args = self.options(Path(folder))
+            args.workers = 3
+            trace = Path(folder) / "order.txt"
+            text = args.depth_rasterizer.read_text().replace(
+                " assert pathlib.Path(file).is_file()",
+                " assert pathlib.Path(file).is_file()\n with pathlib.Path("
+                + repr(str(trace))
+                + ").open('a') as log:log.write(pathlib.Path(file).parent.name+'/'+pathlib.Path(file).name+'\\n')",
+            )
             args.depth_rasterizer.write_text(text)
-            args.cave_rasterizer=None
-            real_popen=subprocess.Popen
+            args.cave_rasterizer = None
+            real_popen = subprocess.Popen
+
             def launch(command, **options):
-                if command[0]==str(args.depth_rasterizer):command=[sys.executable,*command]
-                return real_popen(command,**options)
-            with patch('extract_full_terrain.subprocess.Popen',side_effect=launch):report=extract(args)
-            self.assertEqual(report['batches'],6)
-            self.assertEqual(report['triangles'],48)
-            self.assertEqual(trace.read_text().splitlines(),[f'worker-{w}/batch-{i}.atlasmesh' for i in range(2) for w in range(3)])
-            self.assertEqual(list(args.work.iterdir()),[])
+                if command[0] == str(args.depth_rasterizer):
+                    command = [sys.executable, *command]
+                return real_popen(command, **options)
+
+            with patch("extract_full_terrain.subprocess.Popen", side_effect=launch):
+                report = extract(args)
+            self.assertEqual(report["batches"], 6)
+            self.assertEqual(report["triangles"], 48)
+            self.assertEqual(
+                trace.read_text().splitlines(),
+                [f"worker-{w}/batch-{i}.atlasmesh" for i in range(2) for w in range(3)],
+            )
+            self.assertEqual(list(args.work.iterdir()), [])
 
     def test_detail_tile_is_compressed_before_next_source_batch(self):
         import zlib
+
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder); args = self.options(root)
-            args.mesh_detail = .25; args.cave_rasterizer = None; args.depth_rasterizer = None
-            builder = root/'builder'; args.view_builder = builder
+            root = Path(folder)
+            args = self.options(root)
+            args.mesh_detail = 0.25
+            args.cave_rasterizer = None
+            args.depth_rasterizer = None
+            builder = root / "builder"
+            args.view_builder = builder
             builder.write_text("""import json,pathlib,sys
 out=pathlib.Path(sys.argv[2]);tiles=out/'tiles';tiles.mkdir(parents=True)
 records=[]
@@ -88,50 +125,78 @@ for line in sys.stdin:
 (out/'index.json').write_text(json.dumps(dict(tiles=records)))
 """)
             real_popen = subprocess.Popen
+
             def launch(command, **options):
-                if command[0] == str(builder): command = [sys.executable, *command]
+                if command[0] == str(builder):
+                    command = [sys.executable, *command]
                 return real_popen(command, **options)
-            with patch('extract_full_terrain.subprocess.Popen', side_effect=launch): extract(args)
-            index = json.loads((args.output/'mesh3d/index.json').read_text())
-            for tile in index['tiles']:
-                self.assertEqual(tile['compression'], 'zlib')
-                self.assertEqual(zlib.decompress((args.output/'mesh3d'/tile['file']).read_bytes()), b'canonical mesh bytes')
-            self.assertFalse(list((args.output/'mesh3d/tiles').glob('*.bin')))
+
+            with patch("extract_full_terrain.subprocess.Popen", side_effect=launch):
+                extract(args)
+            index = json.loads((args.output / "mesh3d/index.json").read_text())
+            for tile in index["tiles"]:
+                self.assertEqual(tile["compression"], "zlib")
+                self.assertEqual(
+                    zlib.decompress(
+                        (args.output / "mesh3d" / tile["file"]).read_bytes()
+                    ),
+                    b"canonical mesh bytes",
+                )
+            self.assertFalse(list((args.output / "mesh3d/tiles").glob("*.bin")))
 
     def test_wrong_acknowledgment_aborts_and_cleans_temporary_geometry(self):
         with tempfile.TemporaryDirectory() as folder:
             args = self.options(Path(folder), bad=True)
             real_popen = subprocess.Popen
+
             def launch(command, **options):
                 if command[0] == str(args.depth_rasterizer):
                     command = [sys.executable, *command]
                 return real_popen(command, **options)
-            with patch('extract_full_terrain.subprocess.Popen', side_effect=launch):
-                with self.assertRaisesRegex(RuntimeError, 'acknowledge'):
+
+            with patch("extract_full_terrain.subprocess.Popen", side_effect=launch):
+                with self.assertRaisesRegex(RuntimeError, "acknowledge"):
                     extract(args)
             self.assertEqual(list(args.work.iterdir()), [])
-            self.assertFalse((args.output/'full-terrain-report.json').exists())
+            self.assertFalse((args.output / "full-terrain-report.json").exists())
 
-    @unittest.skipUnless(os.environ.get('ATLAS_TERRAIN_PROBE') and os.environ.get('ATLAS_TEST_GAME'),
-                         'Requires a locally published helper and installed game')
+    @unittest.skipUnless(
+        os.environ.get("ATLAS_TERRAIN_PROBE") and os.environ.get("ATLAS_TEST_GAME"),
+        "Requires a locally published helper and installed game",
+    )
     def test_original_game_mesher_produces_analytic_density_plane(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            metadata = root/'metadata.json';metadata.write_text('{"origin":[-2048,-3040,-2048]}')
-            process = subprocess.run([os.environ.get('ATLAS_DOTNET','dotnet'), '--roll-forward','Major',
-                                      os.environ['ATLAS_TERRAIN_PROBE'],os.environ['ATLAS_TEST_GAME'],
-                                      str(root),str(metadata),'--self-test'],check=True,capture_output=True,text=True)
+            metadata = root / "metadata.json"
+            metadata.write_text('{"origin":[-2048,-3040,-2048]}')
+            process = subprocess.run(
+                [
+                    os.environ.get("ATLAS_DOTNET", "dotnet"),
+                    "--roll-forward",
+                    "Major",
+                    os.environ["ATLAS_TERRAIN_PROBE"],
+                    os.environ["ATLAS_TEST_GAME"],
+                    str(root),
+                    str(metadata),
+                    "--self-test",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
             report = json.loads(process.stdout)
-            content = (root/'flat-plane.atlasmesh').read_bytes()
-            self.assertEqual(content[:8], b'ATLASM01')
-            self.assertEqual(struct.unpack_from('<Q',content,8)[0],report['triangles'])
-            self.assertGreater(report['triangles'],0)
-            self.assertEqual(len(content),16+48*report['triangles'])
-            for row in struct.iter_unpack('<12f', content[16:]):
-                for height in (row[1],row[4],row[7]):
-                    self.assertAlmostEqual(height, report['expected_world_y'],places=4)
-                self.assertTrue(all(normal>0.99 for normal in row[9:]))
+            content = (root / "flat-plane.atlasmesh").read_bytes()
+            self.assertEqual(content[:8], b"ATLASM01")
+            self.assertEqual(
+                struct.unpack_from("<Q", content, 8)[0], report["triangles"]
+            )
+            self.assertGreater(report["triangles"], 0)
+            self.assertEqual(len(content), 16 + 48 * report["triangles"])
+            for row in struct.iter_unpack("<12f", content[16:]):
+                for height in (row[1], row[4], row[7]):
+                    self.assertAlmostEqual(height, report["expected_world_y"], places=4)
+                self.assertTrue(all(normal > 0.99 for normal in row[9:]))
 
 
-if __name__=='__main__':
+if __name__ == "__main__":
     unittest.main()

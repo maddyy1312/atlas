@@ -1,8 +1,14 @@
 //! Native dialogs share platform dispatch, cancellation handling and background jobs.
-use std::{io, process::Output, sync::mpsc::Receiver};
 use eframe::egui;
+use std::{io, process::Output, sync::mpsc::Receiver};
 #[derive(Clone, Copy)]
-pub enum Kind { GameFolder, SaveFolder, DataFolder, OpenPlan, SavePlan }
+pub enum Kind {
+    GameFolder,
+    SaveFolder,
+    DataFolder,
+    OpenPlan,
+    SavePlan,
+}
 pub fn spawn(kind: Kind, ctx: egui::Context) -> Receiver<Result<Option<String>, String>> {
     crate::worker::spawn(ctx, move || pick(kind))
 }
@@ -16,29 +22,35 @@ pub fn pick(kind: Kind) -> Result<Option<String>, String> {
     }
 }
 fn decode_output(output: io::Result<Output>) -> Result<Option<String>, String> {
-    let output = output.map_err(|e| format!("File picker unavailable. Enter a path instead. {e}"))?;
-    if !output.status.success() { return Ok(None); }
-    let path = String::from_utf8(output.stdout).map_err(|e| format!("Cannot read selected path: {e}"))?.trim().to_owned();
+    let output =
+        output.map_err(|e| format!("File picker unavailable. Enter a path instead. {e}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let path = String::from_utf8(output.stdout)
+        .map_err(|e| format!("Cannot read selected path: {e}"))?
+        .trim()
+        .to_owned();
     Ok((!path.is_empty()).then_some(path))
 }
 fn pick_plan(save: bool) -> Result<Option<String>, String> {
-            #[cfg(target_os="macos")]
+    #[cfg(target_os="macos")]
    let output=crate::process::command("osascript").args(["-e",if save{"POSIX path of (choose file name with prompt \"Export Atlas base plan\" default name \"My Base.atlasplan\")"}else{"POSIX path of (choose file with prompt \"Open Atlas base plan\")"}]).output();
-            #[cfg(target_os="windows")]
+    #[cfg(target_os="windows")]
    let output=crate::process::command("powershell").args(["-NoProfile","-STA","-Command",if save{"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='Atlas base plans (*.atlasplan)|*.atlasplan'; $d.FileName='My Base.atlasplan'; if($d.ShowDialog() -eq 'OK'){[Console]::WriteLine($d.FileName)}"}else{"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Atlas base plans (*.atlasplan)|*.atlasplan|All files (*.*)|*.*'; if($d.ShowDialog() -eq 'OK'){[Console]::WriteLine($d.FileName)}"}]).output();
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let output = {
-                let mut c = crate::process::command("zenity");
-                c.arg("--file-selection").arg("--title=Atlas base plan");
-                if save {
-                    c.args([
-                        "--save",
-                        "--confirm-overwrite",
-                        "--filename=My Base.atlasplan",
-                    ]);
-                }
-                c.output()
-            };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let output = {
+        let mut c = crate::process::command("zenity");
+        c.arg("--file-selection").arg("--title=Atlas base plan");
+        if save {
+            c.args([
+                "--save",
+                "--confirm-overwrite",
+                "--filename=My Base.atlasplan",
+            ]);
+        }
+        c.output()
+    };
     decode_output(output)
 }
 fn pick_directory(purpose: u8) -> Result<Option<String>, String> {
@@ -86,7 +98,14 @@ pub fn show_error(message: &str) {
     #[cfg(target_os = "windows")]
     let _ = crate::process::command("powershell.exe").env("ATLAS_SAVE_ERROR", &message).args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show($env:ATLAS_SAVE_ERROR, 'Atlas could not save changes')"]).status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = crate::process::command("zenity").args(["--error", "--title=Atlas could not save changes", "--text", &message]).status();
+    let _ = crate::process::command("zenity")
+        .args([
+            "--error",
+            "--title=Atlas could not save changes",
+            "--text",
+            &message,
+        ])
+        .status();
 }
 
 #[cfg(all(test, unix))]
@@ -95,8 +114,15 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     #[test]
     fn selected_cancelled_and_unavailable_dialogs_are_distinct() {
-        let output = |code, bytes: &[u8]| Output { status: std::process::ExitStatus::from_raw(code), stdout: bytes.to_vec(), stderr: vec![] };
-        assert_eq!(decode_output(Ok(output(0, " /tmp/海.atlasplan\n".as_bytes()))).unwrap(), Some("/tmp/海.atlasplan".into()));
+        let output = |code, bytes: &[u8]| Output {
+            status: std::process::ExitStatus::from_raw(code),
+            stdout: bytes.to_vec(),
+            stderr: vec![],
+        };
+        assert_eq!(
+            decode_output(Ok(output(0, " /tmp/海.atlasplan\n".as_bytes()))).unwrap(),
+            Some("/tmp/海.atlasplan".into())
+        );
         assert_eq!(decode_output(Ok(output(256, b""))).unwrap(), None);
         assert!(decode_output(Err(io::Error::new(io::ErrorKind::NotFound, "missing"))).is_err());
     }

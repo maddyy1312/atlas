@@ -1,6 +1,6 @@
 //! Shared OR-based capability filters used by object lists and biome summaries.
-use std::collections::BTreeSet;
 use atlas_core::{Entity, Kind, kind};
+use std::collections::BTreeSet;
 
 pub struct TypeFilters {
     pub selected: BTreeSet<String>,
@@ -10,10 +10,8 @@ impl TypeFilters {
     pub fn load() -> Self {
         Self {
             selected: BTreeSet::new(),
-            properties: serde_json::from_str(atlas_core::assets::text(
-                "object-capabilities.json",
-            ))
-            .expect("Game object capabilities"),
+            properties: serde_json::from_str(atlas_core::assets::text("object-capabilities.json"))
+                .expect("Game object capabilities"),
         }
     }
     pub fn options() -> Vec<(&'static str, &'static str)> {

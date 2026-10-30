@@ -218,7 +218,11 @@ mod tests {
     }
     #[test]
     fn changing_entry_clears_stale_playback_errors() {
-        let mut player=Player::default();player.error=Some("Previous entry failed".into());player.stop();assert!(player.error.is_none());assert!(player.current.is_none());
+        let mut player = Player::default();
+        player.error = Some("Previous entry failed".into());
+        player.stop();
+        assert!(player.error.is_none());
+        assert!(player.current.is_none());
     }
     #[test]
     fn decoded_local_audio_has_samples_and_duration_and_cannot_escape() {

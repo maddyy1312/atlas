@@ -6,430 +6,1026 @@ from EntTechData, not filename guesses. Models contain only root-hierarchy visib
 mesh geometry in its authored bind/rest pose; animation, materials and textures are
 not simulated. Every generated asset stays in the user's cache.
 """
+
 from import_status import status
 import argparse, base64, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess, xml.etree.ElementTree as ET
 from pathlib import Path
-from extract_encyclopedia_details import component_rows,scalar
+from extract_encyclopedia_details import component_rows, scalar
 from game_layout import bundle_dir
 
 
-def varint(data,offset):
-    value=0;shift=0
+def varint(data, offset):
+    value = 0
+    shift = 0
     while True:
-        b=data[offset];offset+=1;value|=(b&127)<<shift
-        if b<128:return value,offset
-        shift+=7
-        if shift>63:raise ValueError('Invalid prefab database length')
+        b = data[offset]
+        offset += 1
+        value |= (b & 127) << shift
+        if b < 128:
+            return value, offset
+        shift += 7
+        if shift > 63:
+            raise ValueError("Invalid prefab database length")
+
+
 def database(path):
-    data=path.read_bytes();count=struct.unpack_from('<i',data)[0];offset=4;result={}
+    data = path.read_bytes()
+    count = struct.unpack_from("<i", data)[0]
+    offset = 4
+    result = {}
     for _ in range(count):
-        values=[]
+        values = []
         for _ in range(2):
-            size,offset=varint(data,offset);values.append(data[offset:offset+size].decode());offset+=size
-        result[values[0]]=values[1]
+            size, offset = varint(data, offset)
+            values.append(data[offset : offset + size].decode())
+            offset += size
+        result[values[0]] = values[1]
     return result
 
-def prefab_map(enttech,enum_path,prefabs):
-    enum={int(n):s for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum_path.read_text(encoding='utf-8-sig'),re.M)}
-    mapping={};stems={}
-    for ident,path in prefabs.items():stems.setdefault(Path(path).stem.lower(),[]).append((ident,path))
-    text=enttech.read_text(encoding='utf-8-sig');pairs=re.findall(r'string prefabName = "([^"]+)"\s+SInt32 techType = (\d+)',text)
-    for name,n in pairs:
-        tech=enum.get(int(n));matches=stems.get(name.lower(),[])
-        if tech and tech!='None' and matches:mapping.setdefault(tech,[]).extend({'id':i,'prefab':p,'stem':Path(p).stem.lower()} for i,p in matches)
+
+def prefab_map(enttech, enum_path, prefabs):
+    enum = {
+        int(n): s
+        for s, n in re.findall(
+            r"^\s*(\w+)\s*=\s*(\d+)", enum_path.read_text(encoding="utf-8-sig"), re.M
+        )
+    }
+    mapping = {}
+    stems = {}
+    for ident, path in prefabs.items():
+        stems.setdefault(Path(path).stem.lower(), []).append((ident, path))
+    text = enttech.read_text(encoding="utf-8-sig")
+    pairs = re.findall(r'string prefabName = "([^"]+)"\s+SInt32 techType = (\d+)', text)
+    for name, n in pairs:
+        tech = enum.get(int(n))
+        matches = stems.get(name.lower(), [])
+        if tech and tech != "None" and matches:
+            mapping.setdefault(tech, []).extend(
+                {"id": i, "prefab": p, "stem": Path(p).stem.lower()} for i, p in matches
+            )
     return mapping
 
+
 def index(folder):
-    virtual=folder/'asset-index.json'
-    if virtual.is_file():return [(i,n,k,src,Path(p) if p else None) for i,n,k,src,p in json.loads(virtual.read_text(encoding='utf-8-sig'))]
-    rows=[]
-    for asset in ET.parse(folder/'assets.xml').getroot():
-        ident=int(asset.findtext('PathID'));name=asset.findtext('Name');kind=asset.findtext('Type')
-        paths=[folder/(str(ident)+'.txt'),folder/(name+' @'+str(ident)+'.txt')]
-        path=next((p for p in paths if p.is_file()),None)
-        rows.append((ident,name,kind,asset.findtext('Source'),path))
+    virtual = folder / "asset-index.json"
+    if virtual.is_file():
+        return [
+            (i, n, k, src, Path(p) if p else None)
+            for i, n, k, src, p in json.loads(virtual.read_text(encoding="utf-8-sig"))
+        ]
+    rows = []
+    for asset in ET.parse(folder / "assets.xml").getroot():
+        ident = int(asset.findtext("PathID"))
+        name = asset.findtext("Name")
+        kind = asset.findtext("Type")
+        paths = [
+            folder / (str(ident) + ".txt"),
+            folder / (name + " @" + str(ident) + ".txt"),
+        ]
+        path = next((p for p in paths if p.is_file()), None)
+        rows.append((ident, name, kind, asset.findtext("Source"), path))
     return rows
 
-def prefab_root(assets,tech,numeric):
+
+def prefab_root(assets, tech, numeric):
     """Some generated identifiers/TechTags have no readable dump in this Unity build.
     Resolve the same authored prefab by its root GameObject or typed gameplay component.
     """
-    for ident,name,kind,src,path in assets:
-        if kind=='MonoBehaviour' and path and ((name=='TechTag' and scalar(path.read_text(encoding='utf-8-sig'),'type')==numeric) or (name=='Constructable' and scalar(path.read_text(encoding='utf-8-sig'),'techType')==numeric) or name==tech):
-            m=re.search(r'PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)',path.read_text(encoding='utf-8-sig'))
-            if m:return int(m[1]),src
-    for ident,name,kind,src,path in assets:
-        if kind=='GameObject' and name.casefold()==tech.casefold():return ident,src
-    return None,None
+    for ident, name, kind, src, path in assets:
+        if (
+            kind == "MonoBehaviour"
+            and path
+            and (
+                (
+                    name == "TechTag"
+                    and scalar(path.read_text(encoding="utf-8-sig"), "type") == numeric
+                )
+                or (
+                    name == "Constructable"
+                    and scalar(path.read_text(encoding="utf-8-sig"), "techType")
+                    == numeric
+                )
+                or name == tech
+            )
+        ):
+            m = re.search(
+                r"PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)",
+                path.read_text(encoding="utf-8-sig"),
+            )
+            if m:
+                return int(m[1]), src
+    for ident, name, kind, src, path in assets:
+        if kind == "GameObject" and name.casefold() == tech.casefold():
+            return ident, src
+    return None, None
 
-def read_components(folder,tech,numeric,links=None):
-    assets=index(folder);primary=(folder/'primary-source').read_text(encoding='utf-8-sig') if (folder/'primary-source').is_file() else None
-    root,source=prefab_root([r for r in assets if r[3]==primary] if primary else assets,tech,numeric)
-    health_ids=set()
-    for ident,name,kind,src,path in assets:
-        if name=='LiveMixin' and src==source and path:
-            match=re.search(r'PPtr<LiveMixinData> data\s+int m_FileID = (\d+)\s+SInt64 m_PathID = (-?\d+)',path.read_text(encoding='utf-8-sig'))
+
+def read_components(folder, tech, numeric, links=None):
+    assets = index(folder)
+    primary = (
+        (folder / "primary-source").read_text(encoding="utf-8-sig")
+        if (folder / "primary-source").is_file()
+        else None
+    )
+    root, source = prefab_root(
+        [r for r in assets if r[3] == primary] if primary else assets, tech, numeric
+    )
+    health_ids = set()
+    for ident, name, kind, src, path in assets:
+        if name == "LiveMixin" and src == source and path:
+            match = re.search(
+                r"PPtr<LiveMixinData> data\s+int m_FileID = (\d+)\s+SInt64 m_PathID = (-?\d+)",
+                path.read_text(encoding="utf-8-sig"),
+            )
             if match:
-                target=source if int(match[1])==0 else (links or {}).get((source,int(match[1])))
-                if target:health_ids.add((target,int(match[2])))
-    sections=[];scalars={};documents={}
-    if source is None:return sections,scalars,documents
-    excluded=re.compile(r'^(?:VFX|FMOD|Animation|Animate|Animator|Sky|Shader|Material|LOD|Lod|Light|Sound|Voice|Particle|SFX|FX|Image|TextMeshPro|Canvas|RectTransform|Layout|Graphic|TMP)')
-    for ident,name,kind,src,path in assets:
-        if kind!='MonoBehaviour' or (src!=source and (src,ident) not in health_ids) or not path or excluded.match(name):continue
-        text=path.read_text(errors='replace', encoding='utf-8-sig').replace('\r\n','\n')
-        if text.lstrip().startswith('{'):continue  # Native/MonoScript JSON is not component data.
-        rows=component_rows(text)
-        if not rows:continue
-        for row in rows:row['source']=f'{tech} prefab / {name} @{ident}'
-        sections.append({'title':f'{tech} — {name} defaults','rows':rows})
-        simple={m[1]:scalar(text,m[1]) for m in re.finditer(r'^\t(?:\w+) (\w+) = ',text,re.M)}
-        scalars.setdefault(name,{}).update(simple);documents.setdefault(name,[]).append(text)
-    return sections,scalars,documents
+                target = (
+                    source
+                    if int(match[1]) == 0
+                    else (links or {}).get((source, int(match[1])))
+                )
+                if target:
+                    health_ids.add((target, int(match[2])))
+    sections = []
+    scalars = {}
+    documents = {}
+    if source is None:
+        return sections, scalars, documents
+    excluded = re.compile(
+        r"^(?:VFX|FMOD|Animation|Animate|Animator|Sky|Shader|Material|LOD|Lod|Light|Sound|Voice|Particle|SFX|FX|Image|TextMeshPro|Canvas|RectTransform|Layout|Graphic|TMP)"
+    )
+    for ident, name, kind, src, path in assets:
+        if (
+            kind != "MonoBehaviour"
+            or (src != source and (src, ident) not in health_ids)
+            or not path
+            or excluded.match(name)
+        ):
+            continue
+        text = path.read_text(errors="replace", encoding="utf-8-sig").replace(
+            "\r\n", "\n"
+        )
+        if text.lstrip().startswith("{"):
+            continue  # Native/MonoScript JSON is not component data.
+        rows = component_rows(text)
+        if not rows:
+            continue
+        for row in rows:
+            row["source"] = f"{tech} prefab / {name} @{ident}"
+        sections.append({"title": f"{tech} — {name} defaults", "rows": rows})
+        simple = {
+            m[1]: scalar(text, m[1])
+            for m in re.finditer(r"^\t(?:\w+) (\w+) = ", text, re.M)
+        }
+        scalars.setdefault(name, {}).update(simple)
+        documents.setdefault(name, []).append(text)
+    return sections, scalars, documents
+
 
 def dependency_index(catalog):
     """Follow the selected prefab's Addressables dependency buckets, including shared bundles."""
-    ids=catalog['m_InternalIds'];raw=base64.b64decode(catalog['m_EntryDataString']);buckets=base64.b64decode(catalog['m_BucketDataString'])
-    count=struct.unpack_from('<i',raw)[0]
-    if len(raw)!=4+count*28:raise ValueError('Invalid Addressables table')
-    rows=[struct.unpack_from('<7i',raw,4+i*28) for i in range(count)];links=[];offset=4
-    for _ in range(struct.unpack_from('<i',buckets)[0]):
-        _,n=struct.unpack_from('<2i',buckets,offset);offset+=8
-        if n<0 or offset+n*4>len(buckets):raise ValueError('Invalid Addressables bucket')
-        links.append(struct.unpack_from('<'+'i'*n,buckets,offset));offset+=n*4
-    by_path={}
-    for i,row in enumerate(rows):
-        key=ids[row[0]].replace('\\','/').lower()
-        by_path.setdefault(key,[]).append(i)
-    return ids,rows,links,by_path
+    ids = catalog["m_InternalIds"]
+    raw = base64.b64decode(catalog["m_EntryDataString"])
+    buckets = base64.b64decode(catalog["m_BucketDataString"])
+    count = struct.unpack_from("<i", raw)[0]
+    if len(raw) != 4 + count * 28:
+        raise ValueError("Invalid Addressables table")
+    rows = [struct.unpack_from("<7i", raw, 4 + i * 28) for i in range(count)]
+    links = []
+    offset = 4
+    for _ in range(struct.unpack_from("<i", buckets)[0]):
+        _, n = struct.unpack_from("<2i", buckets, offset)
+        offset += 8
+        if n < 0 or offset + n * 4 > len(buckets):
+            raise ValueError("Invalid Addressables bucket")
+        links.append(struct.unpack_from("<" + "i" * n, buckets, offset))
+        offset += n * 4
+    by_path = {}
+    for i, row in enumerate(rows):
+        key = ids[row[0]].replace("\\", "/").lower()
+        by_path.setdefault(key, []).append(i)
+    return ids, rows, links, by_path
 
-def prefab_dependencies(catalog,prefab,prepared=None):
+
+def prefab_dependencies(catalog, prefab, prepared=None):
     # Multiple catalog locations can describe the same prefab; follow their union.
-    ids,rows,links,by_path=prepared or dependency_index(catalog)
-    key=prefab.replace('\\','/').lower()
-    starts=[i for path,entries in by_path.items() if path==key or path.endswith('/'+key) for i in entries]
-    if not starts:raise ValueError('No authored prefab dependency entry: '+prefab)
-    seen=set();result=set();todo=starts
+    ids, rows, links, by_path = prepared or dependency_index(catalog)
+    key = prefab.replace("\\", "/").lower()
+    starts = [
+        i
+        for path, entries in by_path.items()
+        if path == key or path.endswith("/" + key)
+        for i in entries
+    ]
+    if not starts:
+        raise ValueError("No authored prefab dependency entry: " + prefab)
+    seen = set()
+    result = set()
+    todo = starts
     while todo:
-        i=todo.pop()
-        if i in seen:continue
-        seen.add(i);row=rows[i];name=Path(ids[row[0]]).name
-        if name.endswith('.bundle'):result.add(name)
-        if 0<=row[2]<len(links):todo.extend(links[row[2]])
+        i = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        row = rows[i]
+        name = Path(ids[row[0]]).name
+        if name.endswith(".bundle"):
+            result.add(name)
+        if 0 <= row[2] < len(links):
+            todo.extend(links[row[2]])
     return sorted(result)
 
 
-def stage_bundle(source,destination):
+def stage_bundle(source, destination):
     """Read-only hard links avoid copying shared bundles repeatedly on one volume."""
-    if destination.exists():return
-    try:os.link(source,destination)
-    except OSError:shutil.copy2(source,destination)
+    if destination.exists():
+        return
+    try:
+        os.link(source, destination)
+    except OSError:
+        shutil.copy2(source, destination)
+
 
 def has_external_mesh(folder):
     """Runtime-generated objects have no mesh reference worth resolving in shared bundles."""
-    for _,_,kind,_,path in index(folder):
-        if kind not in ('MeshFilter','SkinnedMeshRenderer') or not path:continue
-        try:mesh=json.loads(path.read_text(encoding='utf-8-sig')).get('m_Mesh',{})
-        except (ValueError,OSError):continue
-        if mesh.get('m_PathID') and mesh.get('m_FileID',0):return True
+    for _, _, kind, _, path in index(folder):
+        if kind not in ("MeshFilter", "SkinnedMeshRenderer") or not path:
+            continue
+        try:
+            mesh = json.loads(path.read_text(encoding="utf-8-sig")).get("m_Mesh", {})
+        except (ValueError, OSError):
+            continue
+        if mesh.get("m_PathID") and mesh.get("m_FileID", 0):
+            return True
     return False
 
 
-def source_links(folder,document):
+def source_links(folder, document):
     # A basename index avoids an O(sources² × external references) pointer join.
-    sources={row[3] for row in index(folder)};result={};byname={}
-    for source in sources:byname.setdefault(Path(source).name,[]).append(source)
+    sources = {row[3] for row in index(folder)}
+    result = {}
+    byname = {}
     for source in sources:
-        for fileid,name in enumerate(document.get(Path(source).name,[]),1):
-            matches=byname.get(name,[])
-            if len(matches)==1:result[(source,fileid)]=matches[0]
+        byname.setdefault(Path(source).name, []).append(source)
+    for source in sources:
+        for fileid, name in enumerate(document.get(Path(source).name, []), 1):
+            matches = byname.get(name, [])
+            if len(matches) == 1:
+                result[(source, fileid)] = matches[0]
     return result
 
 
-def matrix(position,rotation,scale):
-    x,y,z,w=[rotation.get(k,0.0) for k in 'XYZW'];sx,sy,sz=[scale.get(k,1.0) for k in 'XYZ'];px,py,pz=[position.get(k,0.0) for k in 'XYZ']
-    return [[(1-2*y*y-2*z*z)*sx,(2*x*y-2*z*w)*sy,(2*x*z+2*y*w)*sz,px],[(2*x*y+2*z*w)*sx,(1-2*x*x-2*z*z)*sy,(2*y*z-2*x*w)*sz,py],[(2*x*z-2*y*w)*sx,(2*y*z+2*x*w)*sy,(1-2*x*x-2*y*y)*sz,pz],[0,0,0,1]]
-def multiply(a,b):return [[sum(a[r][k]*b[k][c] for k in range(4)) for c in range(4)] for r in range(4)]
-def cross(a,b):return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+def matrix(position, rotation, scale):
+    x, y, z, w = [rotation.get(k, 0.0) for k in "XYZW"]
+    sx, sy, sz = [scale.get(k, 1.0) for k in "XYZ"]
+    px, py, pz = [position.get(k, 0.0) for k in "XYZ"]
+    return [
+        [
+            (1 - 2 * y * y - 2 * z * z) * sx,
+            (2 * x * y - 2 * z * w) * sy,
+            (2 * x * z + 2 * y * w) * sz,
+            px,
+        ],
+        [
+            (2 * x * y + 2 * z * w) * sx,
+            (1 - 2 * x * x - 2 * z * z) * sy,
+            (2 * y * z - 2 * x * w) * sz,
+            py,
+        ],
+        [
+            (2 * x * z - 2 * y * w) * sx,
+            (2 * y * z + 2 * x * w) * sy,
+            (1 - 2 * x * x - 2 * y * y) * sz,
+            pz,
+        ],
+        [0, 0, 0, 1],
+    ]
 
-def lod_identity(tid,transforms,names,parents,root):
+
+def multiply(a, b):
+    return [
+        [sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)] for r in range(4)
+    ]
+
+
+def cross(a, b):
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def lod_identity(tid, transforms, names, parents, root):
     """Group equivalent renderer paths and choose the best *available* LOD."""
-    chain=[];levels=[]
-    while tid and tid!=root:
-        name=names.get(int(transforms[tid]['m_GameObject']['m_PathID']),'')
-        match=re.search(r'(?:^|[_\s])lod[_\s]?(\d+)(?:$|[_\s])',name,re.I)
-        if match:levels.append(int(match[1]));name=name[:match.start()]+name[match.end():]
-        if name:chain.append(name.lower())
-        tid=parents.get(tid,0)
-    return tuple(reversed(chain)),max(levels,default=0)
+    chain = []
+    levels = []
+    while tid and tid != root:
+        name = names.get(int(transforms[tid]["m_GameObject"]["m_PathID"]), "")
+        match = re.search(r"(?:^|[_\s])lod[_\s]?(\d+)(?:$|[_\s])", name, re.I)
+        if match:
+            levels.append(int(match[1]))
+            name = name[: match.start()] + name[match.end() :]
+        if name:
+            chain.append(name.lower())
+        tid = parents.get(tid, 0)
+    return tuple(reversed(chain)), max(levels, default=0)
 
-def build_model(folder,meshes,tech,numeric,output,links=None,appearance=None,root_override=None,surface_filter=None,active_overrides=None,posed_vertices=None):
+
+def build_model(
+    folder,
+    meshes,
+    tech,
+    numeric,
+    output,
+    links=None,
+    appearance=None,
+    root_override=None,
+    surface_filter=None,
+    active_overrides=None,
+    posed_vertices=None,
+):
     """Resolve renderer -> mesh and transform links; reject ambiguous serialized identities."""
-    assets=index(folder);byid={};components=[];root=None;source=None
-    for ident,name,kind,src,path in assets:byid.setdefault(ident,[]).append((name,kind,src,path))
-    primary=(folder/'primary-source').read_text(encoding='utf-8-sig') if (folder/'primary-source').is_file() else None
-    root,source=root_override or prefab_root([r for r in assets if r[3]==primary] if primary else assets,tech,numeric)
-    if root is None:return None
-    transforms={};go_transform={};names={};parents={};renderers={}
-    for ident,name,kind,src,path in assets:
-        if src!=source or not path:continue
-        if kind not in ('Transform','GameObject','MeshFilter','SkinnedMeshRenderer','MeshRenderer'):continue
-        try:d=json.loads(path.read_text(encoding='utf-8-sig'))
-        except ValueError:continue
-        if kind=='GameObject':names[ident]=d.get('m_Name','')
-        elif kind=='Transform':
-            transforms[ident]=d;go=int(d['m_GameObject']['m_PathID']);go_transform[go]=ident;parents[ident]=int(d['m_Father']['m_PathID'])
-        if kind in ('MeshRenderer','SkinnedMeshRenderer'):renderers[int(d['m_GameObject']['m_PathID'])]=d
-        if kind in ('MeshFilter','SkinnedMeshRenderer') and d.get('m_Mesh',{}).get('m_PathID'):
+    assets = index(folder)
+    byid = {}
+    components = []
+    root = None
+    source = None
+    for ident, name, kind, src, path in assets:
+        byid.setdefault(ident, []).append((name, kind, src, path))
+    primary = (
+        (folder / "primary-source").read_text(encoding="utf-8-sig")
+        if (folder / "primary-source").is_file()
+        else None
+    )
+    root, source = root_override or prefab_root(
+        [r for r in assets if r[3] == primary] if primary else assets, tech, numeric
+    )
+    if root is None:
+        return None
+    transforms = {}
+    go_transform = {}
+    names = {}
+    parents = {}
+    renderers = {}
+    for ident, name, kind, src, path in assets:
+        if src != source or not path:
+            continue
+        if kind not in (
+            "Transform",
+            "GameObject",
+            "MeshFilter",
+            "SkinnedMeshRenderer",
+            "MeshRenderer",
+        ):
+            continue
+        try:
+            d = json.loads(path.read_text(encoding="utf-8-sig"))
+        except ValueError:
+            continue
+        if kind == "GameObject":
+            names[ident] = d.get("m_Name", "")
+        elif kind == "Transform":
+            transforms[ident] = d
+            go = int(d["m_GameObject"]["m_PathID"])
+            go_transform[go] = ident
+            parents[ident] = int(d["m_Father"]["m_PathID"])
+        if kind in ("MeshRenderer", "SkinnedMeshRenderer"):
+            renderers[int(d["m_GameObject"]["m_PathID"])] = d
+        if kind in ("MeshFilter", "SkinnedMeshRenderer") and d.get("m_Mesh", {}).get(
+            "m_PathID"
+        ):
             components.append(d)
-    root_transform=go_transform.get(root)
-    if root_transform is None:return None
-    state_path=folder/'render-state.json'
-    state=json.loads(state_path.read_text(encoding='utf-8-sig')).get(source,{}) if state_path.is_file() else {}
-    root_data=transforms[root_transform]
-    world={root_transform:matrix({}, {'W':1}, {'X':1,'Y':1,'Z':1}) if root_override else matrix({},root_data['m_LocalRotation'],root_data['m_LocalScale'])}
-    def resolve(tid,seen=None):
-        if tid in world:return world[tid]
-        seen=set() if seen is None else seen
-        if tid in seen or tid not in transforms:return None
-        seen.add(tid);parent=resolve(parents[tid],seen)
-        if parent is None:return None
-        t=transforms[tid];world[tid]=multiply(parent,matrix(t['m_LocalPosition'],t['m_LocalRotation'],t['m_LocalScale']));return world[tid]
-    material_visibility={}
+    root_transform = go_transform.get(root)
+    if root_transform is None:
+        return None
+    state_path = folder / "render-state.json"
+    state = (
+        json.loads(state_path.read_text(encoding="utf-8-sig")).get(source, {})
+        if state_path.is_file()
+        else {}
+    )
+    root_data = transforms[root_transform]
+    world = {
+        root_transform: matrix({}, {"W": 1}, {"X": 1, "Y": 1, "Z": 1})
+        if root_override
+        else matrix({}, root_data["m_LocalRotation"], root_data["m_LocalScale"])
+    }
+
+    def resolve(tid, seen=None):
+        if tid in world:
+            return world[tid]
+        seen = set() if seen is None else seen
+        if tid in seen or tid not in transforms:
+            return None
+        seen.add(tid)
+        parent = resolve(parents[tid], seen)
+        if parent is None:
+            return None
+        t = transforms[tid]
+        world[tid] = multiply(
+            parent,
+            matrix(t["m_LocalPosition"], t["m_LocalRotation"], t["m_LocalScale"]),
+        )
+        return world[tid]
+
+    material_visibility = {}
+
     def surface_visible(pointer):
         from model_materials import technical_surface
-        if not pointer or not pointer.get('m_PathID'):return False
-        key=(pointer.get('m_FileID',0),pointer['m_PathID'])
+
+        if not pointer or not pointer.get("m_PathID"):
+            return False
+        key = (pointer.get("m_FileID", 0), pointer["m_PathID"])
         if key not in material_visibility:
-            target=source if not key[0] else (links or {}).get((source,key[0]))
-            docs=[a for a in byid.get(key[1],[]) if a[1]=='Material' and a[2]==target and a[3]]
-            doc=json.loads(docs[0][3].read_text(encoding='utf-8-sig')) if len(docs)==1 else {}
-            material_visibility[key]=not technical_surface(doc.get('m_Name',pointer.get('Name','')),doc.get('m_Shader',{}).get('Name','')) and (surface_filter is None or surface_filter(doc))
+            target = source if not key[0] else (links or {}).get((source, key[0]))
+            docs = [
+                a
+                for a in byid.get(key[1], [])
+                if a[1] == "Material" and a[2] == target and a[3]
+            ]
+            doc = (
+                json.loads(docs[0][3].read_text(encoding="utf-8-sig"))
+                if len(docs) == 1
+                else {}
+            )
+            material_visibility[key] = not technical_surface(
+                doc.get("m_Name", pointer.get("Name", "")),
+                doc.get("m_Shader", {}).get("Name", ""),
+            ) and (surface_filter is None or surface_filter(doc))
         return material_visibility[key]
+
     def renderer_active(component):
-        go=int(component['m_GameObject']['m_PathID']);renderer=renderers.get(go,{})
-        if state.get(str(renderer.get('m_PathID')),{}).get('enabled') is False:return False
-        tid=go_transform.get(go)
-        while tid and tid!=root_transform:
-            object_id=str(transforms[tid]['m_GameObject']['m_PathID'])
-            if (active_overrides or {}).get(object_id,state.get(object_id,{}).get('active')) is False:return False
-            tid=parents.get(tid,0)
+        go = int(component["m_GameObject"]["m_PathID"])
+        renderer = renderers.get(go, {})
+        if state.get(str(renderer.get("m_PathID")), {}).get("enabled") is False:
+            return False
+        tid = go_transform.get(go)
+        while tid and tid != root_transform:
+            object_id = str(transforms[tid]["m_GameObject"]["m_PathID"])
+            if (active_overrides or {}).get(
+                object_id, state.get(object_id, {}).get("active")
+            ) is False:
+                return False
+            tid = parents.get(tid, 0)
         return True
-    best_lod={}
+
+    best_lod = {}
     for component in components:
-        tid=go_transform.get(int(component['m_GameObject']['m_PathID']))
+        tid = go_transform.get(int(component["m_GameObject"]["m_PathID"]))
         if tid is not None and resolve(tid) is not None and renderer_active(component):
-            key,level=lod_identity(tid,transforms,names,parents,root_transform)
-            best_lod[key]=min(best_lod.get(key,level),level)
-    mesh_index=json.loads((folder/'mesh-index.json').read_text(encoding='utf-8-sig')) if (folder/'mesh-index.json').is_file() else None
-    vertices=[];faces=[];surface=[]
+            key, level = lod_identity(tid, transforms, names, parents, root_transform)
+            best_lod[key] = min(best_lod.get(key, level), level)
+    mesh_index = (
+        json.loads((folder / "mesh-index.json").read_text(encoding="utf-8-sig"))
+        if (folder / "mesh-index.json").is_file()
+        else None
+    )
+    vertices = []
+    faces = []
+    surface = []
     for d in components:
-        go=int(d['m_GameObject']['m_PathID']);tid=go_transform.get(go);transform=resolve(tid)
-        if transform is None:continue
-        if not renderer_active(d):continue
-        key,level=lod_identity(tid,transforms,names,parents,root_transform)
-        if level!=best_lod[key]:continue
-        fileid=d['m_Mesh'].get('m_FileID',0);mesh_source=source if fileid==0 else (links or {}).get((source,fileid))
-        meshid=int(d['m_Mesh']['m_PathID']);choices=[a for a in byid.get(meshid,[]) if a[1]=='Mesh' and a[2]==mesh_source]
-        if len(choices)!=1:continue
-        source_mesh=Path(mesh_index.get(str(mesh_source)+'|'+str(meshid),'/nonexistent-model-mesh')) if mesh_index is not None else meshes/(str(meshid)+'.obj')
-        if not source_mesh.is_file():continue
+        go = int(d["m_GameObject"]["m_PathID"])
+        tid = go_transform.get(go)
+        transform = resolve(tid)
+        if transform is None:
+            continue
+        if not renderer_active(d):
+            continue
+        key, level = lod_identity(tid, transforms, names, parents, root_transform)
+        if level != best_lod[key]:
+            continue
+        fileid = d["m_Mesh"].get("m_FileID", 0)
+        mesh_source = source if fileid == 0 else (links or {}).get((source, fileid))
+        meshid = int(d["m_Mesh"]["m_PathID"])
+        choices = [
+            a for a in byid.get(meshid, []) if a[1] == "Mesh" and a[2] == mesh_source
+        ]
+        if len(choices) != 1:
+            continue
+        source_mesh = (
+            Path(
+                mesh_index.get(
+                    str(mesh_source) + "|" + str(meshid), "/nonexistent-model-mesh"
+                )
+            )
+            if mesh_index is not None
+            else meshes / (str(meshid) + ".obj")
+        )
+        if not source_mesh.is_file():
+            continue
         # Optional static skin baking supplies root-local positions from the
         # selected game's Avatar; rigid import paths retain their old behavior.
-        posed=(posed_vertices or {}).get(str(d.get('m_PathID')))
-        points=[];uvs=[];base=len(vertices);submesh=0;groups=[]
-        renderer=renderers.get(go,{})
-        materials=renderer.get('m_Materials',[])
-        if root_override and (not renderer or not materials):continue
-        material=None
-        for line in source_mesh.read_text(encoding='utf-8-sig').splitlines():
-            if line.startswith('v '):
-                q=[float(x) for x in line.split()[1:4]];q[0]*=-1 # AssetStudio OBJ mirrors Unity X.
+        posed = (posed_vertices or {}).get(str(d.get("m_PathID")))
+        points = []
+        uvs = []
+        base = len(vertices)
+        submesh = 0
+        groups = []
+        renderer = renderers.get(go, {})
+        materials = renderer.get("m_Materials", [])
+        if root_override and (not renderer or not materials):
+            continue
+        material = None
+        for line in source_mesh.read_text(encoding="utf-8-sig").splitlines():
+            if line.startswith("v "):
+                q = [float(x) for x in line.split()[1:4]]
+                q[0] *= -1  # AssetStudio OBJ mirrors Unity X.
                 if posed is not None:
-                    if len(points)>=len(posed):raise ValueError('Static skin vertex count mismatch')
-                    p=posed[len(points)]
-                else:p=[sum(transform[r][c]*[*q,1][c] for c in range(4)) for r in range(3)]
-                if any(not math.isfinite(v) or abs(v)>10000 for v in p):raise ValueError('Invalid model vertex')
+                    if len(points) >= len(posed):
+                        raise ValueError("Static skin vertex count mismatch")
+                    p = posed[len(points)]
+                else:
+                    p = [
+                        sum(transform[r][c] * [*q, 1][c] for c in range(4))
+                        for r in range(3)
+                    ]
+                if any(not math.isfinite(v) or abs(v) > 10000 for v in p):
+                    raise ValueError("Invalid model vertex")
                 points.append(p)
-            elif line.startswith('vt '):uvs.append([float(x) for x in line.split()[1:3]])
-            elif line.startswith('g '):
+            elif line.startswith("vt "):
+                uvs.append([float(x) for x in line.split()[1:3]])
+            elif line.startswith("g "):
                 groups.append(line)
                 if root_override:
-                    suffix=re.search(r'_(\d+)$',line.split(maxsplit=1)[1]);submesh=int(suffix[1]) if suffix else 0
-                else:submesh=len(groups)-1
-            elif line.startswith('f '):
-                tokens=[t.split('/') for t in line.split()[1:]]
-                ids=[int(t[0])-1 for t in tokens]
-                uv_ids=[int(t[1])-1 if len(t)>1 and t[1] else -1 for t in tokens]
-                material=materials[min(submesh,len(materials)-1)] if materials else None
-                if root_override and not surface_visible(material):continue
-                for j in range(1,len(ids)-1):
-                    face=[ids[0],ids[j+1],ids[j]] # Restore winding after reversing X.
-                    if any(i<0 or i>=len(points) for i in face):raise ValueError('Invalid model face')
-                    faces.append([base+i for i in face])
+                    suffix = re.search(r"_(\d+)$", line.split(maxsplit=1)[1])
+                    submesh = int(suffix[1]) if suffix else 0
+                else:
+                    submesh = len(groups) - 1
+            elif line.startswith("f "):
+                tokens = [t.split("/") for t in line.split()[1:]]
+                ids = [int(t[0]) - 1 for t in tokens]
+                uv_ids = [int(t[1]) - 1 if len(t) > 1 and t[1] else -1 for t in tokens]
+                material = (
+                    materials[min(submesh, len(materials) - 1)] if materials else None
+                )
+                if root_override and not surface_visible(material):
+                    continue
+                for j in range(1, len(ids) - 1):
+                    face = [
+                        ids[0],
+                        ids[j + 1],
+                        ids[j],
+                    ]  # Restore winding after reversing X.
+                    if any(i < 0 or i >= len(points) for i in face):
+                        raise ValueError("Invalid model face")
+                    faces.append([base + i for i in face])
                     if appearance is not None:
-                        corners=[0,j+1,j]
-                        surface.append({'uv':[uvs[uv_ids[k]] if 0<=uv_ids[k]<len(uvs) else [0.,0.] for k in corners], 'material':material,'source':source})
+                        corners = [0, j + 1, j]
+                        surface.append(
+                            {
+                                "uv": [
+                                    uvs[uv_ids[k]]
+                                    if 0 <= uv_ids[k] < len(uvs)
+                                    else [0.0, 0.0]
+                                    for k in corners
+                                ],
+                                "material": material,
+                                "source": source,
+                            }
+                        )
         vertices.extend(points)
-    if not faces:return None
+    if not faces:
+        return None
     if root_override:
         # Large placed facilities reuse vertices across submeshes. Compact unused
         # OBJ vertices and accumulate normals in native arrays rather than Python loops.
         import numpy as np
-        points=np.asarray(vertices,dtype=np.float32);triangles=np.asarray(faces,dtype=np.uint32)
-        used,inverse=np.unique(triangles,return_inverse=True);points=points[used];triangles=inverse.reshape((-1,3)).astype(np.uint32)
-        if len(points)>4000000 or len(triangles)>2000000:raise ValueError('Static facility exceeds viewing budget')
-        normals=np.zeros_like(points);t=points[triangles];n=np.cross(t[:,1]-t[:,0],t[:,2]-t[:,0])
-        for corner in range(3):np.add.at(normals,triangles[:,corner],n)
-        normals/=np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1e-10)
-        bounds=[*points.min(axis=0).tolist(),*points.max(axis=0).tolist()];output.parent.mkdir(parents=True,exist_ok=True)
-        output.write_bytes(b'ATLAS3D1'+struct.pack('<II6f',len(points),triangles.size,*bounds)+np.concatenate([points,normals],axis=1).astype('<f4').tobytes()+triangles.astype('<u4').tobytes())
+
+        points = np.asarray(vertices, dtype=np.float32)
+        triangles = np.asarray(faces, dtype=np.uint32)
+        used, inverse = np.unique(triangles, return_inverse=True)
+        points = points[used]
+        triangles = inverse.reshape((-1, 3)).astype(np.uint32)
+        if len(points) > 4000000 or len(triangles) > 2000000:
+            raise ValueError("Static facility exceeds viewing budget")
+        normals = np.zeros_like(points)
+        t = points[triangles]
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        for corner in range(3):
+            np.add.at(normals, triangles[:, corner], n)
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-10)
+        bounds = [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()]
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(
+            b"ATLAS3D1"
+            + struct.pack("<II6f", len(points), triangles.size, *bounds)
+            + np.concatenate([points, normals], axis=1).astype("<f4").tobytes()
+            + triangles.astype("<u4").tobytes()
+        )
         if appearance is not None:
             from extract_model_textures import material_bindings
-            appearance.update(material_bindings(assets,links or {},surface,output))
-        return {'vertices':len(points),'triangles':len(triangles),'source':'Static prefab geometry; root transform replaced by authored world-instance TRS.'}
-    if len(vertices)>1000000 or len(faces)>2000000:raise ValueError('Preview model exceeds viewing budget')
-    normals=[[0.,0.,0.] for _ in vertices]
+
+            appearance.update(material_bindings(assets, links or {}, surface, output))
+        return {
+            "vertices": len(points),
+            "triangles": len(triangles),
+            "source": "Static prefab geometry; root transform replaced by authored world-instance TRS.",
+        }
+    if len(vertices) > 1000000 or len(faces) > 2000000:
+        raise ValueError("Preview model exceeds viewing budget")
+    normals = [[0.0, 0.0, 0.0] for _ in vertices]
     for face in faces:
-        a,b,c=[vertices[i] for i in face];n=cross([b[i]-a[i] for i in range(3)],[c[i]-a[i] for i in range(3)])
+        a, b, c = [vertices[i] for i in face]
+        n = cross([b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)])
         for v in face:
-            for i in range(3):normals[v][i]+=n[i]
-    bounds=[min(v[i] for v in vertices) for i in range(3)]+[max(v[i] for v in vertices) for i in range(3)]
-    output.parent.mkdir(parents=True,exist_ok=True)
-    with output.open('wb') as f:
-        f.write(b'ATLAS3D1'+struct.pack('<II6f',len(vertices),len(faces)*3,*bounds))
-        for p,n in zip(vertices,normals):
-            length=math.sqrt(sum(v*v for v in n)) or 1;f.write(struct.pack('<6f',*p,*[v/length for v in n]))
-        for face in faces:f.write(struct.pack('<3I',*face))
+            for i in range(3):
+                normals[v][i] += n[i]
+    bounds = [min(v[i] for v in vertices) for i in range(3)] + [
+        max(v[i] for v in vertices) for i in range(3)
+    ]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("wb") as f:
+        f.write(
+            b"ATLAS3D1" + struct.pack("<II6f", len(vertices), len(faces) * 3, *bounds)
+        )
+        for p, n in zip(vertices, normals):
+            length = math.sqrt(sum(v * v for v in n)) or 1
+            f.write(struct.pack("<6f", *p, *[v / length for v in n]))
+        for face in faces:
+            f.write(struct.pack("<3I", *face))
     if appearance is not None:
         from extract_model_textures import material_bindings
-        appearance.update(material_bindings(assets,links or {},surface,output))
-    return {'vertices':len(vertices),'triangles':len(faces),'source':'Renderer mesh references and root-relative prefab transforms; static rest pose without materials or animation.'}
+
+        appearance.update(material_bindings(assets, links or {}, surface, output))
+    return {
+        "vertices": len(vertices),
+        "triangles": len(faces),
+        "source": "Renderer mesh references and root-relative prefab transforms; static rest pose without materials or animation.",
+    }
 
 
-def extract(game,enttech,enum_path,assetstudio,dotnet,work,output,models=False,existing=None,tech_types=None,schema_probe=None,batch_models=True):
-    mapping=prefab_map(enttech,enum_path,database(game/'StreamingAssets/SNUnmanagedData/prefabs.db'))
-    if tech_types:mapping={k:v for k,v in mapping.items() if k in tech_types}
-    enum={s:int(n) for s,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',enum_path.read_text(encoding='utf-8-sig'),re.M)}
-    catalog=json.loads((game/'StreamingAssets/aa/catalog.json').read_text(encoding='utf-8-sig'))
-    dependencies=dependency_index(catalog) if models else None
-    bundles=bundle_dir(game);work.mkdir(parents=True,exist_ok=True);output.mkdir(parents=True,exist_ok=True)
+def extract(
+    game,
+    enttech,
+    enum_path,
+    assetstudio,
+    dotnet,
+    work,
+    output,
+    models=False,
+    existing=None,
+    tech_types=None,
+    schema_probe=None,
+    batch_models=True,
+):
+    mapping = prefab_map(
+        enttech,
+        enum_path,
+        database(game / "StreamingAssets/SNUnmanagedData/prefabs.db"),
+    )
+    if tech_types:
+        mapping = {k: v for k, v in mapping.items() if k in tech_types}
+    enum = {
+        s: int(n)
+        for s, n in re.findall(
+            r"^\s*(\w+)\s*=\s*(\d+)", enum_path.read_text(encoding="utf-8-sig"), re.M
+        )
+    }
+    catalog = json.loads(
+        (game / "StreamingAssets/aa/catalog.json").read_text(encoding="utf-8-sig")
+    )
+    dependencies = dependency_index(catalog) if models else None
+    bundles = bundle_dir(game)
+    work.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     # One directory scan serves every TechType instead of a glob per prefab.
-    bundle_paths=sorted(bundles.glob('*.bundle'))
-    prefab_bundles={}
+    bundle_paths = sorted(bundles.glob("*.bundle"))
+    prefab_bundles = {}
     for bundle in bundle_paths:
-        if '.prefab_' in bundle.name:prefab_bundles.setdefault(bundle.name.split('.prefab_',1)[0],bundle)
-    cache=work/('parsed-models' if models else 'parsed-prefabs');cache.mkdir(exist_ok=True)
-    fingerprint=hashlib.sha256(b'encyclopedia-prefab-format-5'+enttech.read_bytes()+enum_path.read_bytes()+json.dumps([(p.name,p.stat().st_size,p.stat().st_mtime_ns) for p in bundle_paths]).encode()+str(models).encode()).hexdigest()
-    marker=cache/'fingerprint'
-    if not marker.is_file() or marker.read_text(encoding='utf-8-sig')!=fingerprint:
-        shutil.rmtree(cache);cache.mkdir();marker.write_text(fingerprint, encoding='utf-8')
-    batch_cache=None;dependency_names={}
+        if ".prefab_" in bundle.name:
+            prefab_bundles.setdefault(bundle.name.split(".prefab_", 1)[0], bundle)
+    cache = work / ("parsed-models" if models else "parsed-prefabs")
+    cache.mkdir(exist_ok=True)
+    fingerprint = hashlib.sha256(
+        b"encyclopedia-prefab-format-5"
+        + enttech.read_bytes()
+        + enum_path.read_bytes()
+        + json.dumps(
+            [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in bundle_paths]
+        ).encode()
+        + str(models).encode()
+    ).hexdigest()
+    marker = cache / "fingerprint"
+    if not marker.is_file() or marker.read_text(encoding="utf-8-sig") != fingerprint:
+        shutil.rmtree(cache)
+        cache.mkdir()
+        marker.write_text(fingerprint, encoding="utf-8")
+    batch_cache = None
+    dependency_names = {}
     if models and schema_probe and batch_models:
         from model_bundle_cache import BundleCache
-        pending=[];planned=[]
-        for tech,records in mapping.items():
-            checkpoint=cache/(tech+'.json')
-            data=json.loads(checkpoint.read_text(encoding='utf-8-sig')) if checkpoint.is_file() else None
-            complete=data is not None and (not data.get('model') or (output/data['model']).is_file())
+
+        pending = []
+        planned = []
+        for tech, records in mapping.items():
+            checkpoint = cache / (tech + ".json")
+            data = (
+                json.loads(checkpoint.read_text(encoding="utf-8-sig"))
+                if checkpoint.is_file()
+                else None
+            )
+            complete = data is not None and (
+                not data.get("model") or (output / data["model"]).is_file()
+            )
             for record in records:
-                try:names=prefab_dependencies(catalog,record['prefab'],dependencies)
-                except ValueError:names=[]
-                primary=prefab_bundles.get(record['stem'])
-                if primary is not None:names=sorted(set([*names,primary.name]))
-                dependency_names[record['prefab']]=names;planned.extend(names)
-                if not complete:pending.extend(names)
+                try:
+                    names = prefab_dependencies(catalog, record["prefab"], dependencies)
+                except ValueError:
+                    names = []
+                primary = prefab_bundles.get(record["stem"])
+                if primary is not None:
+                    names = sorted(set([*names, primary.name]))
+                dependency_names[record["prefab"]] = names
+                planned.extend(names)
+                if not complete:
+                    pending.extend(names)
         if pending:
-            batch_cache=BundleCache(work/'bundle-cache',bundles,assetstudio,dotnet,game/'Managed',schema_probe)
-            batch_cache.prepare(pending,planned)
+            batch_cache = BundleCache(
+                work / "bundle-cache",
+                bundles,
+                assetstudio,
+                dotnet,
+                game / "Managed",
+                schema_probe,
+            )
+            batch_cache.prepare(pending, planned)
+
     def export(item):
-        tech,records=item;cached=cache/(tech+'.json')
+        tech, records = item
+        cached = cache / (tech + ".json")
         if cached.is_file():
-            data=json.loads(cached.read_text(encoding='utf-8-sig'))
-            if not data.get('model') or (output/data['model']).is_file():return tech,data
-        sections=[];scalars={};documents={};model=None;model_status=None
+            data = json.loads(cached.read_text(encoding="utf-8-sig"))
+            if not data.get("model") or (output / data["model"]).is_file():
+                return tech, data
+        sections = []
+        scalars = {}
+        documents = {}
+        model = None
+        model_status = None
         for record in records:
-            stem=record['stem'];bundle=prefab_bundles.get(stem)
-            if bundle is None:continue
-            folder=(work/'views'/tech/stem) if batch_cache is not None else work/stem
-            folder.mkdir(parents=True,exist_ok=True)
+            stem = record["stem"]
+            bundle = prefab_bundles.get(stem)
+            if bundle is None:
+                continue
+            folder = (
+                (work / "views" / tech / stem)
+                if batch_cache is not None
+                else work / stem
+            )
+            folder.mkdir(parents=True, exist_ok=True)
             if batch_cache is not None:
-                names=dependency_names.get(record['prefab'],[])
-                links=batch_cache.view(names,folder,record['prefab'])
-                resolved_links=source_links(folder,links)
-                parsed,values,texts=read_components(folder,tech,enum[tech],resolved_links);sections.extend(parsed)
-                for k,v in values.items():scalars.setdefault(k,{}).update(v)
-                for k,v in texts.items():documents.setdefault(k,[]).extend(v)
+                names = dependency_names.get(record["prefab"], [])
+                links = batch_cache.view(names, folder, record["prefab"])
+                resolved_links = source_links(folder, links)
+                parsed, values, texts = read_components(
+                    folder, tech, enum[tech], resolved_links
+                )
+                sections.extend(parsed)
+                for k, v in values.items():
+                    scalars.setdefault(k, {}).update(v)
+                for k, v in texts.items():
+                    documents.setdefault(k, []).extend(v)
                 if model is None:
-                    name=hashlib.sha256(tech.encode()).hexdigest()[:24]+'.bin';path=output/'encyclopedia-models'/name;appearance={}
-                    try:details=build_model(folder,folder,tech,enum[tech],path,resolved_links,appearance)
+                    name = hashlib.sha256(tech.encode()).hexdigest()[:24] + ".bin"
+                    path = output / "encyclopedia-models" / name
+                    appearance = {}
+                    try:
+                        details = build_model(
+                            folder,
+                            folder,
+                            tech,
+                            enum[tech],
+                            path,
+                            resolved_links,
+                            appearance,
+                        )
                     except ValueError as error:
-                        details=None;model_status=str(error)
-                        if path.exists():path.unlink()
+                        details = None
+                        model_status = str(error)
+                        if path.exists():
+                            path.unlink()
                     if details:
-                        model='encyclopedia-models/'+name;appearance['bundles']=names
-                        path.with_suffix('.materials.json').write_text(json.dumps(appearance,separators=(',',':'))+'\n', encoding='utf-8')
+                        model = "encyclopedia-models/" + name
+                        appearance["bundles"] = names
+                        path.with_suffix(".materials.json").write_text(
+                            json.dumps(appearance, separators=(",", ":")) + "\n",
+                            encoding="utf-8",
+                        )
                 shutil.rmtree(folder)
                 continue
-            old=existing/stem if existing else None
-            use_old=not models and old is not None and (old/'assets.xml').is_file()
-            def run(options,destination,source=None):
-                command=[str(dotnet),str(assetstudio),str(source or bundle),*options,'-g','none','-f','pathID','--assembly-folder',str(game/'Managed'),'--export-asset-list','xml','-o',str(destination),'-r']
-                with (work/(stem+'.log')).open('a', encoding='utf-8') as log:subprocess.run(command,env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
-            if not use_old:run(['-m','dump','--load-all'],folder/'dump')
-            dump=old if use_old else folder/'dump'
-            parsed,values,texts=read_components(dump,tech,enum[tech]);sections.extend(parsed)
-            for k,v in values.items():scalars.setdefault(k,{}).update(v)
-            for k,v in texts.items():documents.setdefault(k,[]).extend(v)
-            if models and model is None:
-                run(['-t','mesh'],folder/'meshes');name=hashlib.sha256(tech.encode()).hexdigest()[:24]+'.bin';path=output/'encyclopedia-models'/name
-                appearance={}
-                try:details=build_model(dump,folder/'meshes',tech,enum[tech],path,appearance=appearance)
-                except ValueError as error:
-                    details=None;model_status=str(error)
-                    if path.exists():path.unlink()
-                if schema_probe and ((details is None and has_external_mesh(dump)) or appearance.get('unresolved')):
-                    try:
-                        stages=folder/'dependencies';stages.mkdir(exist_ok=True)
-                        for dependency in prefab_dependencies(catalog,record['prefab'],dependencies):stage_bundle(bundles/dependency,stages/dependency)
-                        run(['-m','dump','--load-all'],folder/'resolved-dump',stages)
-                        run(['-t','mesh'],folder/'resolved-meshes',stages)
-                        mapping_file=folder/'sources.json'
-                        with (work/(stem+'.log')).open('a', encoding='utf-8') as log:subprocess.run([str(dotnet),str(schema_probe),'--asset-references',str(assetstudio.parent/'AssetStudio.dll'),str(mapping_file),str(stages)],env=dict(os.environ,DOTNET_ROLL_FORWARD='Major'),stdout=log,stderr=log,check=True)
-                        try:details=build_model(folder/'resolved-dump',folder/'resolved-meshes',tech,enum[tech],path,source_links(folder/'resolved-dump',json.loads(mapping_file.read_text(encoding='utf-8-sig'))),appearance)
-                        except ValueError as error:details=None;model_status=str(error)
-                    except (ValueError, subprocess.CalledProcessError) as error:
-                        model_status='Shared model unavailable: '+str(error)
-                        if path.exists():path.unlink()
-                if details:
-                    model='encyclopedia-models/'+name
-                    try:appearance['bundles']=prefab_dependencies(catalog,record['prefab'],dependencies)
-                    except ValueError:appearance['bundles']=[bundle.name]
-                    path.with_suffix('.materials.json').write_text(json.dumps(appearance,separators=(',',':'))+'\n', encoding='utf-8')
-            if not use_old:shutil.rmtree(folder) # No duplicated raw game exports retained in completed cache.
-        data=dict(sections=sections,scalars=scalars,documents=documents,**({'model':model} if model else {}))
-        if model_status:data['model_status']=model_status
-        cached.write_text(json.dumps(data,ensure_ascii=False)+'\n', encoding='utf-8')
-        return tech,data
-    result={'schema_version':1,'by_tech':{}}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for completed,(tech,data) in enumerate(pool.map(export,sorted(mapping.items())),1):
-            result['by_tech'][tech]=data
-            print(json.dumps({'event':'prefab','techtype':tech,'models':models,'completed':completed,'total':len(mapping),'script_fraction':.05+.85*completed/max(1,len(mapping))}),flush=True)
-    if models:
-        media=output/'encyclopedia-models';media.mkdir(exist_ok=True)
-        if tech_types is None:
-            wanted={Path(v['model']).stem for v in result['by_tech'].values() if v.get('model')}
-            for path in media.iterdir():
-                stem=path.name.removesuffix('.materials.json') if path.name.endswith('.materials.json') else path.stem
-                if path.is_file() and stem not in wanted:path.unlink()
+            old = existing / stem if existing else None
+            use_old = not models and old is not None and (old / "assets.xml").is_file()
 
-    status('Writing Encyclopedia object statistics',.94)
-    (output/'encyclopedia-prefab-data.json').write_text(json.dumps(result,ensure_ascii=False)+'\n', encoding='utf-8')
+            def run(options, destination, source=None):
+                command = [
+                    str(dotnet),
+                    str(assetstudio),
+                    str(source or bundle),
+                    *options,
+                    "-g",
+                    "none",
+                    "-f",
+                    "pathID",
+                    "--assembly-folder",
+                    str(game / "Managed"),
+                    "--export-asset-list",
+                    "xml",
+                    "-o",
+                    str(destination),
+                    "-r",
+                ]
+                with (work / (stem + ".log")).open("a", encoding="utf-8") as log:
+                    subprocess.run(
+                        command,
+                        env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
+                        stdout=log,
+                        stderr=log,
+                        check=True,
+                    )
+
+            if not use_old:
+                run(["-m", "dump", "--load-all"], folder / "dump")
+            dump = old if use_old else folder / "dump"
+            parsed, values, texts = read_components(dump, tech, enum[tech])
+            sections.extend(parsed)
+            for k, v in values.items():
+                scalars.setdefault(k, {}).update(v)
+            for k, v in texts.items():
+                documents.setdefault(k, []).extend(v)
+            if models and model is None:
+                run(["-t", "mesh"], folder / "meshes")
+                name = hashlib.sha256(tech.encode()).hexdigest()[:24] + ".bin"
+                path = output / "encyclopedia-models" / name
+                appearance = {}
+                try:
+                    details = build_model(
+                        dump,
+                        folder / "meshes",
+                        tech,
+                        enum[tech],
+                        path,
+                        appearance=appearance,
+                    )
+                except ValueError as error:
+                    details = None
+                    model_status = str(error)
+                    if path.exists():
+                        path.unlink()
+                if schema_probe and (
+                    (details is None and has_external_mesh(dump))
+                    or appearance.get("unresolved")
+                ):
+                    try:
+                        stages = folder / "dependencies"
+                        stages.mkdir(exist_ok=True)
+                        for dependency in prefab_dependencies(
+                            catalog, record["prefab"], dependencies
+                        ):
+                            stage_bundle(bundles / dependency, stages / dependency)
+                        run(
+                            ["-m", "dump", "--load-all"],
+                            folder / "resolved-dump",
+                            stages,
+                        )
+                        run(["-t", "mesh"], folder / "resolved-meshes", stages)
+                        mapping_file = folder / "sources.json"
+                        with (work / (stem + ".log")).open(
+                            "a", encoding="utf-8"
+                        ) as log:
+                            subprocess.run(
+                                [
+                                    str(dotnet),
+                                    str(schema_probe),
+                                    "--asset-references",
+                                    str(assetstudio.parent / "AssetStudio.dll"),
+                                    str(mapping_file),
+                                    str(stages),
+                                ],
+                                env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
+                                stdout=log,
+                                stderr=log,
+                                check=True,
+                            )
+                        try:
+                            details = build_model(
+                                folder / "resolved-dump",
+                                folder / "resolved-meshes",
+                                tech,
+                                enum[tech],
+                                path,
+                                source_links(
+                                    folder / "resolved-dump",
+                                    json.loads(
+                                        mapping_file.read_text(encoding="utf-8-sig")
+                                    ),
+                                ),
+                                appearance,
+                            )
+                        except ValueError as error:
+                            details = None
+                            model_status = str(error)
+                    except (ValueError, subprocess.CalledProcessError) as error:
+                        model_status = "Shared model unavailable: " + str(error)
+                        if path.exists():
+                            path.unlink()
+                if details:
+                    model = "encyclopedia-models/" + name
+                    try:
+                        appearance["bundles"] = prefab_dependencies(
+                            catalog, record["prefab"], dependencies
+                        )
+                    except ValueError:
+                        appearance["bundles"] = [bundle.name]
+                    path.with_suffix(".materials.json").write_text(
+                        json.dumps(appearance, separators=(",", ":")) + "\n",
+                        encoding="utf-8",
+                    )
+            if not use_old:
+                shutil.rmtree(
+                    folder
+                )  # No duplicated raw game exports retained in completed cache.
+        data = dict(
+            sections=sections,
+            scalars=scalars,
+            documents=documents,
+            **({"model": model} if model else {}),
+        )
+        if model_status:
+            data["model_status"] = model_status
+        cached.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+        return tech, data
+
+    result = {"schema_version": 1, "by_tech": {}}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for completed, (tech, data) in enumerate(
+            pool.map(export, sorted(mapping.items())), 1
+        ):
+            result["by_tech"][tech] = data
+            print(
+                json.dumps(
+                    {
+                        "event": "prefab",
+                        "techtype": tech,
+                        "models": models,
+                        "completed": completed,
+                        "total": len(mapping),
+                        "script_fraction": 0.05
+                        + 0.85 * completed / max(1, len(mapping)),
+                    }
+                ),
+                flush=True,
+            )
+    if models:
+        media = output / "encyclopedia-models"
+        media.mkdir(exist_ok=True)
+        if tech_types is None:
+            wanted = {
+                Path(v["model"]).stem
+                for v in result["by_tech"].values()
+                if v.get("model")
+            }
+            for path in media.iterdir():
+                stem = (
+                    path.name.removesuffix(".materials.json")
+                    if path.name.endswith(".materials.json")
+                    else path.stem
+                )
+                if path.is_file() and stem not in wanted:
+                    path.unlink()
+
+    status("Writing Encyclopedia object statistics", 0.94)
+    (output / "encyclopedia-prefab-data.json").write_text(
+        json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     return result
 
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    for k in ['game','enttech','enum','assetstudio','work','output']:p.add_argument('--'+k,type=Path,required=True)
-    p.add_argument('--schema-probe',type=Path);p.add_argument('--tech-types',help='Optional comma-separated developer fixture subset');p.add_argument('--dotnet',default='dotnet');p.add_argument('--models',action='store_true');p.add_argument('--existing',type=Path);a=p.parse_args();extract(a.game,a.enttech,a.enum,a.assetstudio,a.dotnet,a.work,a.output,a.models,a.existing,set(a.tech_types.split(',')) if a.tech_types else None,a.schema_probe)
-if __name__=='__main__':main()
+    p = argparse.ArgumentParser(description=__doc__)
+    for k in ["game", "enttech", "enum", "assetstudio", "work", "output"]:
+        p.add_argument("--" + k, type=Path, required=True)
+    p.add_argument("--schema-probe", type=Path)
+    p.add_argument(
+        "--tech-types", help="Optional comma-separated developer fixture subset"
+    )
+    p.add_argument("--dotnet", default="dotnet")
+    p.add_argument("--models", action="store_true")
+    p.add_argument("--existing", type=Path)
+    a = p.parse_args()
+    extract(
+        a.game,
+        a.enttech,
+        a.enum,
+        a.assetstudio,
+        a.dotnet,
+        a.work,
+        a.output,
+        a.models,
+        a.existing,
+        set(a.tech_types.split(",")) if a.tech_types else None,
+        a.schema_probe,
+    )
+
+
+if __name__ == "__main__":
+    main()

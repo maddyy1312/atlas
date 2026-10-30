@@ -171,14 +171,20 @@ impl Manager {
             match result {
                 Ok(snapshot) if snapshot.root == root => self.snapshot = Some(snapshot),
                 Ok(_) => {}
-                Err(error) => { self.message = Some(error.into()); self.status_failed = true; }
+                Err(error) => {
+                    self.message = Some(error.into());
+                    self.status_failed = true;
+                }
             }
         }
-        let needs_read = !self.status_failed && (self.status_dirty || self.snapshot.as_ref().is_none_or(|s| s.root != root));
+        let needs_read = !self.status_failed
+            && (self.status_dirty || self.snapshot.as_ref().is_none_or(|s| s.root != root));
         if needs_read && self.status_receiver.is_none() {
             self.status_dirty = false;
             let root = root.to_path_buf();
-            self.status_receiver = Some(crate::worker::spawn(ctx.clone(), move || Snapshot::read(&root)));
+            self.status_receiver = Some(crate::worker::spawn(ctx.clone(), move || {
+                Snapshot::read(&root)
+            }));
         }
         if self.status_receiver.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -337,7 +343,14 @@ impl Manager {
                 if let Some(a) = self.row(ui, root, "all", "All game data", &[]) {
                     action = Some(a)
                 }
-                for group in ["Map", "Encyclopedia", "Crafting", "Events", "Base Planning", "Planning"] {
+                for group in [
+                    "Map",
+                    "Encyclopedia",
+                    "Crafting",
+                    "Events",
+                    "Base Planning",
+                    "Planning",
+                ] {
                     ui.separator();
                     egui::CollapsingHeader::new(group)
                         .default_open(true)
@@ -385,10 +398,14 @@ mod tests {
     fn disconnected_delete_worker_restores_controls_and_reports_the_target() {
         let mut manager = Manager::default();
         let (tx, rx) = mpsc::channel();
-        manager.worker = Some(rx); manager.worker_key = "recipes".into(); drop(tx);
+        manager.worker = Some(rx);
+        manager.worker_key = "recipes".into();
+        drop(tx);
         let (key, result) = manager.poll().unwrap();
-        assert_eq!(key, "recipes"); assert!(result.is_err());
-        assert!(!manager.is_busy()); assert!(manager.message.is_some());
+        assert_eq!(key, "recipes");
+        assert!(result.is_err());
+        assert!(!manager.is_busy());
+        assert!(manager.message.is_some());
     }
     #[test]
     fn status_cache_is_reused_until_invalidated_then_refreshes_in_background() {

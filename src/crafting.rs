@@ -49,9 +49,9 @@ pub struct Crafting {
     use_inventory: bool,
     player_stock: bool,
     storage_stock: bool,
-    stock_key: (usize,bool,bool),
-    stock: std::collections::BTreeMap<String,u64>,
-    stock_locations: std::collections::BTreeMap<String,std::collections::BTreeMap<String,u64>>,
+    stock_key: (usize, bool, bool),
+    stock: std::collections::BTreeMap<String, u64>,
+    stock_locations: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
     data_dir: PathBuf,
     state_file: PathBuf,
     error: Option<String>,
@@ -67,13 +67,37 @@ pub struct Crafting {
 }
 impl Crafting {
     /// Resolve crafted food/equipment to gatherable ingredient TechTypes for map links.
-    pub fn map_ingredients(&self,tech:&str)->std::collections::BTreeSet<String>{
-        fn walk(c:&Catalog,id:&str,seen:&mut std::collections::BTreeSet<String>,out:&mut std::collections::BTreeSet<String>){
-            if !seen.insert(id.into())||seen.len()>10000{return}let Some(item)=c.items.get(id)else{return};
-            if item.ingredients.is_empty(){if !item.tech_type.is_empty(){out.insert(item.tech_type.clone());}}
-            else{for ingredient in &item.ingredients{walk(c,&ingredient.item,seen,out)}}
+    pub fn map_ingredients(&self, tech: &str) -> std::collections::BTreeSet<String> {
+        fn walk(
+            c: &Catalog,
+            id: &str,
+            seen: &mut std::collections::BTreeSet<String>,
+            out: &mut std::collections::BTreeSet<String>,
+        ) {
+            if !seen.insert(id.into()) || seen.len() > 10000 {
+                return;
+            }
+            let Some(item) = c.items.get(id) else { return };
+            if item.ingredients.is_empty() {
+                if !item.tech_type.is_empty() {
+                    out.insert(item.tech_type.clone());
+                }
+            } else {
+                for ingredient in &item.ingredients {
+                    walk(c, &ingredient.item, seen, out)
+                }
+            }
         }
-        let mut out=std::collections::BTreeSet::new();for item in self.catalog.items.values().filter(|i|i.tech_type==tech&&!i.legacy){walk(&self.catalog,&item.id,&mut Default::default(),&mut out)}out
+        let mut out = std::collections::BTreeSet::new();
+        for item in self
+            .catalog
+            .items
+            .values()
+            .filter(|i| i.tech_type == tech && !i.legacy)
+        {
+            walk(&self.catalog, &item.id, &mut Default::default(), &mut out)
+        }
+        out
     }
     pub fn new(data_dir: PathBuf, state_dir: PathBuf) -> Self {
         let state_file = state_dir.join("crafting.json");
@@ -82,8 +106,13 @@ impl Crafting {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut app = Self {
-            snapshot: None,use_inventory:false,player_stock:true,storage_stock:true,
-            stock_key:(0,false,false),stock:Default::default(),stock_locations:Default::default(),
+            snapshot: None,
+            use_inventory: false,
+            player_stock: true,
+            storage_stock: true,
+            stock_key: (0, false, false),
+            stock: Default::default(),
+            stock_locations: Default::default(),
             data_dir,
             state_file,
             error: None,
@@ -102,13 +131,20 @@ impl Crafting {
         app.reload();
         app
     }
-    #[cfg(all(debug_assertions,feature="game-data-tests"))]
-    pub fn review_select(&mut self, tech:&str) {
-        if let Some(item)=self.catalog.items.values().find(|i|i.tech_type==tech&&!i.legacy) {self.plan.selected.entry(item.id.clone()).or_insert(1);}
+    #[cfg(all(debug_assertions, feature = "game-data-tests"))]
+    pub fn review_select(&mut self, tech: &str) {
+        if let Some(item) = self
+            .catalog
+            .items
+            .values()
+            .find(|i| i.tech_type == tech && !i.legacy)
+        {
+            self.plan.selected.entry(item.id.clone()).or_insert(1);
+        }
     }
     pub fn reload(&mut self) {
         self.icons.clear();
-        self.stock_key=(0,false,false);
+        self.stock_key = (0, false, false);
         match std::fs::read_to_string(self.data_dir.join("recipes.json"))
             .map_err(|e| e.to_string())
             .and_then(|s| Catalog::parse(&s))
@@ -214,9 +250,17 @@ impl Crafting {
     fn check_item(&mut self, ui: &mut egui::Ui, id: &str, label: &str) {
         let mut checked = self.catalog.checked_items(&self.plan).contains(id);
         ui.horizontal(|ui| {
-            let text=RichText::new(label).color(if checked {MUTED} else {ui.visuals().text_color()});
-            let text=if checked {text.strikethrough()} else {text};
-            if ui.checkbox(&mut checked, text).on_hover_text("Completing an item also completes its ingredients.").changed() {
+            let text = RichText::new(label).color(if checked {
+                MUTED
+            } else {
+                ui.visuals().text_color()
+            });
+            let text = if checked { text.strikethrough() } else { text };
+            if ui
+                .checkbox(&mut checked, text)
+                .on_hover_text("Completing an item also completes its ingredients.")
+                .changed()
+            {
                 self.catalog.set_checked(&mut self.plan, id, checked);
             }
         });
@@ -226,14 +270,28 @@ impl Crafting {
         let item = self.catalog.items[&node.id].clone();
         if node.children.is_empty() {
             ui.horizontal(|ui| {
-                if root { self.icon(ui, item.icon.as_deref(), 36.); }
+                if root {
+                    self.icon(ui, item.icon.as_deref(), 36.);
+                }
                 self.check_item(ui, &node.id, &item.name);
                 ui.label(
                     RichText::new(format!("× {}", node.quantity))
                         .color(CYAN)
                         .strong(),
                 );
-                crate::ui_polish::badge(ui, if item.ingredients.is_empty(){"Raw material"}else{"Ready to craft"}, if item.ingredients.is_empty(){CYAN}else{crate::ui_polish::GREEN});
+                crate::ui_polish::badge(
+                    ui,
+                    if item.ingredients.is_empty() {
+                        "Raw material"
+                    } else {
+                        "Ready to craft"
+                    },
+                    if item.ingredients.is_empty() {
+                        CYAN
+                    } else {
+                        crate::ui_polish::GREEN
+                    },
+                );
             });
         } else {
             let state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -243,7 +301,9 @@ impl Crafting {
             );
             state
                 .show_header(ui, |ui| {
-                    if root { self.icon(ui, item.icon.as_deref(), 36.); }
+                    if root {
+                        self.icon(ui, item.icon.as_deref(), 36.);
+                    }
                     self.check_item(
                         ui,
                         &node.id,
@@ -298,9 +358,28 @@ impl Crafting {
             return import;
         }
         let mut import_icons = false;
-        let key=(self.snapshot.as_ref().map(|s|std::sync::Arc::as_ptr(s) as usize).unwrap_or(0),self.player_stock,self.storage_stock);
-        if key!=self.stock_key{
-            (self.stock,self.stock_locations)=self.snapshot.as_deref().map(|s|crate::planning::inventory(s,&self.catalog,self.player_stock,self.storage_stock)).unwrap_or_default();self.stock_key=key;
+        let key = (
+            self.snapshot
+                .as_ref()
+                .map(|s| std::sync::Arc::as_ptr(s) as usize)
+                .unwrap_or(0),
+            self.player_stock,
+            self.storage_stock,
+        );
+        if key != self.stock_key {
+            (self.stock, self.stock_locations) = self
+                .snapshot
+                .as_deref()
+                .map(|s| {
+                    crate::planning::inventory(
+                        s,
+                        &self.catalog,
+                        self.player_stock,
+                        self.storage_stock,
+                    )
+                })
+                .unwrap_or_default();
+            self.stock_key = key;
         }
         egui::SidePanel::left("catalog")
             .default_width(420.0)
@@ -477,13 +556,26 @@ mod tests {
     }
     #[test]
     fn hierarchy_icons_are_root_only_and_respect_show_icons() {
-        let root=std::env::temp_dir().join(format!("atlas-root-icons-{}",std::process::id()));std::fs::create_dir_all(&root).unwrap();
-        let icon=|letter:char|format!("crafting-icons/{}.png",letter.to_string().repeat(64));
+        let root = std::env::temp_dir().join(format!("atlas-root-icons-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let icon = |letter: char| format!("crafting-icons/{}.png", letter.to_string().repeat(64));
         std::fs::write(root.join("recipes.json"),serde_json::json!([{"id":"raw","tech_type":"Raw","name":"Raw","category":"Materials","icon":icon('a')},{"id":"made","tech_type":"Made","name":"Made","category":"Tools","icon":icon('b'),"ingredients":[{"item":"raw","quantity":1}]}]).to_string()).unwrap();
-        let mut app=Crafting::new(root.clone(),root.join("state"));app.plan.selected.insert("made".into(),1);let node=app.catalog.expand("made",1).unwrap();
-        let ctx=egui::Context::default();let _=ctx.run(Default::default(),|ctx| {egui::CentralPanel::default().show(ctx,|ui|app.tree(ui,&node,"made".into(),true));});
-        assert!(app.icons.contains_key(&icon('b')));assert!(!app.icons.contains_key(&icon('a')));
-        app.icons.clear();app.show_icons=false;let _=ctx.run(Default::default(),|ctx|{egui::CentralPanel::default().show(ctx,|ui|app.tree(ui,&node,"made".into(),true));});assert!(app.icons.is_empty());std::fs::remove_dir_all(root).unwrap();
+        let mut app = Crafting::new(root.clone(), root.join("state"));
+        app.plan.selected.insert("made".into(), 1);
+        let node = app.catalog.expand("made", 1).unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.tree(ui, &node, "made".into(), true));
+        });
+        assert!(app.icons.contains_key(&icon('b')));
+        assert!(!app.icons.contains_key(&icon('a')));
+        app.icons.clear();
+        app.show_icons = false;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.tree(ui, &node, "made".into(), true));
+        });
+        assert!(app.icons.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn plan_rows_do_not_request_icons_but_selector_rows_do() {
@@ -516,7 +608,7 @@ mod tests {
         let item = |category: &str, id: &str| Item {
             id: id.into(),
             name: "Synthetic item".into(),
-            tech_type:String::new(),
+            tech_type: String::new(),
             category: category.into(),
             icon: None,
             output: 1,
