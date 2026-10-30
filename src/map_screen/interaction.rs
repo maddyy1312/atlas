@@ -1,0 +1,1094 @@
+//! Map panels, picking and interactive rendering.
+use super::*;
+impl Atlas {
+    pub(crate) fn interface(&mut self, ctx: &egui::Context) {
+        self.interface_shared(ctx, None);
+    }
+    /// Both map views own the same controls and inspection state.
+    pub(crate) fn interface_shared(
+        &mut self,
+        ctx: &egui::Context,
+        view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
+    ) -> bool {
+        self.interface_maps(ctx, view, None)
+    }
+    pub(crate) fn interface_maps(
+        &mut self,
+        ctx: &egui::Context,
+        mut view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
+        mut terrain_view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
+    ) -> bool {
+        if self.aurora_visible && self.aurora_texture && self.layer <= 1 {
+            self.aurora_models.ensure(ctx, self.aurora_exploded);
+        }
+        if self.alien_bases
+            || self.degasi_bases
+            || self.render_wrecks
+            || self.render_lifepods
+            || self.render_props
+        {
+            self.base_models.poll(ctx);
+            let ids: Vec<_> = self
+                .base_models
+                .records()
+                .iter()
+                .filter(|r| r.visible(self) && r.textured(self))
+                .map(|r| r.id.clone())
+                .collect();
+            self.base_models.ensure_images(ctx, &ids);
+        }
+        egui::TopBottomPanel::top("panel_toggles").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
+                ui.add_space(4.);
+                ui.toggle_value(&mut self.left_open, "Explore panel");
+                ui.toggle_value(&mut self.right_open, "Information panel");
+                if self.placing_site{ui.colored_label(GOLD,"Choose a base site on the map");if ui.button("Cancel").clicked(){self.placing_site=false;}}
+                if ui.button("Fit map").clicked() {
+                    self.center = [0.0, 0.0];
+                    self.zoom = 1.0;
+                    if let Some((viewer, _)) = view.as_mut() {
+                        viewer.reset();
+                    }
+                }
+            });
+        });
+        egui::SidePanel::left("controls")
+            .default_width(310.0)
+            .width_range(270.0..=440.0)
+            .show_animated(ctx, self.left_open, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("controls_scroll")
+                    .show(ui, |ui| {
+                        ui.collapsing("Markers", |ui| {
+                            ui.toggle_value(&mut self.placing_pin, "Place marker on map");
+                            let mut remove = None;
+                            for (index, pin) in self.pins.iter_mut().enumerate() {
+                                ui.push_id(index, |ui| {
+                                    ui.text_edit_singleline(&mut pin.name);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pin.position[0]).prefix("X "),
+                                        );
+                                        ui.add(
+                                            egui::DragValue::new(&mut pin.position[1]).prefix("Z "),
+                                        );
+                                        if let Some(y)=pin.height.as_mut(){ui.add(egui::DragValue::new(y).prefix("Y "));}
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Show").clicked() {
+                                            self.center = pin.position;
+                                            self.zoom = 5.0;
+                                        }
+                                        if ui.button("Remove").clicked() {
+                                            remove = Some(index);
+                                        }
+                                    });
+                                });
+                            }
+                            if let Some(index) = remove {
+                                self.pins.remove(index);
+                            }
+                        });
+                        egui::CollapsingHeader::new("Go to")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.label("X / Z");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut self.goto[0]));
+                                    ui.add(egui::DragValue::new(&mut self.goto[1]));
+                                    if ui.button("Go").clicked() {
+                                        self.goto_marker = Some(self.goto);
+                                        self.center = self.goto;
+                                        self.zoom = 5.0;
+                                    }
+                                    if ui.add_enabled(self.goto_marker.is_some(), egui::Button::new("Clear hitmarker")).clicked() { self.goto_marker = None; }
+                                });
+                            });
+                        ui.separator();
+                        egui::CollapsingHeader::new("Map layer")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                let old_layer = self.layer;
+                                let old_mode = self.small_caves;
+                                let old_cave = self.cave_step;
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut self.small_caves, false, "Biomes");
+                                    ui.selectable_value(&mut self.small_caves, true, "Small Caves");
+                                });
+                                if self.small_caves {
+                                    let names = maps::small_cave_names();
+                                    egui::ComboBox::from_id_salt("small_caves_selector")
+                                        .selected_text(names.get(self.cave_step).copied().unwrap_or("Height slice"))
+                                        .show_ui(ui, |ui| {
+                                            for (index, name) in names.iter().enumerate() {
+                                                ui.selectable_value(&mut self.cave_step, index, *name);
+                                            }
+                                            ui.selectable_value(&mut self.cave_step, names.len(), "Height slice");
+                                        }).response.on_hover_text("Named cave outlines combine game meshes with authored cave/deep spawn tags. Boundaries outside directly tagged batches are sampled estimates. Height slice separates overlapping spaces.");
+                                    self.layer = if self.cave_step == names.len() { 6 } else { 7 };
+                                    if self.layer == 7
+                                        && (old_layer != 7
+                                            || old_mode != self.small_caves
+                                            || old_cave != self.cave_step)
+                                    {
+                                        let view = self.cave_intervals.small_view(
+                                            ctx,
+                                            &self.meta,
+                                            &self.batches,
+                                            self.cave_step,
+                                        );
+                                        if self.maps.len() == 7 {
+                                            self.maps.push(view);
+                                        } else {
+                                            self.maps[7] = view;
+                                        }
+                                    }
+                                } else {
+                                    // Surface includes land; preserve the dataset indices for caves.
+                                    self.biome_step = self.biome_step.clamp(1, 5);
+                                    ui.label(LAYER_NAMES[self.biome_step]);
+                                    ui.add(
+                                        egui::Slider::new(&mut self.biome_step, 1..=5)
+                                            .integer()
+                                            .step_by(1.0)
+                                            .show_value(false),
+                                    );
+                                    self.layer = self.biome_step;
+                                }
+                                let view_changed = old_layer != self.layer
+                                    || old_mode != self.small_caves
+                                    || old_cave != self.cave_step;
+                                if self.layer == 6 {
+                                    let changed = ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut self.cave_height,
+                                                -2200.0..=150.0,
+                                            )
+                                            .step_by(5.0)
+                                            .text("Cave Y (m)"),
+                                        )
+                                        .changed();
+                                    if changed || view_changed {
+                                        self.maps[6] = self.cave_intervals.view(
+                                            ctx,
+                                            &self.meta,
+                                            &self.batches,
+                                            self.cave_height,
+                                        );
+                                        self.min_y = self.cave_height - 20.0;
+                                        self.max_y = self.cave_height + 20.0;
+                                        self.reset_map_selection();
+                                    }
+                                } else if view_changed {
+                                    self.min_y = -2200.0;
+                                    self.max_y = 200.0;
+                                }
+                                if view_changed {
+                                    self.reset_map_selection();
+                                }
+                                if view.is_none(){self.planning.controls(ui,&self.meta);}
+                                ui.collapsing("Options", |ui| {
+                                    ui.checkbox(&mut self.depth_view, "Terrain Depth");
+                                    ui.checkbox(&mut self.biome_map, "Biome Map");
+                                    let available = self.map_data_root.join("terrain-colours/index.json").is_file();
+                                    ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain Textures"))
+                                        .on_hover_text(if available { "Show the game's ground textures in both maps." } else { "Import Terrain Textures in Game data." });
+                                    ui.checkbox(&mut self.render_floating_island, "Render floating island");
+                                    ui.checkbox(&mut self.terrain_lod, "Distance-based terrain LOD")
+                                        .on_hover_text("Turn off to load and render every tile at the selected import’s full detail in both maps. This can use substantially more memory and take longer to load.");
+                                    ui.checkbox(&mut self.biome_borders, "Biome borders");
+                                    if ui.checkbox(&mut self.only_current_layer, "Only display objects in current layer").changed() { self.reset_map_selection(); }
+                                    self.dirty |= ui
+                                        .checkbox(&mut self.placed, "Object placements")
+                                        .changed();
+                                    self.dirty |= ui
+                                        .checkbox(&mut self.spawn, "Possible spawn slots")
+                                        .changed();
+                                    ui.add_enabled_ui(self.spawn, |ui| {
+                                        self.dirty |= ui
+                                            .checkbox(&mut self.all_slots, "All Slots")
+                                            .changed();
+                                    });
+                                    ui.checkbox(&mut self.grid, "Grid");
+                                    if ui
+                                        .checkbox(
+                                            &mut self.group_markers,
+                                            "Group dense map markers",
+                                        )
+                                        .changed()
+                                    {
+                                        self.marker_grid = 0.0;
+                                    }
+                                });
+                                if self.object_renders_enabled {
+                                  ui.collapsing("Object Renders", |ui| {
+                                    ui.checkbox(&mut self.alien_bases,"Alien bases");
+                                    if self.alien_bases {ui.checkbox(&mut self.alien_base_textures,"Alien base model textures");}
+                                    ui.checkbox(&mut self.degasi_bases,"Degasi bases");
+                                    if self.degasi_bases {ui.checkbox(&mut self.degasi_base_textures,"Degasi base model textures");}
+                                    if (self.alien_bases||self.degasi_bases)&&!storage::data_dir().join("base-models/index.json").is_file(){ui.weak("Import Alien and Degasi base models in Game data.");}
+                                    if let Some(error)=&self.base_models.error {ui.weak(error);}
+                                    if self.base_models.records().iter().any(|r| r.dataset=="base-models" && r.material_version<3) {ui.weak("Replace Alien and Degasi base models in Game data to refresh geometry and 2D projections.");}
+                                    ui.checkbox(&mut self.aurora_texture,"Aurora model textures");
+                                    ui.checkbox(&mut self.render_wrecks, "Wrecks");
+                                    ui.checkbox(&mut self.render_lifepods, "Lifepods");
+                                    ui.checkbox(&mut self.render_props, "Static props");
+                                    ui.checkbox(&mut self.object_textures, "Object model textures");
+                                    if (self.render_wrecks || self.render_lifepods || self.render_props) && !storage::data_dir().join("object-models/index.json").is_file() {ui.weak("Import wreck, lifepod and static prop models in Game data.");}
+                                });
+                                }
+                                ui.collapsing("Overlays", |ui| {
+                                    ui.checkbox(&mut self.aurora_visible, "Aurora");
+                                    if self.aurora_visible
+                                        && !self.aurora_shape.intact_polygons.is_empty()
+                                    {
+                                        ui.horizontal(|ui| {
+                                            ui.selectable_value(
+                                                &mut self.aurora_exploded,
+                                                false,
+                                                "Before explosion",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.aurora_exploded,
+                                                true,
+                                                "After explosion",
+                                            );
+                                        });
+                                    }
+                                    ui.checkbox(&mut self.crater_outline, "Outline crater");
+                                    ui.checkbox(&mut self.start_area, "Lifepod 5 start area");
+                                    self.dirty |= ui
+                                        .checkbox(&mut self.lifepods, "Wrecked Lifepods")
+                                        .changed();
+                                    if self.alien_arches_enabled {self.overlays.arch_controls(ui);}
+                                    self.overlays.controls(ui);
+                                });
+                            });
+                        ui.separator();
+                        ui.collapsing("Save Data", |ui| {
+                            let active = self.save.is_some();
+                            if !active { ui.weak("Load a save in the Saves tab to show saved locations."); }
+                            ui.add_enabled_ui(active, |ui| {
+                                ui.checkbox(&mut self.save_player, "Player");
+                                ui.checkbox(&mut self.save_lifepod, "Lifepod");
+                                ui.checkbox(&mut self.save_vehicles, "Vehicles");
+                                ui.checkbox(&mut self.save_bases, "Base parts");
+                                ui.checkbox(&mut self.save_storage, "Storage");
+                                ui.checkbox(&mut self.locators_across_layers, "Player / vehicles across layers");
+                                ui.checkbox(&mut self.save_radiation, "Current radiation radius");
+                                ui.collapsing("Loaded Slots", |ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut self.loaded_search)
+                                        .hint_text(egui::RichText::new("Search loaded objects…").weak())
+                                        .desired_width(f32::INFINITY));
+                                    let query = self.loaded_search.trim().to_lowercase();
+                                    for (category, rows) in &self.loaded_groups {
+                                        let rows: BTreeMap<_, _> = rows.iter()
+                                            .filter(|(key, (name, _))| loaded_matches(&query, category, key, name))
+                                            .map(|(key, value)| (key.clone(), value.clone())).collect();
+                                        if rows.is_empty() { continue; }
+                                        let color = Kind::ALL.iter().find(|kind|kind.label()==category).map(|kind|kind_color(*kind)).unwrap_or_else(||kind_color(Kind::Other));
+                                        let id = ui.make_persistent_id(("loaded_category", category));
+                                        let mut toggle = false;
+                                        let mut header = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+                                            .show_header(ui, |ui| {
+                                                let mut all = rows.keys().all(|key| self.selected_loaded_types.contains(key));
+                                                let (changed, clicked) = right_check(ui, category, &mut all, color, false);
+                                                toggle = clicked;
+                                                if changed { for key in rows.keys() { if all { self.selected_loaded_types.insert(key.clone()); } else { self.selected_loaded_types.remove(key); } } }
+                                            });
+                                        if toggle { header.toggle(); }
+                                        header.body(|ui| {
+                                            for (key, (name,count)) in &rows {
+                                                ui.push_id(key, |ui| {
+                                                    let mut checked = self.selected_loaded_types.contains(key);
+                                                    let (changed, clicked) = right_check(ui, &format!("{name} ({count})"), &mut checked, color, false);
+                                                    if changed || clicked {
+                                                        if clicked && !changed { checked = !checked; }
+                                                        if checked { self.selected_loaded_types.insert(key.clone()); } else { self.selected_loaded_types.remove(key); }
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    }
+                                });
+                                if let Some(save) = &self.save { saves::coverage_ui(ui, save); }
+                                ui.weak("Loaded types start unchecked. Category controls above also apply.");
+                            });
+                        });
+                        self.filter_panel(ui);
+                        egui::CollapsingHeader::new("Objects")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                if ui.button("Clear selection").clicked() {
+                                    self.selected.clear();
+                                    self.selected_biome = None;
+                                    self.highlight = None;
+                                    self.pick = None;
+                                    self.inspect_entity = None;
+                                    self.dirty = true;
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.search)
+                                        .hint_text(egui::RichText::new("Search objects…").color(egui::Color32::from_rgb(144, 164, 176)))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                let query = self.search.to_lowercase();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("object_list")
+                                    .max_height((ui.available_height() - 35.0).clamp(160.0, 520.0))
+                                    .show(ui, |ui| {
+                                        for category in Kind::ALL {
+                                            let matching: Vec<_> = self
+                                                .groups
+                                                .iter()
+                                                .filter(|(kind, name, ids, _, _)| {
+                                                    *kind == category
+                                                        && ids.iter().any(|i| {
+                                                            self.filters
+                                                                .matches(&self.meta.types[*i])
+                                                        })
+                                                        && (query.is_empty()
+                                                            || name.to_lowercase().contains(&query)
+                                                            || category
+                                                                .label()
+                                                                .to_lowercase()
+                                                                .contains(&query)
+                                                            || ids.iter().any(|i| {
+                                                                self.meta.types[*i]
+                                                                    .name
+                                                                    .to_lowercase()
+                                                                    .contains(&query)
+                                                                    || self.meta.types[*i]
+                                                                        .tech
+                                                                        .to_lowercase()
+                                                                        .contains(&query)
+                                                                    || self.names.internal(&self.meta.types[*i]).to_lowercase().contains(&query)
+                                                            }))
+                                                })
+                                                .collect();
+                                            if matching.is_empty() {
+                                                continue;
+                                            }
+                                            let ids = self
+                                                .groups
+                                                .iter()
+                                                .filter(|(k, _, _, _, _)| *k == category)
+                                                .flat_map(|(_, _, ids, _, _)| ids.iter().copied())
+                                                .filter(|i| {
+                                                    self.filters.matches(&self.meta.types[*i])
+                                                })
+                                                .collect();
+                                            let rows = matching
+                                                .into_iter()
+                                                .map(|(_, name, ids, placed, slots)| {
+                                                    self.filtered_row(name, ids, *placed, *slots)
+                                                })
+                                                .collect::<Vec<_>>();
+                                            self.category_rows(
+                                                ui, category, &rows, &ids, "objects", false,
+                                            );
+                                        }
+                                    });
+                                ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots").small().weak());
+                                ui.collapsing("Unfilled possible slots", |ui| {
+                                    ui.add_enabled_ui(self.save.is_some(), |ui| ui.checkbox(&mut self.save_slots, "Show saved slot locations"));
+                                    if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", save["slots"].as_array().map_or(0, Vec::len))); }
+                                });
+                            });
+                    });
+            });
+        egui::SidePanel::right("inspector")
+            .default_width(330.0)
+            .width_range(270.0..=520.0)
+            .show_animated(ctx, self.right_open, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::CollapsingHeader::new("Biome")
+                        .default_open(true)
+                        .show(ui, |ui| crate::ui_polish::card(ui, |ui| self.biome_panel(ui)));
+                    ui.separator();
+                    egui::CollapsingHeader::new("Object Data")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            crate::ui_polish::card(ui, |ui| {
+                                self.details(ui);
+                                if self.pick.is_some() || self.inspect_entity.is_some() {
+                                    ui.separator();
+                                    self.tech_panel(ui);
+                                }
+                            });
+                        });
+                    ui.separator();
+                    ui.collapsing("Marker colors", |ui| {
+                        for k in Kind::ALL {
+                            ui.colored_label(kind_color(k), k.label());
+                        }
+                        ui.colored_label(
+                            Color32::from_rgb(255, 100, 170),
+                            "Lifepod 5 possible start area",
+                        );
+                        ui.colored_label(
+                            Color32::from_rgb(188, 133, 255),
+                            "Alien arches and links",
+                        );
+                        ui.colored_label(Color32::from_rgb(125, 235, 80), "Acidic brine");
+                        ui.colored_label(Color32::from_rgb(70, 200, 240), "Non-acidic brine");
+                        ui.label(
+                            egui::RichText::new(
+                                "Dots = placement · Small squares = possible slot · Gray = visited",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    });
+                    ui.collapsing("Biome legend", |ui| {
+                        for (i, name) in self.maps[self.layer].names.iter().enumerate() {
+                            ui.colored_label(color(i), name);
+                        }
+                    });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} placements · {} slots",
+                            self.objects.len(),
+                            self.slots.len()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                });
+            });
+        if self.dirty {
+            self.refresh();
+        }
+        if let Some((viewer, frame)) = view {
+            return viewer.ui(ctx, frame, Some(self));
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.scope(|ui| {
+                let (response, painter) = ui.allocate_painter(
+                    ui.available_size() - Vec2::new(0.0, 28.0),
+                    egui::Sense::click_and_drag(),
+                );
+                let rect = response.rect;
+                let mid = rect.center();
+                let base = rect.width().min(rect.height()) / self.meta.world_size;
+                let mut scale = base * self.zoom;
+                if response.dragged() {
+                    let d = ctx.input(|i| i.pointer.delta());
+                    self.center[0] -= d.x / scale;
+                    self.center[1] += d.y / scale;
+                }
+                if response.hovered() {
+                    let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+                    if scroll != 0.0
+                        && let Some(pos) = response.hover_pos()
+                    {
+                        let before = unproject([(pos - mid).x, (pos - mid).y], self.center, scale);
+                        self.zoom = (self.zoom * (scroll * 0.002).exp()).clamp(0.4, 150.0);
+                        scale = base * self.zoom;
+                        let after = unproject([(pos - mid).x, (pos - mid).y], self.center, scale);
+                        self.center[0] += before[0] - after[0];
+                        self.center[1] += before[1] - after[1];
+                    }
+                }
+                self.rebuild_markers(scale);
+                let map_center = self.center;
+                let screen = |x: f32, z: f32| {
+                    let p = project([x, z], map_center, scale);
+                    mid + Vec2::new(p[0], p[1])
+                };
+                let hovered = response
+                    .hover_pos()
+                    .and_then(|pos| {
+                        let p = unproject([(pos - mid).x, (pos - mid).y], self.center, scale);
+                        region_at(&self.meta, &self.maps[self.layer].regions, p[0], p[1])
+                    })
+                    .filter(|r| Some(*r) != self.selected_biome);
+                if hovered != self.hover_biome {
+                    self.hover_biome = hovered;
+                    self.hover_highlight = self.highlight_texture(ctx, hovered, 22);
+                }
+                painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 18, 28));
+                let minx = self.meta.origin[0];
+                let minz = self.meta.origin[2];
+                let maxx = minx + self.meta.world_size;
+                let maxz = minz + self.meta.world_size;
+                self.update_floating_island_depth(ctx);
+                let image = if self.depth_view {
+                    Some(if self.biome_map {
+                        self.maps[self.layer].depth.id()
+                    } else {
+                        self.maps[self.layer].neutral_depth(ctx, &self.meta)
+                    })
+                } else {
+                    self.biome_map.then(|| self.maps[self.layer].biome.id())
+                };
+                let textured = self.terrain_colours
+                    && terrain_view.as_mut().is_some_and(|(viewer, frame)| {
+                        viewer.paint_top_down(ctx, frame, &painter, rect, self.center, scale, self)
+                    });
+                if let Some(image) = image.filter(|_| !textured) {
+                    painter.image(
+                        image,
+                        Rect::from_min_max(screen(minx, maxz), screen(maxx, minz)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                for segment in self.maps[self.layer]
+                    .borders
+                    .iter()
+                    .filter(|_| self.biome_borders)
+                {
+                    let point = |p: [f32; 2]| {
+                        let world = maps::contour_world(&self.meta, p);
+                        screen(world[0], world[1])
+                    };
+                    let a = point(segment[0]);
+                    let b = point(segment[1]);
+                    if rect.intersects(Rect::from_two_pos(a, b)) {
+                        painter.line_segment(
+                            [a, b],
+                            Stroke::new(
+                                2.65_f32,
+                                Color32::from_rgba_unmultiplied(255, 215, 50, 210),
+                            ),
+                        );
+                    }
+                }
+                if let Some(texture) = &self.hover_highlight {
+                    painter.image(
+                        texture.id(),
+                        Rect::from_min_max(screen(minx, maxz), screen(maxx, minz)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if let Some(texture) = &self.highlight {
+                    painter.image(
+                        texture.id(),
+                        Rect::from_min_max(screen(minx, maxz), screen(maxx, minz)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if self.start_area && self.layer == 1 {
+                    painter.image(
+                        self.start_texture.id(),
+                        Rect::from_min_max(screen(minx, maxz), screen(maxx, minz)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                self.planning.paint(ctx,&painter,screen,scale,&self.meta,&self.maps[self.layer],self.layer,&self.objects,&self.slots);
+                self.overlays.marker_scale = self.marker_scale;
+                self.overlays.paint(&painter, screen, scale, self.layer);
+                if self.aurora_visible && self.layer <= 1 {
+                    let textured = self.aurora_texture
+                        && self
+                            .aurora_models
+                            .paint(&painter, self.aurora_exploded, screen);
+                    if !textured {
+                        let mut mesh = egui::Mesh::default();
+                        for triangle in self.aurora_shape.triangles(self.aurora_exploded) {
+                            let base = mesh.vertices.len() as u32;
+                            for p in triangle {
+                                mesh.colored_vertex(
+                                    screen(p[0], p[1]),
+                                    Color32::from_rgba_unmultiplied(255, 193, 87, 77),
+                                );
+                            }
+                            mesh.indices.extend([base, base + 1, base + 2]);
+                        }
+                        painter.add(egui::Shape::mesh(mesh));
+                    }
+                }
+                let mut painted_bases = std::collections::BTreeSet::new();
+                for record in self
+                    .base_models
+                    .records()
+                    .iter()
+                    .filter(|r| r.visible(self))
+                {
+                    if !painted_bases.insert(record.key()) {
+                        continue;
+                    }
+                    if !(record.textured(self) && self.base_models.paint(record, &painter, screen))
+                    {
+                        record.paint_fill(&painter, screen);
+                    }
+                }
+                if self.grid {
+                    let step = if self.zoom > 12.0 {
+                        50
+                    } else if self.zoom > 4.0 {
+                        100
+                    } else {
+                        500
+                    };
+                    for t in (-4000..=4000).step_by(step) {
+                        let v = t as f32;
+                        let a = screen(v, minz);
+                        let b = screen(v, maxz);
+                        painter.line_segment(
+                            [a, b],
+                            Stroke::new(0.5_f32, Color32::from_white_alpha(35)),
+                        );
+                        let a = screen(minx, v);
+                        let b = screen(maxx, v);
+                        painter.line_segment(
+                            [a, b],
+                            Stroke::new(0.5_f32, Color32::from_white_alpha(35)),
+                        );
+                    }
+                }
+
+                let mouse = response.hover_pos();
+                let (site_nearest, site_count, site_objects) = self.overlays.paint_sites(
+                    &painter,
+                    screen,
+                    mouse,
+                    (self.layer, [self.min_y, self.max_y]),
+                    &self.visited,
+                    |p| self.layer < 6 || self.in_layer(p, self.layer, None),
+                );
+                let mut nearest: Option<(f32, Pick)> =
+                    site_nearest.map(|(d, i)| (d, Pick::Site(i)));
+                let mut drawn = site_count;
+                let mut saved_drawn = 0;
+                let mut saved_cells = std::collections::HashSet::new();
+                // Thin dense clouds by screen cell, retaining the nearest raw point for inspection.
+                for (is_slot, indices) in [(false, &self.draw_objects), (true, &self.draw_slots)] {
+                    for &i in indices {
+                        if !is_slot && site_objects.contains(&i) {
+                            continue;
+                        }
+                        let p = if is_slot {
+                            self.slots[i].position
+                        } else {
+                            self.objects[i].position
+                        };
+                        let xy = screen(p[0], p[2]);
+                        if !rect.contains(xy) {
+                            continue;
+                        }
+                        if let Some(mouse) = mouse {
+                            let d = mouse.distance_sq(xy);
+                            if d < (10.0 * self.marker_scale).powi(2)
+                                && nearest.is_none_or(|(old, _)| d < old)
+                            {
+                                nearest = Some((
+                                    d,
+                                    if is_slot {
+                                        Pick::Slot(i)
+                                    } else {
+                                        Pick::Object(i)
+                                    },
+                                ));
+                            }
+                        }
+                        let key = format!("{}:{i}", if is_slot { "slot" } else { "object" });
+                        let c = if self.visited.contains(&key) {
+                            Color32::GRAY
+                        } else if is_slot {
+                            let slot = self.slots[i];
+                            let kinds: BTreeSet<_> = self
+                                .meta
+                                .candidates
+                                .get(&slot.biome.to_string())
+                                .into_iter()
+                                .flatten()
+                                .filter(|c| {
+                                    eligible(c, &slot)
+                                        && (self.selected.contains(&c.entity) || self.all_slots)
+                                })
+                                .map(|c| kind(&self.meta.types[c.entity]))
+                                .collect();
+                            if kinds.len() == 1 {
+                                kind_color(*kinds.first().unwrap())
+                            } else {
+                                GOLD
+                            }
+                        } else {
+                            kind_color(kind(&self.meta.types[self.objects[i].entity]))
+                        };
+                        if is_slot {
+                            painter.rect_filled(
+                                Rect::from_center_size(xy, Vec2::splat(2.4 * self.marker_scale)),
+                                0.0,
+                                c,
+                            );
+                        } else {
+                            painter.circle_filled(xy, 1.8 * self.marker_scale, c);
+                        }
+                        drawn += 1;
+                    }
+                }
+                if let Some(save) = &self.save {
+                    let objects = save["map_objects"].as_array();
+                    for &i in self.save_regular_indices.iter().chain(
+                        self.selected_loaded_types
+                            .iter()
+                            .filter_map(|key| self.loaded_indices.get(key))
+                            .flatten(),
+                    ) {
+                        let Some(object) = objects.and_then(|objects| objects.get(i)) else {
+                            continue;
+                        };
+                        let category = object["category"].as_str().unwrap_or("Other");
+                        let semantic_kind = object["object_kind"].as_str().unwrap_or(category);
+                        if !self.saved_kind_enabled(semantic_kind)
+                            || !self.saved_position_visible(
+                                saved_position(object),
+                                self.save_object_layers[i],
+                                semantic_kind,
+                            )
+                        {
+                            continue;
+                        }
+                        let a = &object["position"];
+                        let xy = screen(
+                            a[0].as_f64().unwrap_or_default() as f32,
+                            a[2].as_f64().unwrap_or_default() as f32,
+                        );
+                        if !rect.expand(16.0).contains(xy) {
+                            continue;
+                        }
+                        if mouse.is_some_and(|m| m.distance_sq(xy) < 144.0) {
+                            let d = mouse.unwrap().distance_sq(xy);
+                            if nearest.is_none_or(|(old, _)| d < old) {
+                                nearest = Some((d, Pick::SaveObject(i)));
+                            }
+                        }
+                        let color = self
+                            .save_marker_colors
+                            .get(i)
+                            .copied()
+                            .unwrap_or_else(|| kind_color(Kind::Other));
+                        // Thin dense saved clouds too, while hit-testing every raw marker above.
+                        if self.group_markers
+                            && !matches!(semantic_kind, "Player" | "Vehicle")
+                            && !saved_cells.insert((
+                                self.save_entity_indices[i],
+                                (xy.x / 12.0).floor() as i32,
+                                (xy.y / 12.0).floor() as i32,
+                            ))
+                        {
+                            continue;
+                        }
+                        saved_drawn += 1;
+                        if matches!(semantic_kind, "Player" | "Vehicle" | "Lifepod") {
+                            // Ping-shaped locator is intentionally distinct from static object dots.
+                            let head = xy - Vec2::new(0.0, 8.0);
+                            painter.add(egui::Shape::convex_polygon(
+                                vec![xy, head + Vec2::new(-5.0, 0.0), head + Vec2::new(5.0, 0.0)],
+                                color,
+                                Stroke::NONE,
+                            ));
+                            painter.circle_filled(head, 5.0, color);
+                            painter.circle_filled(head, 2.0, Color32::BLACK);
+                        } else {
+                            painter.circle_filled(xy, 1.8 * self.marker_scale, color);
+                        }
+                    }
+                    if self.save_slots {
+                        for (i, slot) in save["slots"].as_array().into_iter().flatten().enumerate()
+                        {
+                            if !self.saved_position_visible(
+                                saved_position(slot),
+                                self.save_slot_layers[i],
+                                "Slot",
+                            ) {
+                                continue;
+                            }
+                            let a = &slot["position"];
+                            let xy = screen(
+                                a[0].as_f64().unwrap_or_default() as f32,
+                                a[2].as_f64().unwrap_or_default() as f32,
+                            );
+                            if !rect.expand(8.0).contains(xy) {
+                                continue;
+                            }
+                            if mouse.is_some_and(|m| m.distance_sq(xy) < 100.0) {
+                                let d = mouse.unwrap().distance_sq(xy);
+                                if nearest.is_none_or(|(old, _)| d < old) {
+                                    nearest = Some((d, Pick::SaveSlot(i)));
+                                }
+                            }
+                            saved_drawn += 1;
+                            painter.rect_filled(
+                                Rect::from_center_size(xy, Vec2::splat(4.0 * self.marker_scale)),
+                                0.0,
+                                Color32::LIGHT_BLUE,
+                            );
+                        }
+                    }
+                    if self.save_radiation
+                        && let Some(rad) = save.get("radiation")
+                    {
+                        let a = &rad["position"];
+                        let center = screen(
+                            a[0].as_f64().unwrap_or_default() as f32,
+                            a[2].as_f64().unwrap_or_default() as f32,
+                        );
+                        let radius =
+                            rad["current_radius"].as_f64().unwrap_or_default() as f32 * scale;
+                        painter.circle_stroke(
+                            center,
+                            radius,
+                            Stroke::new(1.2_f32, Color32::from_rgb(100, 230, 100)),
+                        );
+                    }
+                }
+                if self.hover_tooltip
+                    && let Some(mouse) = mouse
+                {
+                    let p = unproject([(mouse - mid).x, (mouse - mid).y], self.center, scale);
+                    let region = region_at(&self.meta, &self.maps[self.layer].regions, p[0], p[1]);
+                    let slot = self
+                        .draw_slots
+                        .iter()
+                        .filter_map(|i| {
+                            let s = self.slots[*i];
+                            let distance = mouse.distance_sq(screen(s.position[0], s.position[2]));
+                            (distance < 64.0).then_some((distance, *i))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, i)| i);
+                    response.clone().on_hover_ui_at_pointer(|ui| {
+                        ui.heading(
+                            region
+                                .map(|r| self.maps[self.layer].names[r].as_str())
+                                .unwrap_or("No biome at this point"),
+                        );
+                        if let Some((_, Pick::Site(i))) = nearest {
+                            let site = &self.overlays.sites[i];
+                            ui.strong(self.site_name(site));
+                            for (key, value) in &site.properties {
+                                ui.label(format!("{key}: {value}"));
+                            }
+                        }
+                        if let Some(i) = slot {
+                            let s = self.slots[i];
+                            ui.label(format!(
+                                "Slot · X {:.1} Y {:.1} Z {:.1}",
+                                s.position[0], s.position[1], s.position[2]
+                            ));
+                            if let Some(name) = self.meta.slot_biomes.get(&s.biome.to_string()) {
+                                ui.label(name);
+                            }
+                            let names: BTreeSet<_> = self
+                                .meta
+                                .candidates
+                                .get(&s.biome.to_string())
+                                .into_iter()
+                                .flatten()
+                                .filter(|c| eligible(c, &s))
+                                .map(|c| self.names.label(&self.meta.types[c.entity]))
+                                .collect();
+                            for name in names.iter().take(12) {
+                                ui.label(name);
+                            }
+                            if names.len() > 12 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "… and {} more possible types",
+                                        names.len() - 12
+                                    ))
+                                    .small()
+                                    .weak(),
+                                );
+                            }
+                        }
+                    });
+                }
+                if response.clicked() && self.placing_site {
+                    if let Some(mouse)=mouse{
+                        let xz=unproject([(mouse-mid).x,(mouse-mid).y],self.center,scale);
+                        let y=map_index(&self.meta,xz[0],xz[1]).and_then(|i|self.maps[self.layer].heights.get(i)).copied().filter(|v|v.is_finite()).unwrap_or(0.);
+                        self.picked_site=Some([xz[0],y,xz[1]]);self.placing_site=false;
+                    }
+                } else if response.clicked() && self.planning.placing {
+                    if let Some(mouse)=mouse{
+                        let xz=unproject([(mouse-mid).x,(mouse-mid).y],self.center,scale);
+                        let height=map_index(&self.meta,xz[0],xz[1]).and_then(|i|self.maps[self.layer].heights.get(i)).copied().filter(|h|h.is_finite()).unwrap_or(0.);
+                        self.planning.add([xz[0],height,xz[1]]);
+                    }
+                } else if response.clicked() && self.placing_pin {
+                    if let Some(mouse) = mouse {
+                        let position =
+                            unproject([(mouse - mid).x, (mouse - mid).y], self.center, scale);
+                        self.pins.push(CustomPin {
+                            name: format!("Marker {}", self.pins.len() + 1),
+                            position,
+                            height: None,
+                        });
+                        self.placing_pin = false;
+                    }
+                } else if response.clicked() {
+                    self.pick = nearest.map(|(_, p)| p);
+                    match self.pick {
+                        Some(Pick::Object(i)) => self.inspect_entity = Some(self.objects[i].entity),
+                        Some(Pick::Site(_)) => self.inspect_entity = None,
+                        _ => {}
+                    }
+                    if let Some(mouse) = mouse {
+                        let pos = unproject([(mouse - mid).x, (mouse - mid).y], self.center, scale);
+                        let region =
+                            region_at(&self.meta, &self.maps[self.layer].regions, pos[0], pos[1]);
+                        self.select_biome(ctx, region);
+                    }
+                    ctx.request_repaint();
+                }
+                for pin in &self.pins {
+                    let p = screen(pin.position[0], pin.position[1]);
+                    let head = p - Vec2::new(0.0, 10.0);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![p, head + Vec2::new(-5.0, 1.0), head + Vec2::new(5.0, 1.0)],
+                        GOLD,
+                        Stroke::NONE,
+                    ));
+                    painter.circle_filled(head, 6.0, GOLD);
+                    painter.circle_filled(head, 2.3, Color32::from_rgb(9, 28, 43));
+                    painter.text(
+                        head + Vec2::new(9.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &pin.name,
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        GOLD,
+                    );
+                }
+                if let Some(p) = self.goto_marker {
+                    let p = screen(p[0], p[1]);
+                    for x in [-1.0, 1.0] {
+                        for y in [-1.0, 1.0] {
+                            painter.line_segment(
+                                [
+                                    p + Vec2::new(x * 4.0, y * 4.0),
+                                    p + Vec2::new(x * 10.0, y * 10.0),
+                                ],
+                                Stroke::new(2.0_f32, Color32::WHITE),
+                            );
+                        }
+                    }
+                }
+                if self.crater_outline {
+                    for segment in &self.crater_lines {
+                        painter.line_segment(
+                            [
+                                {
+                                    let p = maps::contour_world(&self.meta, segment[0]);
+                                    screen(p[0], p[1])
+                                },
+                                {
+                                    let p = maps::contour_world(&self.meta, segment[1]);
+                                    screen(p[0], p[1])
+                                },
+                            ],
+                            Stroke::new(1.5_f32, GOLD),
+                        );
+                    }
+                }
+                if let Some(pick) = self.pick {
+                    let p = match pick {
+                        Pick::Object(i) => self.objects[i].position,
+                        Pick::Slot(i) => self.slots[i].position,
+                        Pick::Site(i) => self.overlays.sites[i].position_xyz,
+                        Pick::SaveObject(i) => {
+                            self.save.as_ref().unwrap()["map_objects"][i]["position"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|v| v.as_f64().unwrap_or_default() as f32)
+                                .collect::<Vec<_>>()
+                                .try_into()
+                                .unwrap_or([0.0; 3])
+                        }
+                        Pick::SaveSlot(i) => self.save.as_ref().unwrap()["slots"][i]["position"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.as_f64().unwrap_or_default() as f32)
+                            .collect::<Vec<_>>()
+                            .try_into()
+                            .unwrap_or([0.0; 3]),
+                    };
+                    let point = screen(p[0], p[2]);
+                    let radius=6.+2.*self.marker_scale;
+                    painter.circle_stroke(point,radius,Stroke::new(4_f32,Color32::from_rgba_unmultiplied(0,12,20,220)));
+                    painter.circle_stroke(point,radius,Stroke::new(2_f32,crate::ui_polish::ACCENT));
+                    for dir in [Vec2::X,Vec2::Y] {
+                        let points=[point-dir*4.,point+dir*4.];
+                        painter.line_segment(points,Stroke::new(3_f32,Color32::BLACK));
+                        painter.line_segment(points,Stroke::new(1_f32,Color32::WHITE));
+                    }
+                }
+                crate::ui_polish::map_caption(&painter,rect.left_top()+Vec2::new(14.,14.),egui::Align2::LEFT_TOP,"+Z / NORTH",egui::TextStyle::Body.resolve(ui.style()));
+                let bar = 100.0 * scale;
+                if bar < rect.width() * 0.8 {
+                    let a = rect.left_bottom() + Vec2::new(16.0, -25.0);
+                    painter.line_segment(
+                        [a, a + Vec2::new(bar, 0.0)],
+                        Stroke::new(2.0_f32, Color32::WHITE),
+                    );
+                    crate::ui_polish::map_caption(&painter,a+Vec2::new(0.,-5.),egui::Align2::LEFT_BOTTOM,"100 m",egui::TextStyle::Small.resolve(ui.style()));
+                }
+                let coords =
+                    mouse.map(|m| unproject([(m - mid).x, (m - mid).y], self.center, scale));
+                let depth_label = coords
+                    .and_then(|p| map_index(&self.meta, p[0], p[1]))
+                    .map(|i| self.maps[self.layer].heights[i])
+                    .filter(|h| h.is_finite())
+                    .map(|h| {
+                        if h > 0.0 {
+                            format!(" · Elevation {h:.0} m")
+                        } else {
+                            format!(" · Terrain Depth {:.0} m", -h)
+                        }
+                    })
+                    .unwrap_or_default();
+                self.status = format!(
+                    "{} placed · {} slots · {} drawn · {} save markers{}",
+                    self.visible_objects.len(),
+                    self.visible_slots.len(),
+                    drawn,
+                    saved_drawn,
+                    coords
+                        .map(|p| format!(" · X {:.0}, Z {:.0}", p[0], p[1]))
+                        .unwrap_or_default()
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some((viewer, _)) = terrain_view.as_mut() {
+                        if ui.button("Export Map PNG").clicked() {
+                            viewer.request_export(self);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{}{}", self.status, depth_label))
+                                    .small()
+                                    .color(crate::ui_polish::MUTED),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+                if !self.terrain_lod
+                    && let Some((viewer, _)) = terrain_view.as_ref()
+                    && !viewer.detail_status().is_empty()
+                {
+                    ui.weak(viewer.detail_status());
+                }
+                if self.terrain_colours
+                    && let Some((viewer, _)) = terrain_view.as_ref()
+                    && let Some(status) = viewer.terrain_colours_status()
+                {
+                    ui.weak(status);
+                }
+            });
+        });
+        false
+    }
+}

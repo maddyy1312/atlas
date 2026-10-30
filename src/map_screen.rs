@@ -1,0 +1,1456 @@
+//! Map state, saved-object indexes and inspection.
+use super::*;
+mod interaction;
+pub(crate) const GOLD: Color32 = Color32::from_rgb(255, 193, 87);
+#[derive(Clone, Copy)]
+pub(crate) enum Pick {
+    Object(usize),
+    Slot(usize),
+    Site(usize),
+    SaveObject(usize),
+    SaveSlot(usize),
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct CustomPin {
+    pub(crate) name: String,
+    pub(crate) position: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) height: Option<f32>,
+}
+// Map state owns precomputed visibility/name indexes; avoid rescanning save records during each frame.
+pub(crate) struct Atlas {
+    pub(crate) planning: planning::MapTools,
+    pub(crate) placing_site:bool,
+    pub(crate) picked_site:Option<[f32;3]>,
+    pub(crate) loaded_search: String,
+    pub(crate) marker_scale: f32,
+    pub(crate) names: identifiers::Names,
+    pub(crate) save: Option<std::sync::Arc<serde_json::Value>>,
+    pub(crate) save_player: bool,
+    pub(crate) save_lifepod: bool,
+    pub(crate) save_vehicles: bool,
+    pub(crate) save_bases: bool,
+    pub(crate) save_storage: bool,
+    pub(crate) save_capsules: bool,
+    pub(crate) selected_loaded_types: BTreeSet<String>,
+    pub(crate) loaded_groups: BTreeMap<String, BTreeMap<String, (String, usize)>>,
+    pub(crate) loaded_indices: BTreeMap<String, Vec<usize>>,
+    pub(crate) save_regular_indices: Vec<usize>,
+    pub(crate) save_entity_indices: Vec<Option<usize>>,
+    pub(crate) save_marker_colors: Vec<Color32>,
+    pub(crate) save_object_layers: Vec<usize>,
+    pub(crate) save_slot_layers: Vec<usize>,
+    pub(crate) loaded_name_mode: u8,
+    pub(crate) locators_across_layers: bool,
+    pub(crate) save_radiation: bool,
+    pub(crate) save_slots: bool,
+    pub(crate) pins: Vec<CustomPin>,
+    pub(crate) placing_pin: bool,
+    pub(crate) goto_marker: Option<[f32; 2]>,
+    pub(crate) crater_outline: bool,
+    pub(crate) crater_lines: Vec<[[f32; 2]; 2]>,
+    pub(crate) cave_height: f32,
+    pub(crate) cave_intervals: maps::CaveIntervals,
+    pub(crate) batches: BTreeMap<[i32; 3], String>,
+    pub(crate) meta: Metadata,
+    pub(crate) map_biomes: Vec<u8>,
+    pub(crate) map_data_root: std::path::PathBuf,
+    pub(crate) objects: Vec<Placement>,
+    pub(crate) slots: Vec<Slot>,
+    pub(crate) maps: Vec<maps::MapView>,
+    pub(crate) layer: usize,
+    pub(crate) depth_view: bool,
+    pub(crate) biome_map: bool,
+    pub(crate) terrain_colours: bool,
+    pub(crate) terrain_lod: bool,
+    pub(crate) render_floating_island: bool,
+    pub(crate) floating_island_bounds: Option<[f32; 4]>,
+    pub(crate) alternate_surface: Option<maps::MapView>,
+    pub(crate) surface_has_island: bool,
+    pub(crate) only_current_layer: bool,
+    pub(crate) biome_borders: bool,
+    pub(crate) hover_tooltip: bool,
+    pub(crate) hover_biome: Option<usize>,
+    pub(crate) hover_highlight: Option<egui::TextureHandle>,
+    pub(crate) group_list: bool,
+    pub(crate) group_markers: bool,
+    pub(crate) inspect_entity: Option<usize>,
+    pub(crate) tech_info: serde_json::Value,
+    pub(crate) highlight: Option<egui::TextureHandle>,
+    pub(crate) object_layers: Vec<usize>,
+    pub(crate) slot_layers: Vec<usize>,
+    pub(crate) draw_objects: Vec<usize>,
+    pub(crate) draw_slots: Vec<usize>,
+    pub(crate) marker_grid: f32,
+    pub(crate) inventory_layer: usize,
+    pub(crate) start_texture: egui::TextureHandle,
+    pub(crate) start_area: bool,
+    pub(crate) object_renders_enabled: bool,
+    pub(crate) alien_arches_enabled: bool,
+    pub(crate) render_wrecks: bool,
+    pub(crate) render_lifepods: bool,
+    pub(crate) render_props: bool,
+    pub(crate) object_textures: bool,
+    pub(crate) alien_bases: bool,
+    pub(crate) degasi_bases: bool,
+    pub(crate) alien_base_textures: bool,
+    pub(crate) degasi_base_textures: bool,
+    pub(crate) base_models: structures::Models,
+    pub(crate) aurora_visible: bool,
+    pub(crate) aurora_exploded: bool,
+    pub(crate) aurora_texture: bool,
+    pub(crate) aurora_models: aurora::Projections,
+    pub(crate) aurora_shape: Footprint,
+    pub(crate) overlays: overlays::Overlays,
+    pub(crate) lifepods: bool,
+    pub(crate) selected_biome: Option<usize>,
+    pub(crate) biome_inventory: Inventory,
+    pub(crate) inventory_range: [f32; 2],
+    pub(crate) groups: Vec<(Kind, String, Vec<usize>, usize, usize)>,
+    pub(crate) object_counts: Vec<usize>,
+    pub(crate) global_slot_counts: BTreeMap<(u32, u32), usize>,
+    pub(crate) selected: BTreeSet<usize>,
+    pub(crate) search: String,
+    pub(crate) filters: filters::TypeFilters,
+    pub(crate) left_open: bool,
+    pub(crate) right_open: bool,
+    pub(crate) small_caves: bool,
+    pub(crate) biome_step: usize,
+    pub(crate) cave_step: usize,
+    pub(crate) placed: bool,
+    pub(crate) spawn: bool,
+    pub(crate) all_slots: bool,
+    pub(crate) landmarks: bool,
+    pub(crate) grid: bool,
+    pub(crate) min_y: f32,
+    pub(crate) max_y: f32,
+    pub(crate) center: [f32; 2],
+    pub(crate) zoom: f32,
+    pub(crate) goto: [f32; 2],
+    pub(crate) pick: Option<Pick>,
+    pub(crate) visible_objects: Vec<usize>,
+    pub(crate) visible_slots: Vec<usize>,
+    pub(crate) dirty: bool,
+    pub(crate) visited: BTreeSet<String>,
+    pub(crate) status: String,
+}
+// A category match includes every type in it; IDs remain searchable in either naming mode.
+pub(crate) fn loaded_matches(query: &str, category: &str, key: &str, name: &str) -> bool {
+    query.is_empty()
+        || [category, key, name]
+            .iter()
+            .any(|value| value.to_lowercase().contains(query))
+}
+pub(crate) fn saved_position(object: &serde_json::Value) -> [f32; 3] {
+    std::array::from_fn(|i| object["position"][i].as_f64().unwrap_or_default() as f32)
+}
+/// Inventory rows belong to the selected owner, never a global fallback.
+pub(crate) fn inventory_rows(ui: &mut egui::Ui, items: &[serde_json::Value]) {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for item in items {
+        *counts
+            .entry(item.as_str().unwrap_or("Unknown item"))
+            .or_default() += 1;
+    }
+    if counts.is_empty() {
+        ui.weak("Empty");
+    }
+    for (name, count) in counts {
+        ui.label(format!("{name} ×{count}"));
+    }
+}
+pub(crate) fn color(i: usize) -> Color32 {
+    let palette = [
+        [47, 118, 133],
+        [45, 90, 74],
+        [119, 93, 94],
+        [85, 108, 144],
+        [95, 83, 125],
+        [75, 112, 173],
+        [45, 99, 111],
+        [109, 151, 161],
+        [125, 65, 45],
+        [67, 77, 88],
+        [133, 110, 62],
+        [13, 33, 48],
+        [65, 105, 100],
+        [151, 133, 96],
+        [111, 49, 70],
+        [96, 112, 106],
+        [111, 111, 70],
+        [83, 49, 73],
+        [79, 95, 103],
+    ];
+    let c = palette[i % palette.len()];
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+pub(crate) fn kind_color(k: Kind) -> Color32 {
+    match k {
+        Kind::Geyser => Color32::from_rgb(90, 200, 255),
+        Kind::ThermalVent => Color32::from_rgb(255, 140, 70),
+        Kind::PDA => Color32::from_rgb(120, 200, 255),
+        Kind::DataBox => Color32::from_rgb(255, 215, 110),
+        Kind::TimeCapsule => Color32::from_rgb(120, 240, 225),
+        Kind::Eggs => Color32::from_rgb(255, 210, 170),
+        Kind::Tablets => Color32::from_rgb(195, 160, 255),
+        Kind::Precursor => Color32::from_rgb(90, 255, 190),
+        Kind::Terrain => Color32::from_rgb(150, 170, 180),
+        Kind::Equipment => Color32::from_rgb(130, 175, 255),
+        Kind::Food => Color32::from_rgb(235, 200, 130),
+        Kind::Fauna => Color32::from_rgb(255, 140, 95),
+        Kind::Flora => Color32::from_rgb(100, 235, 135),
+        Kind::Material => Color32::from_rgb(80, 220, 255),
+        Kind::Outcrop => Color32::from_rgb(255, 205, 80),
+        Kind::Fragment => Color32::from_rgb(195, 140, 255),
+        Kind::Base => Color32::from_rgb(245, 245, 245),
+        Kind::Lifepod => Color32::from_rgb(255, 100, 170),
+        Kind::LargeWreck => Color32::from_rgb(255, 180, 90),
+        Kind::Wreck => Color32::from_rgb(240, 140, 85),
+        Kind::Landmark => Color32::from_rgb(255, 100, 170),
+        Kind::Other => Color32::from_rgb(190, 205, 215),
+    }
+}
+pub(crate) fn landmark(e: &Entity) -> bool {
+    let p = e.prefab.to_lowercase();
+    [
+        "wreck",
+        "escapepod",
+        "precursor",
+        "aurora",
+        "abandoned",
+        "degas",
+        "alien",
+    ]
+    .iter()
+    .any(|s| p.contains(s))
+}
+pub(crate) fn state_path() -> Option<std::path::PathBuf> {
+    Some(setup::app_dir().join("visited.json"))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Footprint {
+    pub(crate) polygons: Vec<Vec<[f32; 2]>>,
+    #[serde(default)]
+    pub(crate) intact_polygons: Vec<Vec<[f32; 2]>>,
+    #[serde(skip)]
+    pub(crate) fill: std::sync::OnceLock<[Vec<[[f32; 2]; 3]>; 2]>,
+}
+impl Footprint {
+    pub(crate) fn triangles(&self, exploded: bool) -> &[[[f32; 2]; 3]] {
+        &self.fill.get_or_init(|| {
+            [
+                aurora::triangulate(if self.intact_polygons.is_empty() {
+                    &self.polygons
+                } else {
+                    &self.intact_polygons
+                }),
+                aurora::triangulate(&self.polygons),
+            ]
+        })[usize::from(exploded)]
+    }
+}
+pub(crate) struct ObjectRow {
+    pub(crate) name: String,
+    pub(crate) ids: Vec<usize>,
+    pub(crate) placed: usize,
+    pub(crate) slots: usize,
+}
+pub(crate) fn right_check(
+    ui: &mut egui::Ui,
+    label: &str,
+    checked: &mut bool,
+    color: Color32,
+    inspected: bool,
+) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        let height = ui.spacing().interact_size.y;
+        let width = (ui.available_width() - height - ui.spacing().item_spacing.x).max(0.0);
+        let (label_rect, label_response) =
+            ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+        ui.painter().with_clip_rect(label_rect).text(
+            label_rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::TextStyle::Body.resolve(ui.style()),
+            if inspected { GOLD } else { color },
+        );
+        label_response.clone().on_hover_text(label);
+        let checkbox = ui.checkbox(checked, "");
+        #[cfg(test)]
+        if ui.clip_rect().y_range().contains(checkbox.rect.center().y) {
+            assert!(
+                ui.clip_rect().x_range().contains(checkbox.rect.center().x),
+                "Checkbox outside panel"
+            );
+        }
+        (checkbox.changed(), label_response.clicked())
+    })
+    .inner
+}
+impl Atlas {
+    pub(crate) fn from_context(ctx: &egui::Context) -> Self {
+        let mut style = (*ctx.style()).clone();
+        style.visuals = egui::Visuals::dark();
+        style.visuals.panel_fill = Color32::from_rgb(9, 28, 43);
+        style.visuals.override_text_color = None;
+        style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
+        style.visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
+        style.visuals.weak_text_alpha = 0.8;
+        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        ctx.set_style(style);
+        let meta: Metadata =
+            serde_json::from_str(assets::text("metadata.json")).expect("Validated game metadata");
+        let objects = placements(assets::bytes("objects.bin")).unwrap();
+        let slots = slots(assets::bytes("slots.bin")).unwrap();
+        let batch_list: Vec<CaveBatch> =
+            serde_json::from_str(assets::text("cave-batches.json")).unwrap();
+        let batches: BTreeMap<_, _> = batch_list.into_iter().map(|b| (b.batch, b.biome)).collect();
+        let cave_intervals = maps::CaveIntervals::load();
+        let mut maps = maps::load(ctx, &meta, &batches, &cave_intervals);
+        let crater_lines = maps::crater_outline(&meta);
+        maps.push(cave_intervals.view(ctx, &meta, &batches, -100.0));
+        let pins = state_path()
+            .and_then(|p| std::fs::read(p.with_file_name("markers.json")).ok())
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        let classify = |position, tag: Option<&str>| {
+            let layer = classify_layer(&meta, &batches, position, tag);
+            if layer == 1 && cave_intervals.small_group(&meta, position, tag).is_some() {
+                7
+            } else {
+                layer
+            }
+        };
+        let object_layers: Vec<_> = objects.iter().map(|p| classify(p.position, None)).collect();
+        let slot_layers: Vec<_> = slots
+            .iter()
+            .map(|s| {
+                classify(
+                    s.position,
+                    meta.slot_biomes
+                        .get(&s.biome.to_string())
+                        .map(String::as_str),
+                )
+            })
+            .collect();
+        let mask = assets::bytes("lifepod-start-mask.bin");
+        let pixels = mask
+            .iter()
+            .map(|b| {
+                if *b > 0 {
+                    Color32::from_rgba_unmultiplied(255, 100, 170, 145)
+                } else {
+                    Color32::TRANSPARENT
+                }
+            })
+            .collect();
+        let start_texture = ctx.load_texture(
+            "Lifepod valid starts",
+            egui::ColorImage::new([512, 512], pixels),
+            egui::TextureOptions::NEAREST,
+        );
+        let layer_objects: Vec<_> = objects
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| object_layers[*i] == 1)
+            .map(|(_, p)| *p)
+            .collect();
+        let layer_slots: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| slot_layers[*i] == 1)
+            .map(|(_, p)| *p)
+            .collect();
+        let biome_inventory = inventory_for_regions(
+            &meta,
+            &maps[1].regions,
+            maps[1].names.len(),
+            &layer_objects,
+            &layer_slots,
+            -2200.0,
+            200.0,
+        );
+        let mut group: BTreeMap<(Kind, String), Vec<usize>> = BTreeMap::new();
+        for (i, e) in meta.types.iter().enumerate() {
+            group
+                .entry((kind(e), display_name(e).to_owned()))
+                .or_default()
+                .push(i);
+        }
+        let mut counts = vec![0; meta.types.len()];
+        for p in &objects {
+            counts[p.entity] += 1;
+        }
+        let mut slot_counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+        for slot in &slots {
+            if slot.density > 0.0 {
+                *slot_counts.entry((slot.biome, slot.mask)).or_default() += 1;
+            }
+        }
+        let groups = group
+            .into_iter()
+            .map(|((kind, name), ids)| {
+                let n = ids.iter().map(|i| counts[*i]).sum();
+                let possible = slot_counts
+                    .iter()
+                    .filter(|((biome, mask), _)| {
+                        meta.candidates.get(&biome.to_string()).is_some_and(|cs| {
+                            cs.iter()
+                                .any(|c| ids.contains(&c.entity) && mask & (1 << c.slot) != 0)
+                        })
+                    })
+                    .map(|(_, count)| count)
+                    .sum();
+                (kind, name, ids, n, possible)
+            })
+            .collect();
+        let mut visited = state_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        let mut overlays = overlays::Overlays::new(ctx, &meta, &batches);
+        overlays.link_placements(&meta, &objects, &mut visited);
+        Self {
+            planning: Default::default(),
+            placing_site:false,picked_site:None,
+            names: identifiers::Names::load(),
+            save: None,
+            loaded_search: String::new(),
+            marker_scale: 1.0,
+            save_player: true,
+            save_lifepod: true,
+            save_vehicles: true,
+            save_bases: true,
+            save_storage: true,
+            save_capsules: true,
+            selected_loaded_types: BTreeSet::new(),
+            loaded_groups: BTreeMap::new(),
+            loaded_indices: BTreeMap::new(),
+            save_regular_indices: Vec::new(),
+            save_entity_indices: Vec::new(),
+            save_marker_colors: Vec::new(),
+            save_object_layers: Vec::new(),
+            save_slot_layers: Vec::new(),
+            loaded_name_mode: 0,
+            locators_across_layers: true,
+            save_radiation: true,
+            save_slots: false,
+            pins,
+            placing_pin: false,
+            goto_marker: None,
+            crater_outline: false,
+            crater_lines,
+            cave_height: -100.0,
+            cave_intervals,
+            batches,
+            map_biomes: assets::bytes("biomes.bin").to_vec(),
+            map_data_root: assets::loaded_directory()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| storage::data_dir()),
+            meta,
+            objects,
+            slots,
+            maps,
+            layer: 1,
+            depth_view: true,
+            biome_map: true,
+            terrain_colours: false,
+            terrain_lod: true,
+            render_floating_island: true,
+            floating_island_bounds: None,
+            alternate_surface: None,
+            surface_has_island: true,
+            only_current_layer: true,
+            biome_borders: false,
+            hover_tooltip: false,
+            hover_biome: None,
+            hover_highlight: None,
+            group_list: true,
+            group_markers: true,
+            inspect_entity: None,
+            tech_info: serde_json::from_str(assets::text("tech-info.json"))
+                .expect("Game TechType information"),
+            highlight: None,
+            object_layers,
+            slot_layers,
+            draw_objects: Vec::new(),
+            draw_slots: Vec::new(),
+            marker_grid: 0.0,
+            inventory_layer: 1,
+            start_texture,
+            start_area: false,
+            object_renders_enabled: false,
+            alien_arches_enabled: false,
+            overlays,
+            render_wrecks: false,
+            render_lifepods: false,
+            render_props: false,
+            object_textures: false,
+            alien_bases: false,
+            degasi_bases: false,
+            alien_base_textures: false,
+            degasi_base_textures: false,
+            base_models: Default::default(),
+            aurora_visible: true,
+            aurora_exploded: true,
+            aurora_texture: false,
+            aurora_models: Default::default(),
+            aurora_shape: serde_json::from_str(assets::text("aurora-shape.json"))
+                .expect("Game Aurora geometry"),
+            lifepods: false,
+            selected_biome: None,
+            biome_inventory,
+            inventory_range: [-2200.0, 200.0],
+            groups,
+            object_counts: counts,
+            global_slot_counts: slot_counts,
+            selected: BTreeSet::new(),
+            search: String::new(),
+            filters: filters::TypeFilters::load(),
+            left_open: true,
+            right_open: true,
+            small_caves: false,
+            biome_step: 1,
+            cave_step: 0,
+            placed: true,
+            spawn: true,
+            all_slots: false,
+            landmarks: false,
+            grid: false,
+            min_y: -10000.0,
+            max_y: 10000.0,
+            center: [0.0, 0.0],
+            zoom: 1.0,
+            goto: [0.0, 0.0],
+            pick: None,
+            visible_objects: Vec::new(),
+            visible_slots: Vec::new(),
+            dirty: true,
+            visited,
+            status: String::new(),
+        }
+    }
+    /// Rebuild the loaded-object index only when a new immutable snapshot arrives.
+    // Rebuild save-derived indexes only when the snapshot or naming mode changes.
+    pub(crate) fn set_save(&mut self, save: Option<std::sync::Arc<serde_json::Value>>) {
+        let same_snapshot = match (&self.save, &save) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_snapshot
+            && self.loaded_name_mode
+                == (self.names.show_techtype as u8 | (self.names.show_techtype_id as u8) << 1)
+        {
+            return;
+        }
+        let previous_folder = self.save.as_ref().and_then(|s| s["folder"].as_str());
+        let next_folder = save.as_ref().and_then(|s| s["folder"].as_str());
+        if save.is_none() || previous_folder != next_folder {
+            self.selected_loaded_types.clear();
+        }
+        self.loaded_name_mode =
+            self.names.show_techtype as u8 | (self.names.show_techtype_id as u8) << 1;
+        self.loaded_groups.clear();
+        self.loaded_indices.clear();
+        self.save_regular_indices.clear();
+        self.save_entity_indices.clear();
+        self.save_marker_colors.clear();
+        self.save_object_layers.clear();
+        self.save_slot_layers.clear();
+        // Class-ID lookup avoids a full prefab catalog scan for every saved object.
+        let entities: BTreeMap<_, _> = self
+            .meta
+            .types
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.as_str(), i))
+            .collect();
+        if let Some(snapshot) = &save {
+            for (i, object) in snapshot["map_objects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let layer = self.saved_layer(saved_position(object), None);
+                self.save_object_layers.push(layer);
+                let entity_index = entities
+                    .get(object["class_id"].as_str().unwrap_or_default())
+                    .copied();
+                self.save_entity_indices.push(entity_index);
+                let capsule = object["category"].as_str() == Some("Time capsule")
+                    || object["object_kind"].as_str() == Some("Time capsule")
+                    || entity_index.is_some_and(|i| kind(&self.meta.types[i]) == Kind::TimeCapsule);
+                let fallback = match object["category"].as_str() {
+                    Some("Lifepod") => Kind::Lifepod,
+                    Some("Base / constructed" | "Storage") => Kind::Base,
+                    Some("Vehicle") => Kind::Equipment,
+                    Some("Time capsule") => Kind::TimeCapsule,
+                    _ => Kind::Other,
+                };
+                self.save_marker_colors.push(kind_color(if capsule {
+                    Kind::TimeCapsule
+                } else {
+                    entity_index
+                        .map(|i| kind(&self.meta.types[i]))
+                        .unwrap_or(fallback)
+                }));
+                if object["category"].as_str() != Some("Loaded Slots") && !capsule {
+                    self.save_regular_indices.push(i);
+                    continue;
+                }
+                let id = object["class_id"].as_str().unwrap_or_default();
+                let entity = entity_index.map(|i| &self.meta.types[i]);
+                let key = if capsule {
+                    "tech:TimeCapsule".to_owned()
+                } else {
+                    entity
+                        .filter(|e| !e.tech.is_empty() && e.tech != "None")
+                        .map(|e| format!("tech:{}", e.tech))
+                        .unwrap_or_else(|| format!("prefab:{id}"))
+                };
+                let category = if capsule {
+                    Some(Kind::TimeCapsule.label())
+                } else {
+                    entity.map(|e| kind(e).label())
+                }
+                .unwrap_or("Other")
+                .to_owned();
+                let label = entity.map(|e| self.names.label(e)).unwrap_or_else(|| {
+                    object["name"]
+                        .as_str()
+                        .unwrap_or("Unknown prefab")
+                        .to_owned()
+                });
+                self.loaded_groups
+                    .entry(category)
+                    .or_default()
+                    .entry(key.clone())
+                    .or_insert((label, 0))
+                    .1 += 1;
+                self.loaded_indices.entry(key).or_default().push(i);
+            }
+        }
+        if let Some(snapshot) = &save {
+            for slot in snapshot["slots"].as_array().into_iter().flatten() {
+                let tag = slot["biome"]
+                    .as_u64()
+                    .and_then(|biome| self.meta.slot_biomes.get(&biome.to_string()));
+                let layer = self.saved_layer(saved_position(slot), tag.map(String::as_str));
+                self.save_slot_layers.push(layer);
+            }
+        }
+        if !same_snapshot {
+            self.pick = None;
+        }
+        self.save = save;
+    }
+    pub(crate) fn saved_layer(&self, position: [f32; 3], tag: Option<&str>) -> usize {
+        let layer = classify_layer(&self.meta, &self.batches, position, tag);
+        if layer == 1
+            && self
+                .cave_intervals
+                .small_group(&self.meta, position, tag)
+                .is_some()
+        {
+            7
+        } else {
+            layer
+        }
+    }
+    pub(crate) fn saved_kind_enabled(&self, kind: &str) -> bool {
+        match kind {
+            "Player" => self.save_player,
+            "Lifepod" => self.save_lifepod,
+            "Vehicle" => self.save_vehicles,
+            "Base / constructed" => self.save_bases,
+            "Storage" => self.save_storage,
+            "Time capsule" => self.save_capsules,
+            _ => true,
+        }
+    }
+    // Apply depth/layer rules consistently to saved objects and authored placements.
+    pub(crate) fn saved_position_visible(&self, position: [f32; 3], layer: usize, kind: &str) -> bool {
+        position[1] >= self.min_y
+            && position[1] <= self.max_y
+            && ((self.locators_across_layers && matches!(kind, "Player" | "Vehicle"))
+                || self.in_layer(position, layer, None))
+    }
+    pub(crate) fn reset_map_selection(&mut self) {
+        self.dirty = true;
+        self.inventory_layer = usize::MAX;
+        self.selected_biome = None;
+        self.highlight = None;
+        self.hover_biome = None;
+        self.hover_highlight = None;
+        self.pick = None;
+    }
+    /// Locate the southwest landmass from imported terrain, rather than clipping
+    /// the Mountain Island or the seafloor beneath the Floating Island.
+    pub(crate) fn update_floating_island_depth(&mut self, ctx: &egui::Context) {
+        if self.surface_has_island == self.render_floating_island {
+            return;
+        }
+        self.update_floating_island_bounds();
+        if self.alternate_surface.is_none() {
+            if let Some(bounds) = self.floating_island_bounds {
+                self.alternate_surface = Some(maps::without_floating_island(
+                    ctx,
+                    &self.meta,
+                    &self.maps[1],
+                    &self.cave_intervals,
+                    bounds,
+                ));
+            }
+        }
+        if let Some(alternate) = &mut self.alternate_surface {
+            std::mem::swap(&mut self.maps[1], alternate);
+            self.surface_has_island = self.render_floating_island;
+        }
+    }
+
+    pub(crate) fn update_floating_island_bounds(&mut self) {
+        if self.floating_island_bounds.is_some() {
+            return;
+        }
+        let step = self.meta.world_size / self.meta.width as f32;
+        let mut bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for (i, height) in self.maps[0].heights.iter().enumerate() {
+            if !height.is_finite() || *height < 0.0 {
+                continue;
+            }
+            let x = self.meta.origin[0] + (i % self.meta.width) as f32 * step;
+            let z = self.meta.origin[2]
+                + (i / self.meta.width) as f32 * self.meta.world_size / self.meta.height as f32;
+            if x < 0.0 && z < 0.0 {
+                bounds[0] = bounds[0].min(x - 32.0);
+                bounds[1] = bounds[1].min(z - 32.0);
+                bounds[2] = bounds[2].max(x + step + 32.0);
+                bounds[3] = bounds[3].max(z + step + 32.0);
+            }
+        }
+        self.floating_island_bounds = Some(bounds);
+    }
+
+    pub(crate) fn in_layer(&self, position: [f32; 3], layer: usize, slot_tag: Option<&str>) -> bool {
+        if !self.only_current_layer {
+            return true;
+        }
+        if self.layer == 6 {
+            self.cave_intervals
+                .contains(&self.meta, position, self.cave_height)
+        } else if self.layer == 7 {
+            self.cave_intervals.contains_small(
+                &self.meta,
+                &self.batches,
+                position,
+                self.cave_step,
+                slot_tag,
+            )
+        } else {
+            self.layer == layer || self.layer == 1 && layer == 0
+        }
+    }
+    // Recompute filtered visibility after selection, layer, or capability changes.
+    pub(crate) fn refresh(&mut self) {
+        if self.inventory_range != [self.min_y, self.max_y] || self.inventory_layer != self.layer {
+            let objects: Vec<_> = self
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    self.in_layer(self.objects[*i].position, self.object_layers[*i], None)
+                })
+                .map(|(_, p)| *p)
+                .collect();
+            let slots: Vec<_> = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    self.in_layer(
+                        self.slots[*i].position,
+                        self.slot_layers[*i],
+                        self.meta
+                            .slot_biomes
+                            .get(&self.slots[*i].biome.to_string())
+                            .map(String::as_str),
+                    )
+                })
+                .map(|(_, p)| *p)
+                .collect();
+            let map = &self.maps[self.layer];
+            self.biome_inventory = inventory_for_regions_matching(
+                &self.meta,
+                &map.regions,
+                map.names.len(),
+                &objects,
+                &slots,
+                [self.min_y, self.max_y],
+                |i| self.filters.matches(&self.meta.types[i]),
+            );
+            self.inventory_range = [self.min_y, self.max_y];
+            self.inventory_layer = self.layer;
+        }
+        let depth = |p: [f32; 3]| p[1] >= self.min_y && p[1] <= self.max_y;
+        self.overlays.select_prefabs(
+            self.selected
+                .iter()
+                .filter(|&&i| self.placed && self.filters.matches(&self.meta.types[i]))
+                .map(|&i| self.meta.types[i].prefab.clone())
+                .collect(),
+        );
+        self.visible_objects = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                self.in_layer(self.objects[*i].position, self.object_layers[*i], None)
+                    && depth(p.position)
+                    && ((self.placed
+                        && self.selected.contains(&p.entity)
+                        && self.filters.matches(&self.meta.types[p.entity]))
+                        || (self.landmarks && landmark(&self.meta.types[p.entity]))
+                        || (self.lifepods
+                            && self.meta.types[p.entity].prefab.contains("/EscapePod_")))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let candidates: BTreeMap<u32, Vec<&Candidate>> = self
+            .meta
+            .candidates
+            .iter()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.parse().ok()?,
+                    v.iter()
+                        .filter(|c| {
+                            self.selected.contains(&c.entity)
+                                && self.filters.matches(&self.meta.types[c.entity])
+                        })
+                        .collect(),
+                ))
+            })
+            .collect();
+        self.visible_slots = if self.spawn {
+            self.slots
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| {
+                    self.in_layer(
+                        self.slots[*i].position,
+                        self.slot_layers[*i],
+                        self.meta
+                            .slot_biomes
+                            .get(&self.slots[*i].biome.to_string())
+                            .map(String::as_str),
+                    ) && depth(s.position)
+                        && (self.all_slots
+                            || candidates
+                                .get(&s.biome)
+                                .is_some_and(|v| v.iter().any(|c| eligible(c, s))))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.marker_grid = 0.0;
+        self.dirty = false;
+    }
+    // Quantized world-space cells keep dense marker clouds stable across small zoom changes.
+    pub(crate) fn rebuild_markers(&mut self, scale: f32) {
+        let cell_size = 2.0_f32.powf((5.0 / scale).log2().ceil()).max(0.25);
+        if cell_size == self.marker_grid {
+            return;
+        }
+        if !self.group_markers {
+            self.draw_objects = self.visible_objects.clone();
+            self.draw_slots = self.visible_slots.clone();
+            self.marker_grid = cell_size;
+            return;
+        }
+        self.draw_objects = stable_markers(
+            &self.visible_objects,
+            |i| self.objects[i].position,
+            cell_size,
+        );
+        self.draw_slots =
+            stable_markers(&self.visible_slots, |i| self.slots[i].position, cell_size);
+        self.marker_grid = cell_size;
+    }
+    pub(crate) fn select_biome(&mut self, ctx: &egui::Context, region: Option<usize>) {
+        self.selected_biome = region;
+        self.highlight = self.highlight_texture(ctx, region, 55);
+    }
+    pub(crate) fn highlight_texture(
+        &self,
+        ctx: &egui::Context,
+        region: Option<usize>,
+        alpha: u8,
+    ) -> Option<egui::TextureHandle> {
+        region.map(|selected| {
+            let map = &self.maps[self.layer];
+            let pixels = (0..self.meta.height)
+                .rev()
+                .flat_map(|y| {
+                    (0..self.meta.width).map(move |x| {
+                        if map.regions[y * self.meta.width + x] as usize == selected {
+                            Color32::from_rgba_unmultiplied(255, 240, 150, alpha)
+                        } else {
+                            Color32::TRANSPARENT
+                        }
+                    })
+                })
+                .collect();
+            ctx.load_texture(
+                format!("Biome highlight {alpha}"),
+                egui::ColorImage::new([self.meta.width, self.meta.height], pixels),
+                egui::TextureOptions::LINEAR,
+            )
+        })
+    }
+    pub(crate) fn filtered_row(&self, name: &str, ids: &[usize], placed: usize, slots: usize) -> ObjectRow {
+        let matching: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|i| self.filters.matches(&self.meta.types[*i]))
+            .collect();
+        let (placed, slots) = if matching.len() == ids.len() {
+            (placed, slots)
+        } else {
+            let placed = matching.iter().map(|i| self.object_counts[*i]).sum();
+            let slots = self
+                .global_slot_counts
+                .iter()
+                .filter(|((biome, mask), _)| {
+                    self.meta
+                        .candidates
+                        .get(&biome.to_string())
+                        .is_some_and(|cs| {
+                            cs.iter()
+                                .any(|c| matching.contains(&c.entity) && mask & (1 << c.slot) != 0)
+                        })
+                })
+                .map(|(_, count)| count)
+                .sum();
+            (placed, slots)
+        };
+        ObjectRow {
+            name: name.into(),
+            ids: matching,
+            placed,
+            slots,
+        }
+    }
+    pub(crate) fn list_row(&mut self, ui: &mut egui::Ui, row: &ObjectRow) {
+        let mut enabled = row.ids.iter().all(|i| self.selected.contains(i));
+        let (changed, clicked) = right_check(
+            ui,
+            &format!(
+                "{} ({}/{})",
+                self.names
+                    .row(&row.name, row.ids.iter().map(|i| &self.meta.types[*i])),
+                row.placed,
+                row.slots
+            ),
+            &mut enabled,
+            Color32::LIGHT_GRAY,
+            self.inspect_entity.is_some_and(|i| row.ids.contains(&i)),
+        );
+        if clicked || changed {
+            self.inspect_entity = row.ids.first().copied();
+        }
+        if changed {
+            for i in &row.ids {
+                if enabled {
+                    self.selected.insert(*i);
+                } else {
+                    self.selected.remove(i);
+                }
+            }
+            self.dirty = true;
+        }
+    }
+    pub(crate) fn category_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        category: Kind,
+        rows: &[ObjectRow],
+        ids: &BTreeSet<usize>,
+        scope: &str,
+        open: bool,
+    ) {
+        if !self.group_list {
+            for row in rows {
+                self.list_row(ui, row);
+            }
+            return;
+        }
+        let mut selected = ids.iter().all(|i| self.selected.contains(i));
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id((scope, category)),
+            open,
+        );
+
+        let mut clicked = false;
+        let mut header = state.show_header(ui, |ui| {
+            let result = right_check(
+                ui,
+                category.label(),
+                &mut selected,
+                kind_color(category),
+                false,
+            );
+            clicked = result.1;
+            if result.0 {
+                for i in ids {
+                    if selected {
+                        self.selected.insert(*i);
+                    } else {
+                        self.selected.remove(i);
+                    }
+                }
+                self.dirty = true;
+            }
+        });
+        if clicked {
+            header.toggle();
+        }
+        header.body(|ui| {
+            for row in rows {
+                self.list_row(ui, row);
+            }
+        });
+    }
+    pub(crate) fn filter_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Type filters")
+            .id_salt("type_filters")
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Match any selected type. None selected shows all.").small().weak());
+                if ui.button("Clear filters").clicked() {
+                    self.filters.selected.clear();
+                    self.dirty = true;
+                    self.inventory_layer = usize::MAX;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("filter_options")
+                    .max_height(230.0)
+                    .show(ui, |ui| {
+                        for (key, label) in filters::TypeFilters::options() {
+                            let mut checked = self.filters.selected.contains(key);
+                            let help = match key {
+                                "Item" => "An enabled root Pickupable component exists; scripts may currently prevent pickup.",
+                                "Pickupable" => "The enabled root Pickupable component starts with isPickupable set to true.",
+                                "Scannable" => "Has a matching entry in the game's scanner table. Unknown TechTypes are omitted.",
+                                "Interactive" => "Has an enabled component implementing the game's hand interaction interface.",
+                                "Scenery" | "Technical" => "Browsing classification from the game's prefab paths and extracted components.",
+                                _ => "Match this type in the object browser and biome inventory.",
+                            };
+                            if ui.checkbox(&mut checked, label).on_hover_text(help).changed() {
+                                if checked {
+                                    self.filters.selected.insert(key.into());
+                                } else {
+                                    self.filters.selected.remove(key);
+                                }
+                                self.dirty = true;
+                                self.inventory_layer = usize::MAX;
+                            }
+                        }
+                    });
+            });
+    }
+    pub(crate) fn biome_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(b) = self.selected_biome else {
+            ui.weak("Click a biome");
+            return;
+        };
+        ui.colored_label(color(b), &self.maps[self.layer].names[b]);
+        let mut categories: Vec<_> = self.biome_inventory[b]
+            .iter()
+            .map(|(kind, entries)| {
+                (
+                    *kind,
+                    entries
+                        .iter()
+                        .filter(|(_, row)| {
+                            row.entities
+                                .iter()
+                                .any(|i| self.filters.matches(&self.meta.types[*i]))
+                        })
+                        .map(|(name, row)| ObjectRow {
+                            name: name.clone(),
+                            ids: row
+                                .entities
+                                .iter()
+                                .copied()
+                                .filter(|i| self.filters.matches(&self.meta.types[*i]))
+                                .collect(),
+                            placed: row.placements,
+                            slots: row.slots,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        categories.sort_by_key(|(kind, _)| Kind::ALL.iter().position(|k| k == kind));
+        egui::ScrollArea::vertical()
+            .id_salt("biome_inventory")
+            .max_height(340.0)
+            .show(ui, |ui| {
+                for (kind, rows) in categories {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let ids = rows.iter().flat_map(|r| r.ids.iter().copied()).collect();
+                    self.category_rows(ui, kind, &rows, &ids, "biome", kind != Kind::Other);
+                }
+            });
+    }
+    pub(crate) fn site_name(&self, site: &overlays::Site) -> String {
+        if (self.names.show_techtype || self.names.show_techtype_id)
+            && let Some(entity) = self.meta.types.iter().find(|e| e.prefab == site.prefab)
+        {
+            self.names.label(entity)
+        } else {
+            site.name.clone()
+        }
+    }
+    pub(crate) fn tech_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Technical details")
+            .default_open(false)
+            .show(ui, |ui| {
+                if self.inspect_entity.is_none()
+                    && let Some(Pick::Site(i)) = self.pick
+                {
+                    let site = &self.overlays.sites[i];
+                    ui.strong(self.site_name(site));
+                    for (key, value) in &site.properties {
+                        ui.label(format!("{key}: {value}"));
+                    }
+                    if self.names.show_paths {ui.collapsing("Prefab", |ui| {
+                        ui.label(egui::RichText::new(&site.prefab).small().weak());
+                    });}
+                    return;
+                }
+                let inspected = match self.pick {
+                    Some(Pick::SaveObject(i)) => self.save_entity_indices.get(i).copied().flatten(),
+                    Some(Pick::SaveSlot(_)) => None,
+                    _ => self.inspect_entity,
+                };
+                let Some(i) = inspected else {
+                    ui.weak("Choose an object");
+                    return;
+                };
+                let variants: Vec<_> = self
+                    .groups
+                    .iter()
+                    .find(|(_, _, ids, _, _)| ids.contains(&i))
+                    .map(|(_, _, ids, _, _)| ids.clone())
+                    .unwrap_or_else(|| vec![i]);
+                let mut chosen = i;
+                if variants.len() > 1 {
+                    egui::ComboBox::from_id_salt("prefab_variant")
+                        .selected_text("Prefab variant")
+                        .show_ui(ui, |ui| {
+                            for (number,id) in variants.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    *id,
+                                    if self.names.show_prefab {self.meta.types[*id].prefab.rsplit('/').next().unwrap_or(&self.meta.types[*id].prefab).to_owned()} else {format!("Variant {}",number+1)},
+                                );
+                            }
+                        });
+                    self.inspect_entity = Some(chosen);
+                }
+                let e = &self.meta.types[chosen];
+                ui.strong(self.names.label(e));
+                ui.label(format!("Pickupable: {}", self.filters.pickupable(e))).on_hover_text("Serialized enabled root Pickupable default. Scripts, containment and inventory room can change whether pickup succeeds. Not extracted means prefab coverage is missing.");
+                let tech = self.names.tech_name(e).unwrap_or(&e.tech);
+                if !tech.is_empty() && (self.names.show_techtype || self.names.show_techtype_id) { ui.label(format!("TechType: {}", self.names.label(e))); }
+                let mut properties = BTreeMap::new();
+                for key in [
+                    self.tech_info["by_tech"].get(tech),
+                    self.tech_info["by_entity"].get(&e.id),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(values) = key.as_object() {
+                        for (key, value) in values {
+                            let display=identifiers::DisplayOptions {tech_name:self.names.show_techtype,tech_id:self.names.show_techtype_id,prefab_info:self.names.show_prefab,file_paths:self.names.show_paths};
+                            if !display.allows_field(key,value.as_str().unwrap_or("")) {continue;}
+                            if value.as_str().is_none_or(|value|!value.trim().is_empty()) { properties.insert(key, value); }
+                        }
+                    }
+                }
+                if properties.is_empty() {
+                    ui.weak("No additional extracted properties");
+                }
+                egui::Grid::new("tech_properties")
+                    .num_columns(2)
+                    .max_col_width(ui.available_width() * 0.47)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (key, value) in properties {
+                            let label = if key.contains("WaterParkCreatureData · ") {
+                                key.split(" · ").last().unwrap_or(key).to_string()
+                            } else {
+                                key.replace("FleeOnDamage · ", "Escape · ").replace(
+                                    "DropTool · Bleeder damage",
+                                    "Damage to attached bleeders",
+                                )
+                            };
+                            ui.label(label).on_hover_text(key);
+                            if let Some(text) = value.as_str() {
+                                ui.label(text);
+                            } else {
+                                ui.label(value.to_string());
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(site) = self.overlays.sites.iter().find(|site| site.prefab == e.prefab) {
+                    for (key, value) in &site.properties { ui.label(format!("{key}: {value}")); }
+                }
+                if self.names.show_prefab || self.names.show_paths {ui.collapsing("Prefab",|ui| {
+                    if self.names.show_paths {ui.label(egui::RichText::new(&e.prefab).small().weak());}
+                    if self.names.show_prefab {ui.label(egui::RichText::new(&e.id).small().weak());}
+                });}
+            });
+    }
+
+    // Dispatch by the picked source so inventories and properties stay with their actual owner.
+    pub(crate) fn details(&mut self, ui: &mut egui::Ui) {
+        if let Some(Pick::Site(i)) = self.pick {
+            let site = &self.overlays.sites[i];
+            ui.heading(self.site_name(site));
+            let [x, y, z] = site.position_xyz;
+            crate::ui_polish::coordinates(ui,[x,y,z]);
+            let key = site.visit_key();
+            let mut seen = self.visited.contains(&key);
+            if ui.checkbox(&mut seen, "Visited / collected").changed() {
+                if seen {
+                    self.visited.insert(key);
+                } else {
+                    self.visited.remove(&key);
+                }
+            }
+            if ui.button("Copy coordinates").clicked() {
+                ui.ctx().copy_text(format!("{x:.1} {y:.1} {z:.1}"));
+            }
+            if self.names.show_paths {
+                ui.collapsing("Game source", |ui| {
+                    ui.label(egui::RichText::new(&site.source).small().weak());
+                    ui.label(egui::RichText::new(&site.prefab).small().weak());
+                });
+            }
+            return;
+        }
+
+        if let Some(Pick::SaveObject(i)) = self.pick
+            && let Some(save) = &self.save
+            && let Some(object) = save["map_objects"].as_array().and_then(|v| v.get(i))
+        {
+            let entity = self
+                .save_entity_indices
+                .get(i)
+                .copied()
+                .flatten()
+                .map(|index| &self.meta.types[index]);
+            let raw_name = object["name"].as_str().unwrap_or_default();
+            let title = entity
+                .map(|entity| self.names.label(entity))
+                .unwrap_or_else(|| {
+                    if raw_name.is_empty()
+                        || raw_name == object["class_id"].as_str().unwrap_or_default()
+                    {
+                        "Unidentified saved object".to_owned()
+                    } else {
+                        raw_name.to_owned()
+                    }
+                });
+            ui.heading(&title);
+            if object["category"].as_str() != Some("Loaded Slots")
+                && !object["category"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(&title)
+            {
+                ui.label(object["category"].as_str().unwrap_or("Saved object"));
+            }
+            let p = &object["position"];
+            crate::ui_polish::coordinates(ui,[p[0].as_f64().unwrap_or_default() as f32,p[1].as_f64().unwrap_or_default() as f32,p[2].as_f64().unwrap_or_default() as f32]);
+            if object["category"].as_str() == Some("Player") {
+                if let Some(condition) = save["condition"].as_object() {
+                    ui.strong("Condition");
+                    for (name, value) in condition {
+                        if let Some(value) = value.as_f64() {
+                            ui.label(format!("{name}: {value:.1}"));
+                        }
+                    }
+                }
+                for (key, title) in [
+                    ("Player", "Player inventory"),
+                    ("Equipment", "Equipment"),
+                    ("Pending", "Pending items"),
+                ] {
+                    if let Some(items) = save["inventories"][key].as_array() {
+                        ui.strong(title);
+                        inventory_rows(ui, items);
+                    }
+                }
+            } else if let Some(items) = object["inventory"].as_array()
+                && (!items.is_empty()
+                    || object["category"].as_str() == Some("Storage")
+                    || object["object_kind"].as_str() == Some("Storage"))
+            {
+                ui.strong("Inventory");
+                if matches!(
+                    object["inventory_status"].as_str(),
+                    Some("unknown" | "partial")
+                ) {
+                    ui.label("Contents not fully available in this snapshot");
+                }
+                if !items.is_empty() || object["inventory_status"].as_str() != Some("unknown") {
+                    inventory_rows(ui, items);
+                }
+            }
+            if self.names.show_prefab {
+                ui.collapsing("Game identifiers", |ui| {
+                    if let Some(id) = object["id"].as_str() {
+                        ui.label(format!("Object ID: {id}"));
+                    }
+                    if let Some(id) = object["class_id"].as_str() {
+                        ui.label(format!("Prefab ID: {id}"));
+                    }
+                });
+            }
+            return;
+        }
+        if let Some(Pick::SaveSlot(i)) = self.pick
+            && let Some(slot) = self
+                .save
+                .as_ref()
+                .and_then(|v| v["slots"].as_array())
+                .and_then(|v| v.get(i))
+        {
+            ui.heading("Loaded possible slot");
+            ui.label(format!(
+                "Slot type {} · biome {}",
+                slot["slot_type"], slot["biome"]
+            ));
+            return;
+        }
+        let Some(pick) = self.pick else {
+            ui.label("Click a marker to inspect its coordinates and source.");
+            return;
+        };
+        let (pos, source, key) = match pick {
+            Pick::Site(_) | Pick::SaveObject(_) | Pick::SaveSlot(_) => {
+                unreachable!("Saved marker details handled above")
+            }
+            Pick::Object(i) => {
+                let p = self.objects[i];
+                ui.heading(self.names.label(&self.meta.types[p.entity]));
+                crate::ui_polish::badge(ui,"Placed object",crate::ui_polish::MUTED);
+                if self.names.show_paths {
+                    ui.label(
+                        egui::RichText::new(&self.meta.types[p.entity].prefab)
+                            .small()
+                            .weak(),
+                    );
+                }
+                (p.position, p.source, format!("object:{i}"))
+            }
+            Pick::Slot(i) => {
+                let s = self.slots[i];
+                ui.heading("Possible spawn slot");
+                ui.label(
+                    self.meta
+                        .slot_biomes
+                        .get(&s.biome.to_string())
+                        .cloned()
+                        .unwrap_or_else(|| s.biome.to_string()),
+                );
+                ui.label(format!(
+                    "Allowed types: {} · Density {:.3}",
+                    ["Small", "Medium", "Large", "Tall", "Creature"]
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| s.mask & (1 << i) != 0)
+                        .map(|(_, n)| *n)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    s.density
+                ));
+                (s.position, s.source, format!("slot:{i}"))
+            }
+        };
+        crate::ui_polish::coordinates(ui,pos);
+        let mut seen = self.visited.contains(&key);
+        if ui.checkbox(&mut seen, "Visited / collected").changed() {
+            if seen {
+                self.visited.insert(key);
+            } else {
+                self.visited.remove(&key);
+            }
+        }
+        if ui.button("Copy coordinates").clicked() {
+            ui.ctx()
+                .copy_text(format!("{:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]));
+        }
+        if self.names.show_paths {
+            ui.collapsing("Game source", |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Build18/{}", self.meta.sources[source]))
+                        .small()
+                        .weak(),
+                );
+            });
+        }
+        if let Pick::Slot(i) = pick {
+            let s = self.slots[i];
+            ui.separator();
+            ui.label(RichText::new("Possible contents").strong().color(GOLD));
+            ui.label(egui::RichText::new("Weights below are source weight ÷ slot density, before normalization and player-progress restrictions. These are possibilities, not guaranteed objects.").small().weak());
+            if let Some(candidates) = self.meta.candidates.get(&s.biome.to_string()) {
+                for c in candidates.iter().filter(|c| eligible(c, &s)) {
+                    if ui
+                        .selectable_label(
+                            self.inspect_entity == Some(c.entity),
+                            format!(
+                                "{} ×{} · weight {:.4}",
+                                self.names.label(&self.meta.types[c.entity]),
+                                c.count,
+                                c.weight / s.density
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.inspect_entity = Some(c.entity);
+                    }
+                }
+            }
+        }
+    }
+}
+impl eframe::App for Atlas {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(path) = state_path() {
+            persistence::save(&path.with_file_name("markers.json"), &self.pins);
+            persistence::save(&path, &self.visited);
+        }
+    }
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.interface(ctx);
+    }
+}

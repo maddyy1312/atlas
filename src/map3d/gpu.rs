@@ -1,0 +1,1271 @@
+//! OpenGL resources, shaders and drawing.
+use super::*;
+pub(crate) struct RenderOptions<'a> {
+    pub(crate) eye: V3,
+    pub(crate) target: V3,
+    pub(crate) opening: f32,
+    pub(crate) biome: bool,
+    pub(crate) relief: bool,
+    pub(crate) terrain: bool,
+    pub(crate) terrain_colours: bool,
+    pub(crate) range: [f32; 2],
+    pub(crate) scene: &'a Scene,
+    pub(crate) pick: Option<(Pick, [i32; 2], f32)>,
+    pub(crate) cursor: Option<[i32; 2]>,
+    pub(crate) clicked: bool,
+    pub(crate) focus: bool,
+}
+/// Tiny shared shader for depth-tested markers and geographic overlay lines.
+/// Resolve weighted terrain layers before rendering ordinary objects. Equal-depth
+/// duplicate triangles can contribute more than once; normalize their weights in
+/// a floating-point target instead of clipping their RGB sum to white.
+pub(crate) fn terrain_resolve_program(gl: &glow::Context, header: &str) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        for (kind, body) in [
+            (
+                glow::VERTEX_SHADER,
+                "void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}",
+            ),
+            (
+                glow::FRAGMENT_SHADER,
+                "uniform sampler2D u_accum;out vec4 out_color;void main(){vec4 c=texelFetch(u_accum,ivec2(gl_FragCoord.xy),0);out_color=vec4(c.rgb/max(c.a,1e-20),1.0);}",
+            ),
+        ] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, &format!("{header}{body}"));
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let e = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                return Err(e);
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let e = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            return Err(e);
+        }
+        Ok(program)
+    }
+}
+
+/// Resolve shader names once. Authored facilities contain thousands of batches;
+/// querying the GL driver for each uniform on every draw stalls camera frames.
+pub(crate) struct AuthoredUniforms {
+    pub(crate) biome: Option<glow::UniformLocation>,
+    pub(crate) floor_view: Option<glow::UniformLocation>,
+    pub(crate) cut: Option<glow::UniformLocation>,
+    pub(crate) opening: Option<glow::UniformLocation>,
+    pub(crate) range: Option<glow::UniformLocation>,
+    pub(crate) texture: Option<glow::UniformLocation>,
+    pub(crate) alpha_mode: Option<glow::UniformLocation>,
+    pub(crate) alpha_cutoff: Option<glow::UniformLocation>,
+    pub(crate) premultiply: Option<glow::UniformLocation>,
+    pub(crate) textured: Option<glow::UniformLocation>,
+    pub(crate) tint: Option<glow::UniformLocation>,
+}
+impl AuthoredUniforms {
+    pub(crate) fn new(gl: &glow::Context, program: glow::Program) -> Self {
+        unsafe {
+            Self {
+                biome: gl.get_uniform_location(program, "u_biome"),
+                floor_view: gl.get_uniform_location(program, "u_floor_view"),
+                cut: gl.get_uniform_location(program, "u_cut"),
+                opening: gl.get_uniform_location(program, "u_opening"),
+                range: gl.get_uniform_location(program, "u_range"),
+                texture: gl.get_uniform_location(program, "u_texture"),
+                alpha_mode: gl.get_uniform_location(program, "u_alpha_mode"),
+                alpha_cutoff: gl.get_uniform_location(program, "u_alpha_cutoff"),
+                premultiply: gl.get_uniform_location(program, "u_premultiply"),
+                textured: gl.get_uniform_location(program, "u_textured"),
+                tint: gl.get_uniform_location(program, "u_tint"),
+            }
+        }
+    }
+}
+pub(crate) struct Gpu {
+    pub(crate) export_pass: bool,
+    pub(crate) export_clear: bool,
+    pub(crate) full_detail: bool,
+    pub(crate) bounds: [f32; 6],
+    pub(crate) tiles: Vec<DetailGeometry>,
+    pub(crate) export_tiles: std::collections::VecDeque<DetailGeometry>,
+    pub(crate) program: glow::Program,
+    pub(crate) authored_uniforms: AuthoredUniforms,
+    pub(crate) vao: glow::VertexArray,
+    pub(crate) vertices: glow::Buffer,
+    pub(crate) indices: glow::Buffer,
+    pub(crate) framebuffer: glow::Framebuffer,
+    pub(crate) color: glow::Texture,
+    pub(crate) resolved: glow::Framebuffer,
+    pub(crate) resolved_color: glow::Texture,
+    pub(crate) resolve_program: glow::Program,
+    pub(crate) resolve_vao: glow::VertexArray,
+    pub(crate) depth: glow::Renderbuffer,
+    pub(crate) count: i32,
+    pub(crate) size: [i32; 2],
+    pub(crate) alive: bool,
+    pub(crate) colors: glow::Buffer,
+    pub(crate) marker_program: glow::Program,
+    pub(crate) marker_vao: glow::VertexArray,
+    pub(crate) marker_buffer: glow::Buffer,
+    pub(crate) hit: Hit,
+    pub(crate) source_positions: Vec<V3>,
+    pub(crate) source_indices: Vec<u32>,
+    pub(crate) view_key: Option<ViewKey>,
+    pub(crate) view_bounds: Option<[f32; 6]>,
+    pub(crate) surface: Option<GpuSurface>,
+    pub(crate) terrain_colours: Option<terrain_colours::Gpu>,
+    pub(crate) top_down: bool,
+    pub(crate) floor_clip: glow::Texture,
+    pub(crate) floor_clip_enabled: bool,
+    pub(crate) floor_origin: [f32; 2],
+    pub(crate) floor_span: f32,
+    pub(crate) aurora: [Option<Box<Gpu>>; 2],
+    pub(crate) structures: std::collections::HashMap<String, Box<Gpu>>,
+    pub(crate) model_textures: std::collections::HashMap<String, glow::Texture>,
+}
+impl Gpu {
+    pub(crate) fn attach_terrain(
+        &mut self,
+        gl: &glow::Context,
+        data: terrain_colours::Data,
+    ) -> Result<(), String> {
+        unsafe {
+            gl.bind_vertex_array(Some(self.vao));
+        }
+        self.terrain_colours = Some(terrain_colours::Gpu::new(gl, data)?);
+        unsafe {
+            gl.bind_vertex_array(None);
+        }
+        self.view_key = None;
+        Ok(())
+    }
+    pub(crate) fn attach_surface(&mut self, gl: &glow::Context, surface: ModelSurface) -> Result<(), String> {
+        self.attach_surface_cached(gl, surface, None)
+    }
+    pub(crate) fn attach_surface_cached(
+        &mut self,
+        gl: &glow::Context,
+        surface: ModelSurface,
+        mut shared: Option<&mut std::collections::HashMap<String, glow::Texture>>,
+    ) -> Result<(), String> {
+        let shared_textures = shared.is_some();
+        unsafe {
+            let buffer = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &surface.uv_bytes, glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(3);
+            gl.vertex_attrib_pointer_f32(3, 2, glow::FLOAT, false, 8, 0);
+            gl.bind_vertex_array(None);
+            let mut materials = vec![];
+            let mut local = std::collections::HashMap::new();
+            let uploaded = shared.as_deref_mut().unwrap_or(&mut local);
+            for mut m in surface.materials {
+                // Older imports retained these names but not shader visibility.
+                // Hide technical render passes immediately; refreshed imports
+                // also remove them from geometry and cached 2D projections.
+                let name = m.material_name.to_ascii_lowercase();
+                let shader = m.shader_name.to_ascii_lowercase();
+                m.policy.hidden |= name == "depthonly"
+                    || name.starts_with("x_atmolight_")
+                    || name.contains("shadowcaster")
+                    || shader.contains("depthonly")
+                    || shader.contains("fakevolumetriclight");
+                if let Some(texture) = m
+                    .texture
+                    .as_ref()
+                    .and_then(|name| uploaded.get(name))
+                    .copied()
+                {
+                    materials.push((Some(texture), m.color, m.policy));
+                    continue;
+                }
+                let texture = if let Some(pixels) = m.pixels {
+                    let texture = gl.create_texture()?;
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGBA as i32,
+                        pixels.width() as i32,
+                        pixels.height() as i32,
+                        0,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(pixels.as_raw())),
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_MIN_FILTER,
+                        glow::LINEAR as i32,
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_MAG_FILTER,
+                        glow::LINEAR as i32,
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_WRAP_S,
+                        glow::REPEAT as i32,
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D,
+                        glow::TEXTURE_WRAP_T,
+                        glow::REPEAT as i32,
+                    );
+                    Some(texture)
+                } else {
+                    None
+                };
+                if let (Some(name), Some(texture)) = (&m.texture, texture) {
+                    uploaded.insert(name.clone(), texture);
+                }
+                materials.push((texture, m.color, m.policy));
+            }
+            self.surface = Some(GpuSurface {
+                shared_textures,
+                buffer,
+                materials,
+                batches: surface.batches,
+            });
+        }
+        Ok(())
+    }
+    pub(crate) fn new(gl: &glow::Context, mesh: &Mesh, atlas: Option<&Atlas>) -> Result<Self, String> {
+        unsafe {
+            let version = egui_glow::ShaderVersion::get(gl);
+            if !version.is_new_shader_interface() {
+                return Err("The 3D map requires OpenGL 3 or newer.".into());
+            }
+            let header = format!(
+                "{}{}",
+                version.version_declaration(),
+                if version.is_embedded() {
+                    "precision highp float;\n"
+                } else {
+                    ""
+                }
+            );
+            let sources = [
+                (
+                    glow::VERTEX_SHADER,
+                    "in float a_type; uniform float u_material; out float v_material_weight; out float v_material_known; in vec3 a_pos; in vec3 a_normal; in vec3 a_color; in vec2 a_uv; out vec2 v_uv; uniform mat4 u_matrix; uniform vec3 u_eye; uniform float u_coverage_bias; uniform float u_coverage_top; out vec3 v_pos; out vec3 v_normal; out vec3 v_color; void main(){v_material_known=a_type>0.5?1.0:0.0;v_material_weight=abs(a_type-u_material)<0.5?1.0:0.0;v_uv=a_uv;v_pos=a_pos;v_normal=a_normal;v_color=a_color;gl_Position=u_matrix*vec4(a_pos,1.0);if(u_coverage_bias>0.0){vec3 direction=u_coverage_top>0.5?vec3(0.0,1.0,0.0):normalize(u_eye-a_pos);vec4 shifted=u_matrix*vec4(a_pos+direction*u_coverage_bias,1.0);gl_Position.z=shifted.w>0.0?shifted.z/shifted.w*gl_Position.w:-gl_Position.w;}}",
+                ),
+                (
+                    glow::FRAGMENT_SHADER,
+                    "uniform sampler2D u_floor_clip; uniform float u_floor_view; uniform vec2 u_floor_origin; uniform float u_floor_span; in float v_material_weight; in float v_material_known; uniform sampler2D u_cap_texture; uniform vec2 u_has_terrain_tex; uniform vec2 u_side_scale; uniform vec2 u_cap_scale; uniform vec2 u_side_offset; uniform vec2 u_cap_offset; uniform vec4 u_side_color; uniform vec4 u_cap_color; uniform vec2 u_cap_edge; uniform vec3 u_cap_params; in vec2 v_uv; uniform sampler2D u_texture; uniform float u_textured; uniform float u_alpha_mode;uniform float u_alpha_cutoff;uniform float u_premultiply; uniform vec4 u_tint; in vec3 v_pos; in vec3 v_normal; in vec3 v_color; uniform float u_cut; uniform vec3 u_eye; uniform vec3 u_target; uniform float u_opening; uniform float u_biome; uniform float u_relief; uniform vec2 u_range; out vec4 out_color; vec4 terrain_sample(vec3 n){vec3 w=pow(abs(n),vec3(2.0*u_cap_params.z));w/=max(dot(w,vec3(1.0)),0.0001);vec4 sx=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yz*u_side_scale+u_side_offset):vec4(1.0);vec4 sz=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.yx*u_side_scale+u_side_offset):vec4(1.0);vec4 sy=u_has_terrain_tex.x>0.5?texture(u_texture,v_pos.xz*u_side_scale+u_side_offset):vec4(1.0);vec4 side=(sx*w.x+sy*w.y+sz*w.z)*u_side_color;vec4 cap=(u_has_terrain_tex.y>0.5?texture(u_cap_texture,v_pos.xz*u_cap_scale+u_cap_offset):vec4(1.0));float cap_alpha=cap.a;cap*=u_cap_color;float cw=u_cap_params.x< -1.5?0.0:(u_cap_params.x<0.0?smoothstep(u_cap_edge.x-u_cap_edge.y,u_cap_edge.x+u_cap_edge.y,n.y):1.0-clamp((clamp(1.0-(n.y+u_cap_params.y)*u_cap_params.x-cap_alpha,-1.0,1.0)+u_cap_edge.y)/(2.0*u_cap_edge.y),0.0,1.0));side.a=1.0;cap.a=1.0;return mix(side,cap,cw);} void main(){if(u_textured>1.5&&v_material_known<0.000001)discard;if(u_floor_view>0.5){vec2 uv=(v_pos.xz-u_floor_origin)/u_floor_span;if(any(lessThan(uv,vec2(0.0)))||any(greaterThanEqual(uv,vec2(1.0))))discard;float limit=texture(u_floor_clip,uv).r;if(limit< -9999.0||v_pos.y>limit)discard;}if(v_pos.y>u_cut || v_pos.y<u_range.x || v_pos.y>u_range.y)discard; vec3 axis=normalize(u_eye-u_target); vec3 rel=v_pos-u_target; float along=dot(rel,axis); if(u_opening>0.0 && along>8.0 && along<length(u_eye-u_target) && length(rel-axis*along)<u_opening)discard; vec3 n=v_normal/max(length(v_normal),0.0001);if(!gl_FrontFacing)n=-n;float light=0.48+0.52*max(dot(n,normalize(vec3(-0.5,1.0,0.4))),0.0);vec3 base=mix(vec3(0.68,0.78,0.80),v_color,u_biome);vec4 albedo=u_textured>2.5?vec4(0.0,0.0,0.0,1.0):(u_textured>1.5?terrain_sample(v_normal/max(length(v_normal),0.0001)):(u_textured>0.5?texture(u_texture,v_uv)*u_tint:(u_textured> -0.5?vec4(base,1.0):u_tint)));if(u_textured<1.5){if(u_alpha_mode<0.5)albedo.a=1.0;else if(u_alpha_mode<1.5){if(albedo.a<u_alpha_cutoff)discard;albedo.a=1.0;}else{if(albedo.a<0.001)discard;if(u_premultiply>0.5)albedo.rgb*=albedo.a;}}if(u_textured>1.5&&u_textured<2.5){albedo.rgb=mix(albedo.rgb,albedo.rgb*0.55+v_color*0.45,u_biome*0.6);}out_color=vec4(albedo.rgb*mix(1.0,light,u_relief)*(u_textured>1.5&&u_textured<2.5?v_material_weight:1.0),u_textured>2.5?0.0:(u_textured>1.5?v_material_weight:albedo.a));}",
+                ),
+            ];
+            let program = gl.create_program()?;
+            let mut shaders = vec![];
+            for (kind, source) in sources {
+                let shader = gl.create_shader(kind)?;
+                gl.shader_source(shader, &format!("{header}{source}"));
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    let error = gl.get_shader_info_log(shader);
+                    gl.delete_shader(shader);
+                    for s in shaders {
+                        gl.delete_shader(s);
+                    }
+                    gl.delete_program(program);
+                    return Err(error);
+                }
+                gl.attach_shader(program, shader);
+                shaders.push(shader);
+            }
+            gl.bind_attrib_location(program, 0, "a_pos");
+            gl.bind_attrib_location(program, 1, "a_normal");
+            gl.bind_attrib_location(program, 2, "a_color");
+            gl.bind_attrib_location(program, 3, "a_uv");
+            gl.bind_attrib_location(program, 4, "a_type");
+            gl.link_program(program);
+            for shader in shaders {
+                gl.detach_shader(program, shader);
+                gl.delete_shader(shader);
+            }
+            if !gl.get_program_link_status(program) {
+                let error = gl.get_program_info_log(program);
+                gl.delete_program(program);
+                return Err(error);
+            }
+            let vao = gl.create_vertex_array()?;
+            let vertices = gl.create_buffer()?;
+            let indices = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &mesh.vertices, glow::STATIC_DRAW);
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &mesh.indices, glow::STATIC_DRAW);
+            for (attribute, offset) in [(0, 0), (1, 12)] {
+                gl.enable_vertex_attrib_array(attribute);
+                gl.vertex_attrib_pointer_f32(attribute, 3, glow::FLOAT, false, 24, offset);
+            }
+            let colors = gl.create_buffer()?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(colors));
+            let mut bytes = Vec::with_capacity(mesh.vertices.len() / 2);
+            for vertex in mesh.vertices.as_chunks::<24>().0 {
+                let p = std::array::from_fn(|i| {
+                    f32::from_ne_bytes(vertex[i * 4..i * 4 + 4].try_into().unwrap())
+                });
+                let c = atlas
+                    .map(|a| biome_color(a, p))
+                    .unwrap_or([0.65, 0.79, 0.82]);
+                for v in c {
+                    bytes.extend_from_slice(&v.to_ne_bytes());
+                }
+            }
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(2);
+            gl.vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, 12, 0);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            let floor_clip = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(floor_clip));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R32F as i32,
+                1,
+                1,
+                0,
+                glow::RED,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(&10000.0f32.to_ne_bytes())),
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::NEAREST as i32,
+            );
+            let marker_program = marker_program(gl, &header)?;
+            let marker_vao = gl.create_vertex_array()?;
+            let marker_buffer = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(marker_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(marker_buffer));
+            for (a, n, offset) in [(0, 3, 0), (1, 3, 12), (2, 1, 24)] {
+                gl.enable_vertex_attrib_array(a);
+                gl.vertex_attrib_pointer_f32(a, n, glow::FLOAT, false, 28, offset);
+            }
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            Ok(Self {
+                aurora: [None, None],
+                structures: Default::default(),
+                model_textures: Default::default(),
+                export_pass: false,
+                export_clear: true,
+                bounds: mesh.bounds,
+                full_detail: false,
+                tiles: Vec::new(),
+                export_tiles: Default::default(),
+                program,
+                authored_uniforms: AuthoredUniforms::new(gl, program),
+                vao,
+                vertices,
+                indices,
+                framebuffer: gl.create_framebuffer()?,
+                color: gl.create_texture()?,
+                resolved: gl.create_framebuffer()?,
+                resolved_color: gl.create_texture()?,
+                resolve_program: terrain_resolve_program(gl, &header)?,
+                resolve_vao: gl.create_vertex_array()?,
+                depth: gl.create_renderbuffer()?,
+                count: mesh.count,
+                size: [0, 0],
+                alive: true,
+                colors,
+                marker_program,
+                marker_vao,
+                marker_buffer,
+                hit: Hit::default(),
+                source_positions: mesh
+                    .vertices
+                    .as_chunks::<24>()
+                    .0
+                    .iter()
+                    .map(|v| {
+                        std::array::from_fn(|i| {
+                            f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
+                        })
+                    })
+                    .collect(),
+                source_indices: mesh
+                    .indices
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|v| u32::from_ne_bytes(*v))
+                    .collect(),
+                view_key: None,
+                view_bounds: None,
+                surface: None,
+                terrain_colours: None,
+                top_down: false,
+                floor_clip,
+                floor_clip_enabled: false,
+                floor_origin: [0.0; 2],
+                floor_span: 4096.0,
+            })
+        }
+    }
+    /// Rebuild only the element buffer on a mode change. Geometry and colours stay uploaded.
+    pub(crate) fn set_view(&mut self, gl: &glow::Context, atlas: &Atlas) {
+        let key = ViewKey::of(atlas);
+        if self.view_key == Some(key) {
+            return;
+        }
+        self.floor_clip_enabled = self.top_down && atlas.layer >= 2;
+        self.floor_origin = [atlas.meta.origin[0], atlas.meta.origin[2]];
+        self.floor_span = atlas.meta.world_size;
+        if self.floor_clip_enabled {
+            let cuts: Vec<u8> = atlas.maps[atlas.layer]
+                .heights
+                .iter()
+                .enumerate()
+                .flat_map(|(i, h)| {
+                    let cut = atlas.cave_intervals.floor_cut(i, *h);
+                    // Finite sentinel avoids driver-specific NaN texture handling.
+                    (if cut.is_finite() { cut } else { -10000.0 }).to_ne_bytes()
+                })
+                .collect();
+            unsafe {
+                gl.active_texture(glow::TEXTURE2);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.floor_clip));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R32F as i32,
+                    atlas.meta.width as i32,
+                    atlas.meta.height as i32,
+                    0,
+                    glow::RED,
+                    glow::FLOAT,
+                    glow::PixelUnpackData::Slice(Some(&cuts)),
+                );
+                for axis in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, axis, glow::NEAREST as i32);
+                }
+                for axis in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, axis, glow::CLAMP_TO_EDGE as i32);
+                }
+                gl.active_texture(glow::TEXTURE0);
+            }
+        }
+        let visible: Vec<bool> = self
+            .source_positions
+            .iter()
+            .map(|p| terrain_in_view(atlas, *p) && (!self.top_down || top_down_in_view(atlas, *p)))
+            .collect();
+        let mut bounds = [f32::INFINITY; 6];
+        bounds[3..].fill(f32::NEG_INFINITY);
+        let mut any = false;
+        for (p, visible) in self.source_positions.iter().zip(&visible) {
+            if *visible {
+                any = true;
+                for i in 0..3 {
+                    bounds[i] = bounds[i].min(p[i]);
+                    bounds[i + 3] = bounds[i + 3].max(p[i]);
+                }
+            }
+        }
+        self.view_bounds = any.then_some(bounds);
+        let mut indices = Vec::with_capacity(self.source_indices.len() * 2);
+        for face in self.source_indices.as_chunks::<3>().0 {
+            // Majority membership retains boundary triangles without unrelated overburden.
+            if face.iter().filter(|i| visible[**i as usize]).count() >= 2 {
+                for id in face {
+                    indices.extend_from_slice(&id.to_ne_bytes());
+                }
+            }
+        }
+        self.count = (indices.len() / 4) as i32;
+        unsafe {
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &indices, glow::STATIC_DRAW);
+            if let Some(colours) = &mut self.terrain_colours {
+                colours.update(
+                    gl,
+                    self.source_indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .copied()
+                        .filter(|f| f.iter().filter(|i| visible[**i as usize]).count() >= 2),
+                );
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+            }
+            gl.bind_vertex_array(None);
+        }
+        self.view_key = Some(key);
+    }
+    pub(crate) fn resolve_terrain(&self, gl: &glow::Context) {
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.resolved));
+            // The hidden worker's egui pass may have changed the viewport since
+            // the last source mesh was drawn into this output block.
+            gl.viewport(0, 0, self.size[0], self.size[1]);
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::STENCIL_TEST);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.color_mask(true, true, true, true);
+            gl.use_program(Some(self.resolve_program));
+            gl.bind_vertex_array(Some(self.resolve_vao));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
+            gl.uniform_1_i32(
+                gl.get_uniform_location(self.resolve_program, "u_accum")
+                    .as_ref(),
+                0,
+            );
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+    }
+    /// Draw an already uploaded static object into the terrain framebuffer/depth.
+    pub(crate) fn draw_authored(
+        gl: &glow::Context,
+        uniforms: &AuthoredUniforms,
+        model: &Gpu,
+        eye: V3,
+        transparent: bool,
+        matrix: [f32; 16],
+    ) {
+        let Some(surface) = &model.surface else {
+            return;
+        };
+        unsafe {
+            for (location, value) in [
+                (uniforms.biome.as_ref(), 0.),
+                (uniforms.floor_view.as_ref(), 0.),
+                (uniforms.cut.as_ref(), 10000.),
+                (uniforms.opening.as_ref(), 0.),
+            ] {
+                gl.uniform_1_f32(location, value);
+            }
+            gl.uniform_2_f32_slice(uniforms.range.as_ref(), &[-10000., 10000.]);
+            gl.disable(glow::CULL_FACE);
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(uniforms.texture.as_ref(), 0);
+            gl.bind_vertex_array(Some(model.vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(model.indices));
+            let visibility = LoadPriority {
+                focus: eye,
+                radius: f32::INFINITY,
+                top_down: false,
+                matrix: Some(matrix),
+            };
+            let mut batches: Vec<_> = surface
+                .batches
+                .iter()
+                .filter(|b| {
+                    visibility.visible(b.bounds)
+                        && !surface.materials[b.material].2.hidden
+                        && (surface.materials[b.material].2.alpha_mode == 2) == transparent
+                })
+                .collect();
+            if transparent {
+                batches.sort_by(|a, b| {
+                    dot(sub(b.center, eye), sub(b.center, eye))
+                        .total_cmp(&dot(sub(a.center, eye), sub(a.center, eye)))
+                });
+            }
+            gl.depth_func(if transparent {
+                glow::LEQUAL
+            } else {
+                glow::LESS
+            });
+            for batch in batches {
+                let (texture, tint, policy) = &surface.materials[batch.material];
+                gl.uniform_1_f32(uniforms.alpha_mode.as_ref(), policy.alpha_mode as f32);
+                gl.uniform_1_f32(uniforms.alpha_cutoff.as_ref(), policy.cutoff);
+                gl.uniform_1_f32(
+                    uniforms.premultiply.as_ref(),
+                    if policy.premultiply { 1. } else { 0. },
+                );
+                if transparent {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func_separate(
+                        blend_factor(policy.blend_src),
+                        blend_factor(policy.blend_dst),
+                        glow::ONE,
+                        glow::ONE_MINUS_SRC_ALPHA,
+                    );
+                } else {
+                    gl.disable(glow::BLEND);
+                }
+                gl.depth_mask(policy.depth_write);
+                gl.bind_texture(glow::TEXTURE_2D, *texture);
+                gl.uniform_1_f32(
+                    uniforms.textured.as_ref(),
+                    if texture.is_some() { 1. } else { -1. },
+                );
+                gl.uniform_4_f32_slice(uniforms.tint.as_ref(), tint);
+                gl.draw_elements(
+                    glow::TRIANGLES,
+                    batch.count,
+                    glow::UNSIGNED_INT,
+                    batch.start * 4,
+                );
+            }
+            gl.depth_mask(true);
+            gl.depth_func(glow::LESS);
+            gl.disable(glow::BLEND);
+            gl.uniform_1_f32(uniforms.alpha_mode.as_ref(), 0.);
+            gl.uniform_1_f32(uniforms.premultiply.as_ref(), 0.);
+        }
+    }
+    pub(crate) fn paint(
+        &mut self,
+        gl: &glow::Context,
+        destination: Option<glow::Framebuffer>,
+        info: egui::PaintCallbackInfo,
+        matrix: [f32; 16],
+        cut: f32,
+        options: RenderOptions<'_>,
+    ) {
+        unsafe {
+            if !self.alive {
+                return;
+            }
+            let viewport = info.viewport_in_pixels();
+            let w = viewport.width_px;
+            let h = viewport.height_px;
+            if w <= 0 || h <= 0 {
+                return;
+            }
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            if self.size != [w, h] {
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA32F as i32,
+                    w,
+                    h,
+                    0,
+                    glow::RGBA,
+                    glow::FLOAT,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(self.color),
+                    0,
+                );
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth));
+                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, w, h);
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::DEPTH_STENCIL_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    Some(self.depth),
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.resolved));
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.resolved_color));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w,
+                    h,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(self.resolved_color),
+                    0,
+                );
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::DEPTH_STENCIL_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    Some(self.depth),
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+                self.size = [w, h];
+            }
+            gl.viewport(0, 0, w, h);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::CULL_FACE);
+            gl.front_face(glow::CW);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_mask(true);
+            gl.depth_func(glow::LESS);
+            gl.clear_color(0.02, 0.07, 0.10, 1.0);
+            gl.clear_depth_f32(1.0);
+            gl.disable(glow::STENCIL_TEST);
+            gl.stencil_mask(0xff);
+            gl.clear_stencil(0);
+            if !self.export_pass || self.export_clear {
+                gl.clear(
+                    glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT,
+                );
+            }
+            gl.use_program(Some(self.program));
+            gl.uniform_matrix_4_f32_slice(
+                gl.get_uniform_location(self.program, "u_matrix").as_ref(),
+                false,
+                &matrix,
+            );
+            gl.uniform_1_f32(gl.get_uniform_location(self.program, "u_cut").as_ref(), cut);
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_coverage_bias")
+                    .as_ref(),
+                0.,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_coverage_top")
+                    .as_ref(),
+                if self.top_down { 1. } else { 0. },
+            );
+            gl.uniform_3_f32_slice(
+                gl.get_uniform_location(self.program, "u_eye").as_ref(),
+                &options.eye,
+            );
+            gl.uniform_3_f32_slice(
+                gl.get_uniform_location(self.program, "u_target").as_ref(),
+                &options.target,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_opening").as_ref(),
+                options.opening,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_biome").as_ref(),
+                if options.biome { 1.0 } else { 0.0 },
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_relief").as_ref(),
+                if options.relief { 1.0 } else { 0.0 },
+            );
+            gl.uniform_2_f32_slice(
+                gl.get_uniform_location(self.program, "u_range").as_ref(),
+                &options.range,
+            );
+            gl.uniform_1_i32(
+                gl.get_uniform_location(self.program, "u_floor_clip")
+                    .as_ref(),
+                2,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_floor_view")
+                    .as_ref(),
+                if self.floor_clip_enabled { 1.0 } else { 0.0 },
+            );
+            gl.uniform_2_f32_slice(
+                gl.get_uniform_location(self.program, "u_floor_origin")
+                    .as_ref(),
+                &self.floor_origin,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.program, "u_floor_span")
+                    .as_ref(),
+                self.floor_span,
+            );
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.floor_clip));
+            gl.active_texture(glow::TEXTURE0);
+            let visibility = LoadPriority {
+                focus: options.eye,
+                radius: f32::INFINITY,
+                top_down: self.top_down,
+                matrix: Some(matrix),
+            };
+            let mut visible_tiles: Vec<_> = self
+                .tiles
+                .iter()
+                .filter(|tile| visibility.visible(tile.bounds))
+                .collect();
+            let distance = |tile: &DetailGeometry| {
+                (0..3)
+                    .map(|i| {
+                        (options.eye[i] - options.eye[i].clamp(tile.bounds[i], tile.bounds[i + 3]))
+                            .powi(2)
+                    })
+                    .sum::<f32>()
+            };
+            visible_tiles.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            if options.terrain && !self.full_detail && !visible_tiles.is_empty() {
+                // First measure the overview depth. A deeply buried fine chunk
+                // must not remove a surface that lies in front of it.
+                gl.color_mask(false, false, false, false);
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                    0.,
+                );
+                gl.bind_vertex_array(Some(self.vao));
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+                gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
+                // Mark actual fine coverage close to that depth. The 16 m tolerance
+                // bridges the 8 m overview's displacement without exposing caves
+                // behind opaque ground. Only clip-space depth is biased; XY is exact.
+                gl.enable(glow::STENCIL_TEST);
+                gl.stencil_func(glow::ALWAYS, 1, 0xff);
+                gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
+                gl.depth_mask(false);
+                gl.depth_func(glow::LEQUAL);
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_coverage_bias")
+                        .as_ref(),
+                    16.,
+                );
+                for tile in &visible_tiles {
+                    gl.bind_vertex_array(Some(tile.vao));
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(tile.buffers[1]));
+                    gl.draw_elements(glow::TRIANGLES, tile.count, glow::UNSIGNED_INT, 0);
+                }
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_coverage_bias")
+                        .as_ref(),
+                    0.,
+                );
+                gl.depth_mask(true);
+                gl.depth_func(glow::LESS);
+                gl.color_mask(true, true, true, true);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+                gl.stencil_mask(0);
+                gl.stencil_func(glow::EQUAL, 0, 0xff);
+                gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
+            }
+            gl.bind_vertex_array(Some(self.vao));
+            if options.terrain && !self.full_detail {
+                if self.surface.is_some() {
+                    Self::draw_authored(
+                        gl,
+                        &self.authored_uniforms,
+                        self,
+                        options.eye,
+                        false,
+                        matrix,
+                    );
+                    Self::draw_authored(
+                        gl,
+                        &self.authored_uniforms,
+                        self,
+                        options.eye,
+                        true,
+                        matrix,
+                    );
+                } else if let Some(colours) = self
+                    .terrain_colours
+                    .as_ref()
+                    .filter(|_| options.terrain_colours)
+                {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+                    colours.bind_fallback(gl, self.program);
+                    gl.uniform_1_f32(
+                        gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                        3.0,
+                    );
+                    gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
+                    gl.depth_mask(false);
+                    gl.depth_func(glow::EQUAL);
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::ONE, glow::ONE);
+                    colours.draw(gl, self.program);
+                    gl.disable(glow::BLEND);
+                    gl.depth_mask(true);
+                    gl.depth_func(glow::LESS);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+                } else {
+                    gl.uniform_1_f32(
+                        gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                        0.0,
+                    );
+                    gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
+                }
+            }
+            gl.disable(glow::STENCIL_TEST);
+            gl.stencil_mask(0xff);
+            if options.terrain {
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                    0.0,
+                );
+                for tile in &visible_tiles {
+                    gl.bind_vertex_array(Some(tile.vao));
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(tile.buffers[1]));
+                    if let Some(c) = tile.colours.as_ref().filter(|_| options.terrain_colours) {
+                        c.bind_fallback(gl, self.program);
+                        gl.uniform_1_f32(
+                            gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                            3.0,
+                        );
+                        gl.draw_elements(glow::TRIANGLES, tile.count, glow::UNSIGNED_INT, 0);
+                        gl.depth_mask(false);
+                        gl.depth_func(glow::EQUAL);
+                        gl.enable(glow::BLEND);
+                        gl.blend_func(glow::ONE, glow::ONE);
+                        c.draw(gl, self.program);
+                        gl.disable(glow::BLEND);
+                        gl.depth_mask(true);
+                        gl.depth_func(glow::LESS);
+                    } else {
+                        gl.uniform_1_f32(
+                            gl.get_uniform_location(self.program, "u_textured").as_ref(),
+                            0.0,
+                        );
+                        gl.draw_elements(glow::TRIANGLES, tile.count, glow::UNSIGNED_INT, 0);
+                    }
+                }
+                gl.bind_vertex_array(Some(self.vao));
+            }
+            if !self.export_pass {
+                self.resolve_terrain(gl);
+                gl.use_program(Some(self.program));
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_mask(true);
+                gl.depth_func(glow::LESS);
+            }
+            let mut authored = Vec::new();
+            if let Some(state) = options.scene.aurora {
+                if let Some(model) = &self.aurora[usize::from(state)] {
+                    authored.push(model.as_ref());
+                }
+            }
+            for id in &options.scene.structures {
+                if let Some(model) = self
+                    .structures
+                    .get(id)
+                    .filter(|m| visibility.visible(m.bounds))
+                {
+                    authored.push(model.as_ref());
+                }
+            }
+            for model in &authored {
+                Self::draw_authored(
+                    gl,
+                    &self.authored_uniforms,
+                    model,
+                    options.eye,
+                    false,
+                    matrix,
+                );
+            }
+            let distance = |model: &Gpu| {
+                let center = std::array::from_fn(|i| (model.bounds[i] + model.bounds[i + 3]) * 0.5);
+                dot(sub(center, options.eye), sub(center, options.eye))
+            };
+            authored.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
+            for model in &authored {
+                Self::draw_authored(
+                    gl,
+                    &self.authored_uniforms,
+                    model,
+                    options.eye,
+                    true,
+                    matrix,
+                );
+            }
+            self.hit = Hit {
+                clicked: options.clicked,
+                focus: options.focus,
+                ..Default::default()
+            };
+            if let Some(pixel) = options.cursor {
+                let mut bytes = [0u8; 4];
+                gl.read_pixels(
+                    pixel[0].clamp(0, w - 1),
+                    pixel[1].clamp(0, h - 1),
+                    1,
+                    1,
+                    glow::DEPTH_COMPONENT,
+                    glow::FLOAT,
+                    glow::PixelPackData::Slice(Some(&mut bytes)),
+                );
+                let depth = f32::from_ne_bytes(bytes);
+                self.hit.position = world_from_depth(
+                    matrix,
+                    [
+                        (pixel[0] as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+                        (pixel[1] as f32 + 0.5) / h as f32 * 2.0 - 1.0,
+                        depth * 2.0 - 1.0,
+                    ],
+                )
+                .filter(|_| depth < 1.0);
+            }
+            if let Some((pick, pixel, depth)) = options.pick {
+                let mut bytes = [0u8; 4];
+                gl.read_pixels(
+                    pixel[0].clamp(0, w - 1),
+                    pixel[1].clamp(0, h - 1),
+                    1,
+                    1,
+                    glow::DEPTH_COMPONENT,
+                    glow::FLOAT,
+                    glow::PixelPackData::Slice(Some(&mut bytes)),
+                );
+                if depth <= f32::from_ne_bytes(bytes) + 0.0001 {
+                    self.hit.pick = Some(pick);
+                }
+            }
+            gl.use_program(Some(self.marker_program));
+            gl.uniform_matrix_4_f32_slice(
+                gl.get_uniform_location(self.marker_program, "u_matrix")
+                    .as_ref(),
+                false,
+                &matrix,
+            );
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.marker_program, "u_pixels")
+                    .as_ref(),
+                info.pixels_per_point,
+            );
+            gl.bind_vertex_array(Some(self.marker_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.marker_buffer));
+            if !egui_glow::ShaderVersion::get(gl).is_embedded() {
+                gl.enable(glow::PROGRAM_POINT_SIZE);
+            }
+            if !options.scene.fills.is_empty() {
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_points")
+                        .as_ref(),
+                    0.,
+                );
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_alpha")
+                        .as_ref(),
+                    0.30,
+                );
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.disable(glow::DEPTH_TEST);
+                let bytes: Vec<u8> = options
+                    .scene
+                    .fills
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, (options.scene.fills.len() / 7) as i32);
+                gl.disable(glow::BLEND);
+                gl.enable(glow::DEPTH_TEST);
+            }
+            gl.uniform_1_f32(
+                gl.get_uniform_location(self.marker_program, "u_alpha")
+                    .as_ref(),
+                1.,
+            );
+            // Draw in the same depth buffer as terrain, so objects behind walls stay hidden.
+            gl.depth_func(glow::LEQUAL);
+            for (primitive, vertices) in [
+                (glow::LINES, &options.scene.lines),
+                (glow::POINTS, &options.scene.points),
+            ] {
+                let bytes: Vec<u8> = vertices.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_points")
+                        .as_ref(),
+                    if primitive == glow::POINTS { 1.0 } else { 0.0 },
+                );
+                gl.draw_arrays(primitive, 0, (vertices.len() / 7) as i32);
+            }
+            // Screen-space quads keep biome borders visibly wider on drivers that
+            // restrict native line widths to one pixel (including macOS).
+            let mut border_vertices = Vec::new();
+            for edge in options.scene.borders.as_chunks::<6>().0 {
+                let mut ends = [[0.; 3]; 2];
+                let mut valid = true;
+                for j in 0..2 {
+                    let v = [edge[j * 3], edge[j * 3 + 1], edge[j * 3 + 2], 1.];
+                    let clip: [f32; 4] =
+                        std::array::from_fn(|r| (0..4).map(|c| matrix[c * 4 + r] * v[c]).sum());
+                    if clip[3] <= 0. {
+                        valid = false;
+                        break;
+                    }
+                    ends[j] = [
+                        clip[0] / clip[3],
+                        clip[1] / clip[3],
+                        clip[2] / clip[3] - 0.00001,
+                    ];
+                }
+                if !valid {
+                    continue;
+                }
+                let dx = (ends[1][0] - ends[0][0]) * w as f32;
+                let dy = (ends[1][1] - ends[0][1]) * h as f32;
+                let length = (dx * dx + dy * dy).sqrt().max(0.001);
+                let offset = [
+                    -dy / length * 2.65 * info.pixels_per_point / w as f32,
+                    dx / length * 2.65 * info.pixels_per_point / h as f32,
+                ];
+                let corners = [
+                    [ends[0][0] + offset[0], ends[0][1] + offset[1], ends[0][2]],
+                    [ends[0][0] - offset[0], ends[0][1] - offset[1], ends[0][2]],
+                    [ends[1][0] + offset[0], ends[1][1] + offset[1], ends[1][2]],
+                    [ends[1][0] - offset[0], ends[1][1] - offset[1], ends[1][2]],
+                ];
+                for i in [0, 1, 2, 2, 1, 3] {
+                    border_vertices.extend(corners[i]);
+                    border_vertices.extend([1., 215. / 255., 50. / 255., 1.]);
+                }
+            }
+            if !border_vertices.is_empty() {
+                gl.uniform_matrix_4_f32_slice(
+                    gl.get_uniform_location(self.marker_program, "u_matrix")
+                        .as_ref(),
+                    false,
+                    &[
+                        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+                    ],
+                );
+                gl.uniform_1_f32(
+                    gl.get_uniform_location(self.marker_program, "u_points")
+                        .as_ref(),
+                    0.,
+                );
+                let bytes: Vec<u8> = border_vertices
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, (border_vertices.len() / 7) as i32);
+            }
+            if !egui_glow::ShaderVersion::get(gl).is_embedded() {
+                gl.disable(glow::PROGRAM_POINT_SIZE);
+            }
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.use_program(None);
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
+            if self.export_pass {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.front_face(glow::CCW);
+                gl.enable(glow::SCISSOR_TEST);
+                return;
+            }
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.resolved));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+            gl.blit_framebuffer(
+                0,
+                0,
+                w,
+                h,
+                viewport.left_px,
+                viewport.from_bottom_px,
+                viewport.left_px + w,
+                viewport.from_bottom_px + h,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, destination);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.front_face(glow::CCW);
+            gl.enable(glow::SCISSOR_TEST);
+            let clip = info.clip_rect_in_pixels();
+            gl.scissor(
+                clip.left_px,
+                clip.from_bottom_px,
+                clip.width_px,
+                clip.height_px,
+            );
+        }
+    }
+    pub(crate) fn destroy(&mut self, gl: &glow::Context) {
+        if self.alive {
+            for (_, mut model) in self.structures.drain() {
+                model.destroy(gl);
+            }
+            for model in &mut self.aurora {
+                if let Some(mut model) = model.take() {
+                    model.destroy(gl);
+                }
+            }
+            unsafe {
+                gl.delete_program(self.program);
+                gl.delete_vertex_array(self.vao);
+                gl.delete_buffer(self.vertices);
+                gl.delete_buffer(self.indices);
+                gl.delete_buffer(self.colors);
+                gl.delete_program(self.marker_program);
+                gl.delete_vertex_array(self.marker_vao);
+                gl.delete_buffer(self.marker_buffer);
+                gl.delete_framebuffer(self.framebuffer);
+                gl.delete_texture(self.color);
+                gl.delete_framebuffer(self.resolved);
+                gl.delete_texture(self.resolved_color);
+                gl.delete_program(self.resolve_program);
+                gl.delete_vertex_array(self.resolve_vao);
+                gl.delete_texture(self.floor_clip);
+                gl.delete_renderbuffer(self.depth);
+            }
+            for tile in self.export_tiles.drain(..) {
+                tile.destroy(gl);
+            }
+            for tile in self.tiles.drain(..) {
+                tile.destroy(gl);
+            }
+            if let Some(surface) = self.surface.take() {
+                unsafe {
+                    gl.delete_buffer(surface.buffer);
+                    let mut deleted = std::collections::HashSet::new();
+                    for (texture, _, _) in surface.materials {
+                        if let Some(texture) = texture
+                            .filter(|texture| !surface.shared_textures && deleted.insert(*texture))
+                        {
+                            gl.delete_texture(texture);
+                        }
+                    }
+                }
+            }
+            if let Some(colours) = self.terrain_colours.take() {
+                colours.destroy(gl);
+            }
+            for (_, texture) in self.model_textures.drain() {
+                unsafe {
+                    gl.delete_texture(texture);
+                }
+            }
+            self.alive = false;
+        }
+    }
+}
+

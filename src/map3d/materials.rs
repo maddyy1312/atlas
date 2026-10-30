@@ -1,0 +1,332 @@
+//! Model surfaces, materials and texture bindings.
+use super::*;
+pub(crate) fn marker_program(gl: &glow::Context, header: &str) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        for (kind, source) in [
+            (
+                glow::VERTEX_SHADER,
+                "in vec3 a_pos;in vec3 a_color;in float a_size;uniform mat4 u_matrix;uniform float u_pixels;out vec3 v_color;out float v_locator;void main(){v_color=a_color;v_locator=a_size<0.0?1.0:0.0;gl_Position=u_matrix*vec4(a_pos,1.0);gl_PointSize=abs(a_size)*u_pixels;}",
+            ),
+            (
+                glow::FRAGMENT_SHADER,
+                "in vec3 v_color;in float v_locator;uniform float u_points;uniform float u_alpha;out vec4 out_color;void main(){if(u_points>0.0){vec2 p=gl_PointCoord*2.0-1.0;if(v_locator>0.5){bool head=length(p-vec2(0.0,-0.3))<0.65;bool tail=p.y>0.0&&p.y<1.0&&abs(p.x)<(1.0-p.y)*0.55;if(!head&&!tail)discard;}else if(length(p)>1.0)discard;}out_color=vec4(v_color,u_alpha);}",
+            ),
+        ] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, &format!("{header}{source}"));
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let error = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                return Err(error);
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        for (i, name) in ["a_pos", "a_color", "a_size"].iter().enumerate() {
+            gl.bind_attrib_location(program, i as u32, name);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let error = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            return Err(error);
+        }
+        Ok(program)
+    }
+}
+
+/// Inline local-model renderer used by the encyclopedia. It shares the terrain renderer,
+/// but has independent camera/resources and never reads or changes map selections.
+// UVs are stored per index, preserving seams without rewriting imported geometry.
+#[derive(serde::Deserialize)]
+pub(crate) struct ModelSurface {
+    #[serde(default)]
+    pub(crate) uv: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub(crate) uv_file: Option<String>,
+    #[serde(skip)]
+    pub(crate) uv_bytes: Vec<u8>,
+    pub(crate) materials: Vec<SurfaceMaterial>,
+    pub(crate) batches: Vec<SurfaceBatch>,
+}
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct MaterialPolicy {
+    pub(crate) alpha_mode: u8,
+    pub(crate) cutoff: f32,
+    pub(crate) blend_src: u32,
+    pub(crate) blend_dst: u32,
+    pub(crate) depth_write: bool,
+    /// Unity CullMode: 0 off, 1 front, 2 back. Old imports remain two-sided.
+    pub(crate) cull_mode: u8,
+    pub(crate) premultiply: bool,
+    pub(crate) hidden: bool,
+}
+impl Default for MaterialPolicy {
+    fn default() -> Self {
+        Self {
+            alpha_mode: 0,
+            cutoff: 0.5,
+            blend_src: 1,
+            blend_dst: 0,
+            depth_write: true,
+            cull_mode: 0,
+            premultiply: false,
+            hidden: false,
+        }
+    }
+}
+pub(crate) fn blend_factor(value: u32) -> u32 {
+    match value {
+        0 => glow::ZERO,
+        1 => glow::ONE,
+        2 => glow::DST_COLOR,
+        3 => glow::SRC_COLOR,
+        4 => glow::ONE_MINUS_DST_COLOR,
+        5 => glow::SRC_ALPHA,
+        6 => glow::ONE_MINUS_SRC_COLOR,
+        7 => glow::DST_ALPHA,
+        8 => glow::ONE_MINUS_DST_ALPHA,
+        9 => glow::SRC_ALPHA_SATURATE,
+        _ => glow::ONE_MINUS_SRC_ALPHA,
+    }
+}
+#[derive(serde::Deserialize)]
+pub(crate) struct SurfaceMaterial {
+    #[serde(default)]
+    pub(crate) texture: Option<String>,
+    pub(crate) color: [f32; 4],
+    #[serde(default)]
+    pub(crate) material_name: String,
+    #[serde(default)]
+    pub(crate) shader_name: String,
+    #[serde(default = "unit_uv")]
+    pub(crate) scale: [f32; 2],
+    #[serde(default)]
+    pub(crate) offset: [f32; 2],
+    #[serde(skip)]
+    pub(crate) pixels: Option<Arc<image::RgbaImage>>,
+    #[serde(flatten)]
+    pub(crate) policy: MaterialPolicy,
+}
+pub(crate) fn unit_uv() -> [f32; 2] {
+    [1.0, 1.0]
+}
+#[derive(serde::Deserialize)]
+pub(crate) struct SurfaceBatch {
+    pub(crate) start: i32,
+    pub(crate) count: i32,
+    pub(crate) material: usize,
+    #[serde(skip)]
+    pub(crate) center: V3,
+    #[serde(skip)]
+    pub(crate) bounds: [f32; 6],
+}
+pub(crate) struct GpuSurface {
+    pub(crate) shared_textures: bool,
+    pub(crate) buffer: glow::Buffer,
+    pub(crate) materials: Vec<(Option<glow::Texture>, [f32; 4], MaterialPolicy)>,
+    pub(crate) batches: Vec<SurfaceBatch>,
+}
+#[cfg(test)]
+pub(crate) fn model_surface(
+    path: &Path,
+    root: &Path,
+    mesh: Mesh,
+) -> Result<(Mesh, Option<ModelSurface>), String> {
+    model_surface_folder(path, root, &root.join("encyclopedia-textures"), mesh)
+}
+pub(crate) fn model_surface_folder(
+    path: &Path,
+    root: &Path,
+    folder: &Path,
+    mesh: Mesh,
+) -> Result<(Mesh, Option<ModelSurface>), String> {
+    model_surface_folder_known(path, root, folder, mesh, None)
+}
+pub(crate) fn model_surface_folder_known(
+    path: &Path,
+    root: &Path,
+    folder: &Path,
+    mut mesh: Mesh,
+    known: Option<&std::collections::HashSet<String>>,
+) -> Result<(Mesh, Option<ModelSurface>), String> {
+    let sidecar = folder
+        .join(path.file_stem().ok_or("Invalid model name")?)
+        .with_extension("json");
+    if !sidecar.exists() {
+        return Ok((mesh, None));
+    }
+    let safe = |p: &Path| -> Result<(), String> {
+        if !p
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(root.canonicalize().map_err(|e| e.to_string())?)
+        {
+            return Err("Texture outside data directory".into());
+        }
+        Ok(())
+    };
+    safe(&sidecar)?;
+    if std::fs::metadata(&sidecar)
+        .map_err(|e| e.to_string())?
+        .len()
+        > 300_000_000
+    {
+        return Err("Texture bindings exceed budget".into());
+    }
+    let mut surface: ModelSurface =
+        serde_json::from_slice(&std::fs::read(&sidecar).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if let Some(name) = &surface.uv_file {
+        if Path::new(name).components().count() != 1 {
+            return Err("Invalid model UV path".into());
+        }
+        let path = folder.join(name);
+        safe(&path)?;
+        let expected = (mesh.count as usize)
+            .checked_mul(8)
+            .ok_or("UV size overflow")?;
+        if expected > 288_000_000
+            || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() != expected as u64
+        {
+            return Err("Model UV data does not match geometry".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        surface.uv = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|v| {
+                [
+                    f32::from_le_bytes(v[..4].try_into().unwrap()),
+                    f32::from_le_bytes(v[4..].try_into().unwrap()),
+                ]
+            })
+            .collect();
+    }
+    if surface.uv.len() != mesh.count as usize
+        || surface.uv.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err("Textures do not match model geometry".into());
+    }
+    let mut covered = 0;
+    for b in &surface.batches {
+        if b.start != covered
+            || b.count <= 0
+            || b.count % 3 != 0
+            || b.material >= surface.materials.len()
+        {
+            return Err("Invalid material range".into());
+        }
+        covered = covered
+            .checked_add(b.count)
+            .ok_or("Material range overflow")?;
+    }
+    if covered != mesh.count {
+        return Err("Incomplete material ranges".into());
+    }
+    let mut decoded = std::collections::HashMap::<String, Arc<image::RgbaImage>>::new();
+    for m in &mut surface.materials {
+        if m.policy.alpha_mode > 2
+            || m.policy.blend_src > 10
+            || m.policy.blend_dst > 10
+            || !m.policy.cutoff.is_finite()
+        {
+            return Err("Invalid material render state".into());
+        }
+        if m.color
+            .iter()
+            .chain(&m.scale)
+            .chain(&m.offset)
+            .any(|v| !v.is_finite())
+        {
+            return Err("Invalid material values".into());
+        }
+        if let Some(name) = &m.texture {
+            if Path::new(name).components().count() != 1 || !name.ends_with(".png") {
+                return Err("Invalid texture path".into());
+            }
+            let p = folder.join(name);
+            safe(&p)?;
+            if known.is_some_and(|names| names.contains(name)) {
+                continue;
+            }
+            if let Some(pixels) = decoded.get(name) {
+                m.pixels = Some(pixels.clone());
+                continue;
+            }
+            let mut reader = image::ImageReader::open(p).map_err(|e| e.to_string())?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            limits.max_alloc = Some(300_000_000);
+            reader.limits(limits);
+            let pixels = Arc::new(reader.decode().map_err(|e| e.to_string())?.to_rgba8());
+            decoded.insert(name.clone(), pixels.clone());
+            m.pixels = Some(pixels);
+        }
+    }
+    let mut vertices = Vec::with_capacity(mesh.count as usize * 24);
+    for i in mesh.indices.as_chunks::<4>().0 {
+        let index = u32::from_le_bytes(*i) as usize;
+        vertices.extend_from_slice(&mesh.vertices[index * 24..index * 24 + 24]);
+    }
+    mesh.vertices = vertices;
+    mesh.indices = (0..mesh.count as u32).flat_map(u32::to_ne_bytes).collect();
+    for batch in &mut surface.batches {
+        let material = &surface.materials[batch.material];
+        let start = batch.start as usize;
+        let end = start + batch.count as usize;
+        for uv in &mut surface.uv[start..end] {
+            for i in 0..2 {
+                uv[i] = uv[i] * material.scale[i] + material.offset[i];
+            }
+            uv[1] = 1. - uv[1];
+        }
+        let mut center = [0.; 3];
+        let mut bounds = [f32::INFINITY; 6];
+        bounds[3..].fill(f32::NEG_INFINITY);
+        for vertex in mesh.vertices[start * 24..end * 24].as_chunks::<24>().0 {
+            for i in 0..3 {
+                let value = f32::from_ne_bytes(vertex[i * 4..i * 4 + 4].try_into().unwrap());
+                center[i] += value;
+                bounds[i] = bounds[i].min(value);
+                bounds[i + 3] = bounds[i + 3].max(value);
+            }
+        }
+        batch.center = mul(center, 1. / batch.count as f32);
+        batch.bounds = bounds;
+    }
+    surface.uv_bytes = surface
+        .uv
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    surface.uv.clear();
+    Ok((mesh, Some(surface)))
+}
+
+#[cfg(test)]
+pub(crate) fn normalize_model(mut mesh: Mesh) -> Result<Mesh, String> {
+    let center: V3 = std::array::from_fn(|i| (mesh.bounds[i] + mesh.bounds[i + 3]) * 0.5);
+    let span = (0..3)
+        .map(|i| mesh.bounds[i + 3] - mesh.bounds[i])
+        .fold(0.0f32, f32::max);
+    if span < 1e-6 {
+        return Err("The imported model has no spatial extent.".into());
+    }
+    for v in mesh.vertices.as_chunks_mut::<24>().0 {
+        for i in 0..3 {
+            let p = f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
+            v[i * 4..i * 4 + 4].copy_from_slice(&((p - center[i]) * 200.0 / span).to_ne_bytes());
+        }
+    }
+    mesh.bounds = std::array::from_fn(|i| (mesh.bounds[i] - center[i % 3]) * 200.0 / span);
+    Ok(mesh)
+}
+

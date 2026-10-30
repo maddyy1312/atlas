@@ -1,0 +1,670 @@
+    use super::*;
+    #[test]
+    fn authored_sites_follow_objects_selection() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        for (needle, expected) in [
+            ("/Environment/Geyser.prefab", Kind::Geyser),
+            (
+                "/Environment/ThermalVent_Dark_Huge.prefab",
+                Kind::ThermalVent,
+            ),
+        ] {
+            let index = atlas
+                .meta
+                .types
+                .iter()
+                .position(|entity| entity.prefab.ends_with(needle))
+                .unwrap();
+            assert_eq!(kind(&atlas.meta.types[index]), expected);
+            atlas.selected.insert(index);
+        }
+        atlas.refresh();
+        assert!(!atlas.overlays.none_selected());
+        atlas.selected.clear();
+        atlas.refresh();
+        assert!(atlas.overlays.none_selected());
+    }
+    #[test]
+    fn loaded_search_matches_names_categories_and_identifiers() {
+        assert!(loaded_matches("peeper", "Fauna", "Peeper:uuid", "Peeper"));
+        assert!(loaded_matches("fauna", "Fauna", "Peeper:uuid", "Peeper"));
+        assert!(loaded_matches("uuid", "Fauna", "Peeper:uuid", "Peeper"));
+        assert!(loaded_matches("", "Fauna", "Peeper:uuid", "Peeper"));
+        assert!(!loaded_matches(
+            "limestone",
+            "Fauna",
+            "Peeper:uuid",
+            "Peeper"
+        ));
+    }
+    #[test]
+    fn saved_object_inspector_keeps_inventories_with_their_owner_and_uses_category_colors() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        let prefab = atlas.meta.types[0].id.clone();
+        let expected_color = kind_color(kind(&atlas.meta.types[0]));
+        atlas.set_save(Some(std::sync::Arc::new(serde_json::json!({
+            "map_objects":[
+                {"category":"Loaded Slots","class_id":prefab,"name":"Saved fauna","position":[0,0,0],"inventory":[]},
+                {"category":"Player","name":"Player","position":[0,0,0],"inventory":[]},
+                {"category":"Storage","name":"Locker","position":[0,0,0],"inventory":["Locker quartz","Locker quartz"]}
+            ],"inventories":{"Player":["Player titanium"],"Equipment":[]}
+        }))));
+        assert_eq!(atlas.save_marker_colors[0], expected_color);
+        let mut render = |index| {
+            atlas.pick = Some(Pick::SaveObject(index));
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| atlas.details(ui));
+            });
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        render(0);
+        let fauna = render(0);
+        assert!(!fauna.contains("Player inventory"));
+        assert!(!fauna.contains("Player titanium"));
+        assert!(!fauna.contains("Inventory"));
+        let player = render(1);
+        assert!(player.contains("Player titanium"));
+        let locker = render(2);
+        assert!(locker.contains("Locker quartz ×2"));
+        assert!(!locker.contains("Player titanium"));
+    }
+    #[test]
+    fn loaded_category_expansion_preserves_visible_independent_checkboxes() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.0);
+        let peeper = atlas
+            .meta
+            .types
+            .iter()
+            .find(|e| e.tech == "Peeper")
+            .unwrap();
+        let row = format!("{} (2)", atlas.names.label(peeper));
+        let object =
+            serde_json::json!({"class_id":peeper.id,"category":"Loaded Slots","position":[0,-1,0]});
+        atlas.set_save(Some(std::sync::Arc::new(
+            serde_json::json!({"map_objects":[object.clone(),object]}),
+        )));
+        for label in ["Save Data", "Loaded Slots", "Fauna"] {
+            let output = frame(&mut atlas, &ctx, vec![]);
+            let pos = text_position(&output, label);
+            click(&mut atlas, &ctx, pos);
+        }
+        assert!(atlas.selected_loaded_types.is_empty());
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let pos = text_position(&output, &row);
+        click(&mut atlas, &ctx, pos);
+        assert_eq!(atlas.selected_loaded_types.len(), 1);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let pos = text_position(&output, "Fauna");
+        click(&mut atlas, &ctx, pos);
+        assert_eq!(atlas.selected_loaded_types.len(), 1);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let pos = text_position(&output, "Fauna");
+        click(&mut atlas, &ctx, pos);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        text_position(&output, &row);
+    }
+    #[test]
+    fn saved_markers_follow_depth_controls_and_refresh_names_without_a_new_save() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        atlas.layer = 4;
+        atlas.min_y = -100.0;
+        atlas.max_y = 0.0;
+        assert!(!atlas.saved_position_visible([0.0, -20.0, 0.0], 1, "Loaded Slots"));
+        assert!(!atlas.saved_position_visible([0.0, -200.0, 0.0], 4, "Loaded Slots"));
+        assert!(atlas.saved_position_visible([0.0, -20.0, 0.0], 4, "Loaded Slots"));
+        atlas.locators_across_layers = true;
+        assert!(atlas.saved_position_visible([0.0, -20.0, 0.0], 1, "Player"));
+        atlas.locators_across_layers = false;
+        assert!(!atlas.saved_position_visible([0.0, -20.0, 0.0], 1, "Player"));
+        atlas.save_storage = false;
+        assert!(!atlas.saved_kind_enabled("Storage"));
+        let entity = &atlas.meta.types[0];
+        let snapshot = std::sync::Arc::new(
+            serde_json::json!({"map_objects":[{"category":"Loaded Slots","class_id":entity.id,"position":[0,-20,0]}]}),
+        );
+        atlas.set_save(Some(snapshot.clone()));
+        atlas.names.show_techtype = true;
+        atlas.set_save(Some(snapshot));
+        let label = &atlas
+            .loaded_groups
+            .values()
+            .next()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .0;
+        assert_eq!(label, &atlas.names.label(&atlas.meta.types[0]));
+    }
+    #[test]
+    fn save_overlay_indexes_are_cached_and_default_to_no_loaded_markers() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        let id = atlas.meta.types[0].id.clone();
+        let object = serde_json::json!({"class_id":id,"category":"Loaded Slots","name":"Synthetic","position":[0.0,0.0,0.0]});
+        let snapshot = std::sync::Arc::new(serde_json::json!({"map_objects":vec![object;20000]}));
+        atlas.set_save(Some(snapshot.clone()));
+        assert!(atlas.selected_loaded_types.is_empty());
+        assert!(atlas.save_regular_indices.is_empty());
+        assert_eq!(atlas.loaded_indices.len(), 1);
+        assert_eq!(atlas.loaded_indices.values().next().unwrap().len(), 20000);
+        let before = atlas.loaded_indices.values().next().unwrap().as_ptr();
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            atlas.set_save(Some(snapshot.clone()));
+        }
+        eprintln!("1000 unchanged save updates: {:?}", start.elapsed());
+        assert_eq!(
+            before,
+            atlas.loaded_indices.values().next().unwrap().as_ptr()
+        );
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            frame(&mut atlas, &ctx, vec![]);
+        }
+        eprintln!(
+            "5 map frames with 20000 unchecked saved objects: {:?}",
+            start.elapsed()
+        );
+        atlas.set_save(None);
+        assert!(atlas.loaded_indices.is_empty());
+    }
+
+    fn frame(atlas: &mut Atlas, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1450.0, 930.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| atlas.interface(ctx),
+        )
+    }
+    fn text_position(output: &egui::FullOutput, label: &str) -> Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing UI label {label}"))
+    }
+    fn click(atlas: &mut Atlas, ctx: &egui::Context, pos: Pos2) {
+        frame(
+            atlas,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        frame(
+            atlas,
+            ctx,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    #[test]
+    fn unfinished_features_default_off_and_preferences_roundtrip() {
+        let flags: Unfinished = serde_json::from_str("{}").unwrap();
+        assert!(!flags.map_3d);
+        assert!(!flags.object_renders && !flags.alien_arches);
+        let flags = Unfinished {
+            map_3d: true,
+            object_renders: true,
+            alien_arches: true,
+        };
+        let saved = serde_json::to_vec(&flags).unwrap();
+        let loaded: Unfinished = serde_json::from_slice(&saved).unwrap();
+        assert!(loaded.map_3d);
+        assert!(loaded.object_renders && loaded.alien_arches);
+    }
+    #[test]
+    fn top_tabs_switch_screens_and_preserve_map_state() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        atlas.center = [123.0, -456.0];
+        let mut app = DistributionApp {
+            atlas: Some(atlas),
+            map3d: map3d::Viewer::new(std::env::temp_dir().join("atlas-no-3d")),
+            encyclopedia: encyclopedia::Encyclopedia::new(
+                std::env::temp_dir().join("atlas-no-encyclopedia"),
+            ),
+            planning_tools: Default::default(),
+            companion:Default::default(),
+            crafting: crafting::Crafting::new(
+                std::env::temp_dir().join("atlas-no-crafting"),
+                std::env::temp_dir().join("atlas-crafting-test-state"),
+            ),
+            base_planner: base_planner::Planner::new(
+                std::env::temp_dir().join("atlas-no-planner"),
+                std::env::temp_dir().join("atlas-planner-test-state"),
+            ),
+            events: events::Events::new(std::env::temp_dir().join("atlas-no-events")),
+            text_size: 18.0,
+            marker_scale: 1.0,
+            display: Default::default(),
+            unfinished: Unfinished {
+                map_3d: true,
+                ..Default::default()
+            },
+            screen: AppScreen::Map,
+            setup: setup::Setup::new(None),
+            show_setup: false,
+            background_imports: Vec::new(),
+            data_manager: Default::default(),
+            map_restart: false,
+            selected_map_profile: "legacy".into(),
+            map_error: None,
+            saves: Default::default(),
+            storage: Default::default(),
+        };
+        configure_reading_text(&ctx, 22.0);
+        app.show_setup = true;
+        let mut render = |events| {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1050.0, 750.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.tabs(ctx),
+            );
+            (output, app.screen)
+        };
+        render(vec![]);
+        for (label, expected) in [
+            ("3D Map", AppScreen::Map3d),
+            ("Encyclopedia", AppScreen::Encyclopedia),
+            ("Crafting", AppScreen::Crafting),
+            ("Events", AppScreen::Events),
+            ("Game data", AppScreen::GameData),
+            ("Saves", AppScreen::Saves),
+            ("Settings", AppScreen::Settings),
+            ("Map", AppScreen::Map),
+        ] {
+            let (output, _) = render(vec![]);
+            let position = text_position(&output, label);
+            assert!(position.x < 1050.0 && position.y < 100.0);
+            if matches!(
+                expected,
+                AppScreen::GameData | AppScreen::Saves | AppScreen::Settings
+            ) {
+                assert!(position.x > 650.0, "management tabs should be on the right");
+            } else {
+                assert!(position.x < 650.0, "content tabs should stay on the left");
+            }
+            render(vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let (_, screen) = render(vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert!(screen == expected);
+        }
+        assert!(
+            !app.show_setup,
+            "Tabs must leave setup even when an import screen was open"
+        );
+        assert_eq!(app.atlas.as_ref().unwrap().center, [123.0, -456.0]);
+        app.show_setup = true;
+        app.screen = AppScreen::GameData;
+        app.completed_setup_navigation(true);
+        assert!(
+            !app.show_setup,
+            "Completed setup must reveal the Atlas screens"
+        );
+        assert!(app.screen == AppScreen::Map);
+        app.screen = AppScreen::Encyclopedia;
+        app.completed_setup_navigation(true);
+        assert!(
+            app.screen == AppScreen::Encyclopedia,
+            "Background completion must preserve the current tab"
+        );
+        app.show_setup = true;
+        app.screen = AppScreen::GameData;
+        app.completed_setup_navigation(false);
+        assert!(!app.show_setup);
+        assert!(app.screen == AppScreen::GameData);
+    }
+    #[test]
+    fn object_layer_toggle_is_shared_across_surface_and_cave_modes() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        assert!(atlas.only_current_layer);
+        atlas.layer = 1;
+        assert!(!atlas.in_layer([0., -900., 0.], 3, None));
+        atlas.only_current_layer = false;
+        assert!(atlas.in_layer([0., -900., 0.], 3, None));
+        atlas.layer = 7;
+        assert!(atlas.in_layer([0., 100., 0.], 0, None));
+    }
+    #[test]
+    fn real_ui_go_pin_placement_and_clear_selection() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        atlas.pins.clear();
+        atlas.goto = [120.0, -350.0];
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let disclosure = text_position(&output, "Go to");
+        click(&mut atlas, &ctx, disclosure);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let go = text_position(&output, "Go");
+        click(&mut atlas, &ctx, go);
+        assert_eq!(atlas.goto_marker, Some([120.0, -350.0]));
+        assert_eq!(atlas.center, [120.0, -350.0]);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let clear_hitmarker = text_position(&output, "Clear hitmarker");
+        click(&mut atlas, &ctx, clear_hitmarker);
+        assert!(atlas.goto_marker.is_none());
+        assert_eq!(atlas.center, [120.0, -350.0]);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let markers = text_position(&output, "Markers");
+        click(&mut atlas, &ctx, markers);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let place = text_position(&output, "Place marker on map");
+        click(&mut atlas, &ctx, place);
+        assert!(atlas.placing_pin);
+        click(&mut atlas, &ctx, Pos2::new(700.0, 450.0));
+        assert_eq!(atlas.pins.len(), 1);
+        assert!(!atlas.placing_pin);
+        assert!(atlas.pins[0].position.iter().all(|v| v.is_finite()));
+        let bytes = serde_json::to_vec(&atlas.pins).unwrap();
+        let restored: Vec<CustomPin> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored[0].position, atlas.pins[0].position);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let markers = text_position(&output, "Markers");
+        click(&mut atlas, &ctx, markers);
+        atlas.selected.insert(0);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let clear = text_position(&output, "Clear selection");
+        click(&mut atlas, &ctx, clear);
+        assert!(atlas.selected.is_empty());
+        assert_eq!(atlas.pins.len(), 1);
+    }
+    #[test]
+    fn searched_category_closes_from_name_and_nearby_area() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        atlas.search = "Peeper".into();
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let name = text_position(&output, "Fauna");
+        click(&mut atlas, &ctx, name);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let has_row = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("Peeper (")))
+        };
+        assert!(has_row(&output));
+        click(&mut atlas, &ctx, name + Vec2::new(45.0, 0.0));
+        let output = frame(&mut atlas, &ctx, vec![]);
+        assert!(!has_row(&output));
+        let output = frame(&mut atlas, &ctx, vec![]);
+        assert!(!has_row(&output));
+    }
+    #[test]
+    fn side_panels_can_be_hidden_and_reopened() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let toggle = text_position(&output, "Explore panel");
+        click(&mut atlas, &ctx, toggle);
+        assert!(!atlas.left_open);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let toggle = text_position(&output, "Explore panel");
+        click(&mut atlas, &ctx, toggle);
+        assert!(atlas.left_open);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        text_position(&output, "Clear selection");
+    }
+    #[test]
+    fn map_modes_keep_main_biomes_separate_from_small_caves_and_slice() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let caves = text_position(&output, "Small Caves");
+        click(&mut atlas, &ctx, caves);
+        assert!(atlas.small_caves);
+        assert_eq!(atlas.layer, 7);
+        assert_eq!(atlas.maps[7].names[0], "Grand Reef Deep");
+        let orange = atlas
+            .meta
+            .types
+            .iter()
+            .position(|e| e.tech == "PrecursorKey_Orange")
+            .unwrap();
+        atlas.selected.insert(orange);
+        atlas.dirty = true;
+        frame(&mut atlas, &ctx, vec![]);
+        assert!(
+            atlas
+                .visible_objects
+                .iter()
+                .any(|i| atlas.objects[*i].entity == orange)
+        );
+        atlas.cave_step = 1;
+        // Drive the same mode transition used by a slider change.
+        atlas.small_caves = false;
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let caves = text_position(&output, "Small Caves");
+        click(&mut atlas, &ctx, caves);
+        assert_eq!(atlas.maps[7].names[0], "Sparse Reef Deep");
+        atlas.cave_step = maps::small_cave_names().len();
+        frame(&mut atlas, &ctx, vec![]);
+        assert_eq!(atlas.layer, 6);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let biomes = text_position(&output, "Biomes");
+        click(&mut atlas, &ctx, biomes);
+        assert!(!atlas.small_caves);
+        assert_eq!(atlas.layer, 1);
+        assert!(
+            !atlas
+                .visible_objects
+                .iter()
+                .any(|i| atlas.objects[*i].entity == orange)
+        );
+        assert_eq!(atlas.biome_step, 1);
+        assert_eq!(atlas.min_y, -2200.0);
+    }
+    #[test]
+    fn shared_type_filter_controls_allow_multiple_and_clear_to_all() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let header = text_position(&output, "Type filters");
+        click(&mut atlas, &ctx, header);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let scannable = text_position(&output, "Scannable");
+        click(&mut atlas, &ctx, scannable);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let item = text_position(&output, "Item");
+        click(&mut atlas, &ctx, item);
+        assert!(
+            atlas.filters.selected.contains("Scannable") && atlas.filters.selected.contains("Item")
+        );
+        for biome in &atlas.biome_inventory {
+            for rows in biome.values() {
+                for row in rows.values() {
+                    assert!(
+                        row.entities
+                            .iter()
+                            .all(|i| atlas.filters.matches(&atlas.meta.types[*i]))
+                    );
+                }
+            }
+        }
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let clear = text_position(&output, "Clear filters");
+        click(&mut atlas, &ctx, clear);
+        assert!(atlas.filters.selected.is_empty());
+        assert!(atlas.meta.types.iter().all(|e| atlas.filters.matches(e)));
+    }
+    #[test]
+    fn small_caves_dropdown_selects_a_named_region() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let mode = text_position(&output, "Small Caves");
+        click(&mut atlas, &ctx, mode);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let dropdown = text_position(&output, "Grand Reef Deep");
+        click(&mut atlas, &ctx, dropdown);
+        let output = frame(&mut atlas, &ctx, vec![]);
+        let region = text_position(&output, "Sparse Reef Deep");
+        click(&mut atlas, &ctx, region);
+        assert_eq!(atlas.cave_step, 1);
+        assert_eq!(atlas.maps[7].names[0], "Sparse Reef Deep");
+    }
+    #[test]
+    fn starts_without_selected_objects_or_overlays() {
+        if !assets::test_ready() {
+            return;
+        }
+        let mut atlas = Atlas::from_context(&egui::Context::default());
+        atlas.refresh();
+        assert!(atlas.selected.is_empty());
+        assert!(atlas.visible_objects.is_empty() && atlas.visible_slots.is_empty());
+        assert!(atlas.selected_biome.is_none() && atlas.inspect_entity.is_none());
+        assert!(!atlas.start_area && !atlas.landmarks && !atlas.lifepods);
+        assert!(atlas.aurora_visible && atlas.biome_map);
+        assert!(!atlas.biome_borders);
+        assert!(atlas.overlays.none_selected());
+    }
+    #[test]
+    fn expanded_categories_keep_checkboxes_inside_panel() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut atlas = Atlas::from_context(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.0);
+        let row = ObjectRow {
+            name: "Peeper".into(),
+            ids: vec![0],
+            placed: 0,
+            slots: 20,
+        };
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1450.0, 930.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("test_controls")
+                        .exact_width(310.0)
+                        .show(ctx, |ui| {
+                            atlas.category_rows(
+                                ui,
+                                Kind::Fauna,
+                                std::slice::from_ref(&row),
+                                &BTreeSet::from([0]),
+                                "test",
+                                true,
+                            );
+                        });
+                },
+            );
+        }
+    }
+    #[test]
+    fn object_rows_do_not_fill_the_panel_height() {
+        if !assets::test_ready() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut checked = false;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 700.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let before = ui.cursor().min.y;
+                    right_check(ui, "Peeper (0/20)", &mut checked, Color32::WHITE, false);
+                    assert!(ui.cursor().min.y - before < 50.0);
+                });
+            },
+        );
+        assert!(!checked);
+    }

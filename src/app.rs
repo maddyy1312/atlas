@@ -1,0 +1,790 @@
+//! Application coordination, navigation, imports and preferences.
+use super::*;
+#[derive(Clone, Copy, PartialEq, Eq)]
+/// The selected top-level view. Keep screen state in its owning module when switching tabs.
+pub(crate) enum AppScreen {
+    BasePlanning,
+    PlanningTools,
+    Map,
+    Map3d,
+    Encyclopedia,
+    Crafting,
+    Events,
+    GameData,
+    Saves,
+    Settings,
+}
+
+/// Experimental viewers stay opt-in, including for preferences created by older builds.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Unfinished {
+    pub(crate) map_3d: bool,
+    pub(crate) object_renders: bool,
+    pub(crate) alien_arches: bool,
+}
+/// Coordinates independent screens and app-wide import/preferences state.
+pub(crate) struct DistributionApp {
+    pub(crate) atlas: Option<Atlas>,
+    pub(crate) map3d: map3d::Viewer,
+    pub(crate) encyclopedia: encyclopedia::Encyclopedia,
+    pub(crate) crafting: crafting::Crafting,
+    pub(crate) planning_tools: planning::Tools,
+    pub(crate) companion:companion::Dashboard,
+    pub(crate) base_planner: base_planner::Planner,
+    pub(crate) events: events::Events,
+    pub(crate) text_size: f32,
+    pub(crate) marker_scale: f32,
+    pub(crate) display: identifiers::DisplayOptions,
+    pub(crate) unfinished: Unfinished,
+    pub(crate) screen: AppScreen,
+    pub(crate) setup: setup::Setup,
+    pub(crate) show_setup: bool,
+    pub(crate) background_imports: Vec<setup::Setup>,
+    pub(crate) data_manager: data_manager::Manager,
+    pub(crate) map_restart: bool,
+    pub(crate) selected_map_profile: String,
+    pub(crate) map_error: Option<String>,
+    pub(crate) saves: saves::Saves,
+    pub(crate) storage: storage::Settings,
+}
+impl DistributionApp {
+    pub(crate) fn companion_action(&mut self, action: companion::Action) {
+        match action {
+            companion::Action::Import(section) => {
+                self.open_setup(setup::Setup::section_import(section.into()))
+            }
+            companion::Action::PickSite => {
+                if let Some(atlas) = &mut self.atlas {
+                    atlas.placing_site = true;atlas.planning.placing=false;atlas.placing_pin=false;
+                    self.screen = AppScreen::Map;
+                } else {
+                    self.open_setup(setup::Setup::section_import("map".into()));
+                }
+            }
+            companion::Action::Map { tech, position } => {
+                if let Some(atlas) = &mut self.atlas {
+                    if let Some(p) = position {
+                        atlas.center = [p[0], p[2]];
+                        atlas.goto_marker = Some([p[0], p[2]]);atlas.zoom=5.;
+                        if let Some(index) = map_index(&atlas.meta, p[0], p[2]) {
+                            if let Some((layer, _)) = atlas
+                                .maps
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| *i > 0 && *i < 6)
+                                .filter_map(|(i, m)| {
+                                    let h = *m.heights.get(index)?;
+                                    h.is_finite().then_some((i, (h - p[1]).abs()))
+                                })
+                                .min_by(|a, b| a.1.total_cmp(&b.1))
+                            {
+                                atlas.layer = layer;
+                                atlas.small_caves = false;
+                                atlas.biome_step = layer.saturating_sub(1);
+                                atlas.reset_map_selection();
+                            }
+                        }
+                    }
+                    if let Some(tech)=tech{
+                        let mut available=atlas.object_counts.iter().enumerate().filter(|(_,n)|**n>0).map(|(i,_)|i).collect::<BTreeSet<_>>();
+                        for((biome,mask),count)in &atlas.global_slot_counts{if *count==0{continue}if let Some(entries)=atlas.meta.candidates.get(&biome.to_string()){for c in entries{if c.weight>0.&&1u32.checked_shl(c.slot).is_some_and(|m|mask&m!=0){available.insert(c.entity);}}}}
+                        let mut targets=BTreeSet::from([tech.clone()]);
+                        let select=|targets:&BTreeSet<String>|atlas.meta.types.iter().enumerate().filter(|(i,e)|available.contains(i)&&targets.contains(&e.tech)).map(|(i,_)|i).collect::<BTreeSet<_>>();
+                        let mut selected=select(&targets);
+                        if selected.is_empty(){targets=self.crafting.map_ingredients(&tech);selected=select(&targets);}
+                        if selected.is_empty(){self.companion.report("No imported world locations were found for this item or its ingredients.".into());return}
+                        atlas.selected=selected;atlas.filters.selected.clear();atlas.search.clear();atlas.placed=true;atlas.spawn=true;atlas.only_current_layer=false;atlas.dirty=true;
+                        if position.is_none(){atlas.center=[0.,0.];atlas.zoom=1.;}
+                    }
+                    self.screen = AppScreen::Map;
+                } else {
+                    self.open_setup(setup::Setup::section_import("map".into()));
+                }
+            }
+            companion::Action::Base { plan, replace } => {
+                match self.base_planner.load_shared(plan, replace) {
+                    Ok(()) => self.screen = AppScreen::BasePlanning,
+                    Err(e) => self.companion.report(e),
+                }
+            }
+
+        }
+    }
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let preferences = std::fs::read(setup::app_dir().join("preferences.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .unwrap_or_default();
+        let text_size = preferences["text_size"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(18.0)
+            .clamp(14.0, 26.0) as f32;
+        let marker_scale = preferences["marker_scale"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.5, 3.0) as f32;
+        let unfinished: Unfinished =
+            serde_json::from_value(preferences["unfinished"].clone()).unwrap_or_default();
+        configure_reading_text(&cc.egui_ctx, text_size);
+        let data = storage::data_dir();
+        let (mut atlas, mut error) = if data.join("manifest.json").is_file() {
+            match assets::load_directory(&data) {
+                Ok(()) => (Some(Atlas::from_context(&cc.egui_ctx)), None),
+                Err(error) => (None, Some(error)),
+            }
+        } else {
+            (None, None)
+        };
+        if let Some(atlas) = &mut atlas {
+            atlas.terrain_lod = preferences["terrain_lod"].as_bool().unwrap_or(true);
+            atlas.render_floating_island = preferences["render_floating_island"]
+                .as_bool()
+                .unwrap_or(true);
+        }
+        let available = map_imports::available(&data);
+        let selected_map_profile = preferences["selected_map_profile"]
+            .as_str()
+            .filter(|id| available.iter().any(|status| status.id == *id))
+            .unwrap_or("legacy")
+            .to_owned();
+        let mut selected_map_profile = selected_map_profile;
+        let selected_root = map_imports::root_for(&data, &selected_map_profile);
+        if selected_map_profile != "legacy"
+            && let Some(atlas) = &mut atlas
+            && let Err(message) = atlas.select_map_profile(&cc.egui_ctx, &selected_root)
+        {
+            error = Some(message);
+            selected_map_profile = "legacy".into();
+        }
+        let selected_root = map_imports::root_for(&data, &selected_map_profile);
+        let show_setup = !data.join("manifest.json").is_file();
+        let initial_screen =
+            if unfinished.map_3d && atlas.is_none() && data.join("mesh3d/terrain.bin").is_file() {
+                AppScreen::Map3d
+            } else {
+                AppScreen::Map
+            };
+        Self {
+            atlas,
+            map3d: map3d::Viewer::new(selected_root),
+            encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
+            crafting: crafting::Crafting::new(data.clone(), setup::app_dir()),
+            planning_tools: Default::default(),
+            companion:Default::default(),
+            base_planner: base_planner::Planner::new(data.clone(), setup::app_dir()),
+            events: events::Events::new(data),
+            text_size,
+            marker_scale,
+            display: serde_json::from_value(preferences["display"].clone()).unwrap_or_default(),
+            unfinished,
+            screen: initial_screen,
+            setup: setup::Setup::new(error.clone()),
+            show_setup,
+            background_imports: Vec::new(),
+            data_manager: Default::default(),
+            map_restart: false,
+            selected_map_profile,
+            map_error: error,
+            saves: Default::default(),
+            storage: Default::default(),
+        }
+    }
+    // Refresh independent tabs after import; an already loaded map may require a restart.
+    pub(crate) fn open_setup(&mut self, next: setup::Setup) {
+        let previous = std::mem::replace(&mut self.setup, next);
+        if previous.has_activity() {
+            self.background_imports.push(previous);
+        }
+        self.show_setup = true;
+    }
+    pub(crate) fn poll_imports(&mut self, ctx: &egui::Context) {
+        let mut completed = Vec::new();
+        let mut completed_current = false;
+        let mut completed_current_map = false;
+        for (index, setup) in std::iter::once(&mut self.setup)
+            .chain(self.background_imports.iter_mut())
+            .enumerate()
+        {
+            setup.poll();
+            if setup.ready {
+                setup.ready = false;
+                if index == 0 {
+                    completed_current = true;
+                    completed_current_map = setup.changes_map();
+                }
+                completed.push((setup.changed_profile(), setup.changes_map()));
+            }
+        }
+        // Completing a background job must not close another import’s setup page.
+        // Only the setup currently being displayed owns this transition.
+        if completed_current {
+            self.completed_setup_navigation(completed_current_map);
+        }
+        for (profile, map) in completed {
+            if let Some(id) = profile {
+                self.profile_changed(ctx, &id);
+            } else {
+                self.changed_data(ctx, map);
+            }
+        }
+    }
+    pub(crate) fn completed_setup_navigation(&mut self, map: bool) {
+        let was_displayed = self.show_setup;
+        self.show_setup = false;
+        if was_displayed && map {
+            self.screen = AppScreen::Map;
+        }
+    }
+    pub(crate) fn import_queue_ui(&mut self, ctx: &egui::Context) {
+        // Overall script progress sits above the current-operation status row.
+        let mut jobs = Vec::new();
+        if self.setup.has_activity() {
+            jobs.push((None, self.setup.label(), self.setup.is_running()));
+        }
+        for (index, setup) in self.background_imports.iter().enumerate() {
+            jobs.push((Some(index), setup.label(), setup.is_running()));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let active = jobs
+            .iter()
+            .position(|(_, label, running)| *running && !label.starts_with("Queued"))
+            .or_else(|| jobs.iter().position(|(_, _, running)| *running))
+            .unwrap_or(jobs.len() - 1);
+        let queued = jobs
+            .iter()
+            .filter(|(_, label, _)| label.starts_with("Queued"))
+            .count();
+        let (active_id, _, running) = &jobs[active];
+        let setup = active_id
+            .map(|index| &self.background_imports[index])
+            .unwrap_or(&self.setup);
+        let (status, progress, mut info, remaining) = setup.footer();
+        if queued > 0 {
+            info.push_str(&format!(" · {queued} in queue"));
+        }
+        let mut details = None;
+        let mut cancel = false;
+        egui::TopBottomPanel::bottom("background_import_queue").show(ctx, |ui| {
+            setup.overall_progress_ui(ui);
+            crate::status_bar::row(ui, *running, &status, progress, &info, &remaining, |ui| {
+                if ui
+                    .button(if *running { "Cancel" } else { "Dismiss" })
+                    .clicked()
+                {
+                    cancel = true;
+                }
+                if jobs.len() == 1 {
+                    if ui.button("Details").clicked() {
+                        details = Some(*active_id);
+                    }
+                } else {
+                    ui.menu_button("Details", |ui| {
+                        for (id, label, _) in &jobs {
+                            if ui.button(label).clicked() {
+                                details = Some(*id);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(id) = details {
+            if let Some(index) = id {
+                let selected = self.background_imports.remove(index);
+                self.open_setup(selected);
+            } else {
+                self.show_setup = true;
+            }
+        } else if cancel {
+            if let Some(index) = active_id {
+                if *running {
+                    self.background_imports[*index].cancel();
+                } else {
+                    self.background_imports.remove(*index);
+                }
+            } else if *running {
+                self.setup.cancel();
+            } else {
+                self.setup = setup::Setup::new(None);
+            }
+        }
+        if jobs.iter().any(|(_, _, running)| *running) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+    pub(crate) fn changed_data(&mut self, ctx: &egui::Context, map: bool) {
+        self.data_manager.invalidate();
+        self.map3d.reload();
+        if let Some(atlas) = &mut self.atlas {
+            atlas.aurora_models = Default::default();
+            atlas.base_models = Default::default();
+        }
+        self.encyclopedia.reload();
+        self.crafting.reload();
+        self.base_planner.reload();
+        self.events.reload();
+        if let Some(atlas) = &mut self.atlas
+            && let Ok(bytes) = std::fs::read(storage::data_dir().join("tech-info.json"))
+            && let Ok(info) = serde_json::from_slice(&bytes)
+        {
+            atlas.tech_info = info;
+        }
+        if map {
+            if let Some(atlas) = &mut self.atlas {
+                eframe::App::on_exit(atlas, None);
+            }
+            self.atlas = None;
+            self.map_restart = assets::is_loaded();
+        }
+        let root = storage::data_dir();
+        if self.atlas.is_none() {
+            // Validate the replacement on disk even when the old immutable cache is loaded.
+            // Never reopen that cache as though it contained the newly imported files.
+            let result = assets::validate_directory(&root);
+            self.map_error = result.err();
+            if self.map_error.is_none() && !self.map_restart {
+                match assets::load_directory(&root) {
+                    Ok(()) => self.atlas = Some(Atlas::from_context(ctx)),
+                    Err(error) => self.map_error = Some(error),
+                }
+            }
+        }
+    }
+    pub(crate) fn select_profile(&mut self, ctx: &egui::Context, id: &str) {
+        let core = storage::data_dir();
+        let root = map_imports::root_for(&core, id);
+        if let Some(atlas) = &mut self.atlas
+            && let Err(message) = atlas.select_map_profile(ctx, &root)
+        {
+            self.map_error = Some(message);
+            return;
+        }
+        self.map3d.set_root(root);
+        self.selected_map_profile = id.to_owned();
+        self.map_error = None;
+    }
+    pub(crate) fn profile_changed(&mut self, ctx: &egui::Context, id: &str) {
+        self.data_manager.invalidate();
+        let core = storage::data_dir();
+        let still_available = map_imports::available(&core)
+            .iter()
+            .any(|status| status.id == self.selected_map_profile);
+        if !still_available {
+            self.select_profile(ctx, "legacy");
+        } else if id == "all" || id == self.selected_map_profile {
+            let selected = self.selected_map_profile.clone();
+            self.select_profile(ctx, &selected);
+            // A reimport can replace files while keeping the same directory name.
+            self.map3d.reload();
+        }
+    }
+    pub(crate) fn profile_toolbar(&mut self, ctx: &egui::Context) {
+        let mut selected = self.selected_map_profile.clone();
+        egui::TopBottomPanel::top("map_import_selector").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
+                ui.add_space(4.);
+                ui.weak("Map import");
+                let choices: Vec<_> = map_imports::available(&storage::data_dir())
+                    .into_iter()
+                    .filter(|s| s.id != "legacy")
+                    .collect();
+                if selected == "legacy"
+                    && let Some(first) = choices.first()
+                {
+                    selected = first.id.clone();
+                }
+                let label = choices
+                    .iter()
+                    .find(|s| s.id == selected)
+                    .map(|s| s.label.as_str())
+                    .unwrap_or("No map imports");
+                egui::ComboBox::from_id_salt("selected_map_profile")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for status in choices {
+                            ui.selectable_value(&mut selected, status.id, status.label);
+                        }
+                    });
+                if let Some(error) = &self.map_error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Manage map imports").clicked() {
+                        self.screen = AppScreen::GameData;
+                    }
+                });
+            });
+        });
+        if selected != self.selected_map_profile {
+            self.select_profile(ctx, &selected);
+        }
+    }
+    pub(crate) fn restart(&mut self, ctx: &egui::Context) {
+        // Persist state before the replacement process reads it.
+        eframe::App::on_exit(self, None);
+        match std::env::current_exe().and_then(|exe| crate::process::command(exe).spawn()) {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(error) => self.map_error = Some(format!("Cannot restart Atlas: {error}")),
+        }
+    }
+
+    pub(crate) fn settings(&mut self, ctx: &egui::Context) {
+        let busy = self.setup.is_running()
+            || self.background_imports.iter().any(|job| job.is_running())
+            || self.map3d.exports_busy();
+        let mut restart = false;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Settings");
+            ui.add_space(12.0);
+            restart = self.storage.ui(ui, busy);
+            ui.add_space(16.0);
+            ui.strong("Appearance");
+            ui.add(
+                egui::Slider::new(&mut self.marker_scale, 0.5..=3.0)
+                    .text("Map marker size")
+                    .suffix("×"),
+            );
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.text_size, 14.0..=26.0)
+                        .step_by(1.0)
+                        .text("Text size"),
+                )
+                .changed()
+            {
+                configure_reading_text(ctx, self.text_size);
+            }
+            ui.add_space(16.0);
+            ui.strong("Object information");
+            ui.checkbox(&mut self.display.tech_name, "Show TechType Name");
+            ui.checkbox(&mut self.display.tech_id, "Show TechType ID");
+            ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
+            ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
+            ui.add_space(16.0);
+            egui::CollapsingHeader::new("About and licenses").show(ui, |ui| {
+                ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
+                ui.label("Independent, unofficial software. Not affiliated with or endorsed by Unknown Worlds Entertainment, KRAFTON, or any game store.");
+                ui.label("No game content is bundled. Imported and exported game content is not covered by Atlas's license. Owning the game and importing locally do not themselves authorize extraction, reverse engineering, or redistribution. Use these features only where permitted by your applicable terms and law.");
+                ui.label("Provided without warranty. See LICENSE, DISCLAIMER.md and THIRD-PARTY in the application resources.");
+            });
+            egui::CollapsingHeader::new("Unfinished")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label("Base Planning: large-room partitions are currently disabled.");
+                    ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
+                    ui.checkbox(&mut self.unfinished.object_renders, "Object Renders");
+                    ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
+                });
+        });
+        if restart {
+            self.restart(ctx);
+        }
+    }
+
+    pub(crate) fn navigation_tab(&mut self, ui: &mut egui::Ui, screen: AppScreen, name: &str) {
+        if ui
+            .selectable_value(&mut self.screen, screen, name)
+            .clicked()
+        {
+            self.show_setup = false;
+            if self.screen!=AppScreen::Map{if let Some(atlas)=&mut self.atlas{atlas.placing_site=false;}}
+        }
+    }
+    pub(crate) fn tabs(&mut self, ctx: &egui::Context) {
+        // egui chooses directional focus before widgets are drawn. The planner
+        // owns arrow keys, so cancel that navigation before even drawing tabs.
+        if matches!(self.screen, AppScreen::BasePlanning)
+            && ctx.input(|i| {
+                [
+                    egui::Key::ArrowUp,
+                    egui::Key::ArrowDown,
+                    egui::Key::ArrowLeft,
+                    egui::Key::ArrowRight,
+                ]
+                .iter()
+                .any(|key| i.key_pressed(*key))
+            })
+        {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        let previous = self.screen;
+        egui::TopBottomPanel::top("application_tabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.navigation_tab(ui, AppScreen::Settings, "Settings");
+                    self.navigation_tab(ui, AppScreen::Saves, "Saves");
+                    self.navigation_tab(ui, AppScreen::GameData, "Game data");
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        self.navigation_tab(ui, AppScreen::Map, "Map");
+                        if self.unfinished.map_3d {
+                            self.navigation_tab(ui, AppScreen::Map3d, "3D Map");
+                        }
+                        self.navigation_tab(ui, AppScreen::Encyclopedia, "Encyclopedia");
+                        self.navigation_tab(ui, AppScreen::Crafting, "Crafting");
+                        self.navigation_tab(ui, AppScreen::BasePlanning, "Base Planning");
+                        self.navigation_tab(ui, AppScreen::PlanningTools, "Tools");
+                        self.navigation_tab(ui, AppScreen::Events, "Events");
+                    });
+                });
+            });
+        });
+        if previous == AppScreen::Encyclopedia && self.screen != previous {self.encyclopedia.stop_audio();}
+        if previous == AppScreen::Events && self.screen != previous {
+            self.events.stop_audio();
+        }
+    }
+}
+impl eframe::App for DistributionApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(all(debug_assertions,feature="game-data-tests"))]
+        if let Some(path)=std::env::var_os("ATLAS_REVIEW_STATE"){
+            if let Ok(bytes)=std::fs::read(path){if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&bytes){
+                self.show_setup=false;
+                let id=value["entry"].as_str().unwrap_or("");
+                match value["screen"].as_str().unwrap_or("tools") {
+                    "encyclopedia"=>{self.screen=AppScreen::Encyclopedia;self.encyclopedia.review_select(id);},
+                    "events"=>{self.screen=AppScreen::Events;self.events.review_select(id);},
+                    "crafting"=>{self.screen=AppScreen::Crafting;self.crafting.review_select(id);},
+                    "base"=>{self.screen=AppScreen::BasePlanning;},
+                    "map"=>{self.screen=AppScreen::Map;if let Some(atlas)=&mut self.atlas {if atlas.pick.is_none(){atlas.pick=atlas.objects.iter().position(|o|atlas.meta.types[o.entity].tech==id).map(Pick::Object);}}},
+                    _=>{self.screen=AppScreen::PlanningTools;self.companion.review_state(&value,ctx,self.atlas.as_ref(),self.saves.snapshot.as_deref());}
+                }
+            }}ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+
+        if !self.map3d.background_export_ui(ctx)
+            && let Some(atlas) = &mut self.atlas
+            && self.map3d.export_ui(ctx, frame, atlas)
+        {
+            return;
+        }
+        self.poll_imports(ctx);
+        self.import_queue_ui(ctx);
+        self.data_manager.imports_busy =
+            self.setup.is_running() || self.background_imports.iter().any(setup::Setup::is_running);
+        self.saves.poll();
+        self.encyclopedia.save = self.saves.snapshot.clone();
+        if let Some(atlas) = &mut self.atlas {
+            atlas.set_save(self.saves.snapshot.clone());
+        }
+        self.events.save = self.saves.snapshot.clone();
+        self.crafting.snapshot = self.saves.snapshot.clone();
+        if self.screen == AppScreen::Map3d && !self.unfinished.map_3d {
+            self.screen = AppScreen::Map;
+        }
+        self.tabs(ctx);
+        if let Some((key, Ok(()))) = self.data_manager.poll() {
+            self.changed_data(ctx, data_manager::affects_map(&key));
+        }
+        if self.show_setup {
+            self.setup.ui(ctx);
+            if self.setup.back_requested {
+                self.setup.back_requested = false;
+                self.show_setup = false;
+                ctx.request_repaint();
+            }
+            // A worker may finish between the update poll and drawing its setup page.
+            if self.setup.ready {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if matches!(self.screen, AppScreen::Map | AppScreen::Map3d) {
+            self.profile_toolbar(ctx);
+        }
+        if let Some(atlas) = &mut self.atlas {
+            self.display.apply(&mut atlas.names);
+            atlas.set_save(self.saves.snapshot.clone());
+            atlas.update_floating_island_bounds();
+            atlas.update_floating_island_depth(ctx);
+            atlas.object_renders_enabled = self.unfinished.object_renders;
+            atlas.alien_arches_enabled = self.unfinished.alien_arches;
+            if !atlas.object_renders_enabled {
+                // Turning an experimental feature off also stops its active
+                // renders; hidden controls must never leave objects enabled.
+                atlas.alien_bases = false;
+                atlas.degasi_bases = false;
+                atlas.alien_base_textures = false;
+                atlas.degasi_base_textures = false;
+                atlas.render_wrecks = false;
+                atlas.render_lifepods = false;
+                atlas.render_props = false;
+                atlas.object_textures = false;
+                atlas.aurora_texture = false;
+            }
+            if !atlas.alien_arches_enabled {
+                atlas.overlays.disable_arches();
+            }
+            atlas.group_list = true;
+            atlas.landmarks = false;
+            atlas.hover_tooltip = false;
+        }
+        self.encyclopedia.display = self.display;
+        self.events.display = self.display;
+        if let Some(position)=self.atlas.as_mut().and_then(|a|a.picked_site.take()){
+            self.companion.add_site(position);self.screen=AppScreen::PlanningTools;
+        }
+        match self.screen {
+            AppScreen::BasePlanning => {
+                if self.base_planner.ui(ctx, frame) {
+                    self.open_setup(setup::Setup::section_import("base-planner".into()));
+                }
+            }
+            AppScreen::Settings => self.settings(ctx),
+            AppScreen::Map3d => {
+                if self.saves.map_toolbar(ctx) {
+                    self.screen = AppScreen::Saves;
+                }
+                let import = if let Some(atlas) = &mut self.atlas {
+                    atlas.marker_scale = self.marker_scale;
+                    atlas.interface_shared(ctx, Some((&mut self.map3d, frame)))
+                } else {
+                    self.map3d.ui(ctx, frame, None)
+                };
+                if import {
+                    self.open_setup(setup::Setup::section_import("mesh3d".into()));
+                }
+            }
+            AppScreen::Saves => {
+                self.saves.ui(ctx);
+            }
+            AppScreen::GameData => {
+                if let Some(action) =
+                    self.data_manager
+                        .ui(ctx, &storage::data_dir(), self.map_restart)
+                {
+                    match action {
+                        data_manager::Action::Profile(request) => {
+                            let background = request.background;
+                            let mut setup = setup::Setup::profile_import(request);
+                            if background && setup.start_saved(ctx) {
+                                self.background_imports.push(setup);
+                                ctx.request_repaint();
+                            } else {
+                                self.open_setup(setup);
+                            }
+                        }
+                        data_manager::Action::Restart => self.restart(ctx),
+                        data_manager::Action::Import(key) => {
+                            self.open_setup(setup::Setup::section_import(key));
+                        }
+                        data_manager::Action::Delete(key) => {
+                            self.events.stop_audio();
+                            self.data_manager.delete(storage::data_dir(), key);
+                        }
+                    }
+                }
+            }
+
+            AppScreen::Map => {
+                if self.saves.map_toolbar(ctx) {
+                    self.screen = AppScreen::Saves;
+                }
+                if let Some(atlas) = &mut self.atlas {
+                    atlas.marker_scale = self.marker_scale;
+                    atlas.interface_maps(ctx, None, Some((&mut self.map3d, frame)));
+                } else {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if self.map_restart && self.map_error.is_none() {
+                            ui.heading("Map data imported");
+                            ui.label("Restart Atlas to open the updated map.");
+                            if ui.button("Restart Atlas").clicked() {
+                                self.restart(ctx);
+                            }
+                        } else {
+                            ui.heading("Map data is unavailable");
+                            if let Some(error) = &self.map_error {
+                                ui.label(error);
+                            }
+                            if ui.button("Open game data").clicked() {
+                                self.screen = AppScreen::GameData;
+                            }
+                        }
+                    });
+                }
+            }
+            AppScreen::Encyclopedia => {
+                if self.encyclopedia.ui_with_frame(ctx, frame) {
+                    self.open_setup(setup::Setup::encyclopedia_import());
+                }
+            }
+            AppScreen::PlanningTools => {
+                self.companion.sidebar(ctx);
+                if !matches!(self.companion.view,companion::View::Blueprints|companion::View::Fuel){
+                    let share=(self.companion.view==companion::View::Sharing).then(||companion::ShareInput{
+                        base:self.base_planner.share_plan(),
+                    });
+                    if let Some(action)=self.companion.ui(ctx,&storage::data_dir(),self.saves.snapshot.as_deref(),self.atlas.as_ref(),share){self.companion_action(action);}
+                }else{
+                let base_load=self.base_planner.summary().consumption;
+                if let Some(action)=self.planning_tools.ui(ctx,&storage::data_dir(),self.saves.snapshot.as_deref(),base_load,if self.companion.view==companion::View::Fuel{planning::ToolPage::Fuel}else{planning::ToolPage::Blueprints}){match action{
+                    planning::Action::Import=>self.open_setup(setup::Setup::section_import("planning".into())),
+                    planning::Action::Map(tech)=>{
+                        if let Some(atlas)=&mut self.atlas{
+                            let prefab=tech.strip_prefix("site:").and_then(|id|atlas.overlays.sites.iter().enumerate().find(|(_,site)|site.id==id)).map(|(index,site)|{
+                                atlas.center=[site.position_xyz[0],site.position_xyz[2]];atlas.pick=Some(Pick::Site(index));site.prefab.clone()
+                            });
+                            atlas.selected=atlas.meta.types.iter().enumerate().filter(|(_,e)|prefab.as_ref().map(|p|e.prefab==*p).unwrap_or(e.tech==tech)).map(|(i,_)|i).collect();
+                            atlas.placed=true;atlas.spawn=true;atlas.only_current_layer=false;atlas.dirty=true;self.screen=AppScreen::Map;
+                        }else{self.open_setup(setup::Setup::section_import("map".into()));}
+                    },
+                }}
+            }
+            }
+            AppScreen::Crafting => {
+                if self.crafting.ui(ctx) {
+                    self.open_setup(setup::Setup::crafting_import());
+                }
+            }
+            AppScreen::Events => {
+                if self.events.ui(ctx) {
+                    self.open_setup(setup::Setup::events_import());
+                }
+            }
+        }
+    }
+    fn on_exit(&mut self, context: Option<&eframe::glow::Context>) {
+        if let Some(atlas) = &mut self.atlas {
+            atlas.on_exit(context);
+        }
+        if let Some(gl) = context {
+            self.map3d.destroy(gl);
+            self.base_planner.destroy(gl);
+        }
+        self.setup.cancel();
+        for setup in &self.background_imports {
+            setup.cancel();
+        }
+        self.crafting.save();
+        persistence::save(&setup::app_dir().join("preferences.json"), &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}));
+        persistence::report_errors();
+    }
+}
+// Centralize font sizes and secondary text contrast so tabs share the same preferences.
+pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
+    ctx.style_mut(|style| {
+        style.visuals.override_text_color = None;
+        style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
+        style.visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
+        style.visuals.weak_text_alpha = 0.8;
+        for (kind, points) in [
+            (egui::TextStyle::Body, size),
+            (egui::TextStyle::Button, size),
+            (egui::TextStyle::Small, size - 2.0),
+            (egui::TextStyle::Heading, size + 8.0),
+            (egui::TextStyle::Monospace, size - 1.0),
+        ] {
+            if let Some(font) = style.text_styles.get_mut(&kind) {
+                font.size = points;
+            }
+        }
+    });
+}
