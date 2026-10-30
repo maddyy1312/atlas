@@ -82,59 +82,7 @@ impl BrowseIndex {
         result
     }
 }
-pub(super) struct Calculation {
-    pub(super) nodes: Vec<Node>,
-    pub(super) levels: BTreeMap<usize, BTreeMap<String, u64>>,
-}
-#[derive(Default)]
-pub(super) struct CalculationCache {
-    key: Option<(BTreeMap<String, u64>, u64, bool)>,
-    result: Option<Result<Arc<Calculation>, String>>,
-}
-impl CalculationCache {
-    pub(super) fn get(
-        &mut self,
-        catalog: &Catalog,
-        plan: &Plan,
-        stock: &BTreeMap<String, u64>,
-        stock_revision: u64,
-        use_stock: bool,
-    ) -> Result<Arc<Calculation>, String> {
-        if self.key.as_ref().is_none_or(|(selected, revision, used)| {
-            selected != &plan.selected || *revision != stock_revision || *used != use_stock
-        }) {
-            let result = catalog
-                .with_inventory(
-                    plan,
-                    if use_stock {
-                        stock
-                    } else {
-                        const { &BTreeMap::new() }
-                    },
-                )
-                .map(|nodes| {
-                    let levels = catalog.remaining_levels(&nodes);
-                    Arc::new(Calculation { nodes, levels })
-                });
-            self.key = Some((plan.selected.clone(), stock_revision, use_stock));
-            self.result = Some(result);
-        }
-        self.result.as_ref().unwrap().clone()
-    }
-}
-#[derive(Default)]
-pub(super) struct ChecklistCache {
-    seeds: BTreeSet<String>,
-    pub(super) checked: BTreeSet<String>,
-}
-impl ChecklistCache {
-    pub(super) fn refresh(&mut self, catalog: &Catalog, plan: &Plan) {
-        if self.seeds != plan.gathered {
-            self.checked = catalog.checked_items(plan);
-            self.seeds = plan.gathered.clone();
-        }
-    }
-}
+pub(super) use crate::crafting_model_cache::{CalculationCache, ChecklistCache};
 #[cfg(test)]
 mod tests {
     use super::*;

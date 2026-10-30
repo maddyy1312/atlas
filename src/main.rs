@@ -20,6 +20,7 @@ mod companion_data;
 mod companion_model;
 mod crafting;
 mod crafting_model;
+mod crafting_model_cache;
 mod data_manager;
 mod dialogs;
 mod encyclopedia;

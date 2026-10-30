@@ -1177,8 +1177,11 @@ pub fn connected_pairs(
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
-                        if let Some(entries) = sockets.get(&[key[0] + dx, key[1] + dy, key[2] + dz])
-                        {
+                        if let Some(entries) = sockets.get(&[
+                            key[0].saturating_add(dx),
+                            key[1].saturating_add(dy),
+                            key[2].saturating_add(dz),
+                        ]) {
                             for &j in entries {
                                 add_pair(i, j);
                             }
@@ -1986,6 +1989,26 @@ mod tests {
             wall_slot: Some(slot),
             ..Default::default()
         }
+    }
+    #[test]
+    fn socket_buckets_handle_extreme_finite_authored_offsets() {
+        let mut a = cell_piece("OffsetA", "Corridor", [1, 1, 1]);
+        a.connectors = vec![Connector {
+            position: [1e30, 0., 0.],
+            normal: [1, 0, 0],
+            kind: "connection".into(),
+            ..Default::default()
+        }];
+        let mut b = a.clone();
+        b.tech = "OffsetB".into();
+        b.connectors[0].normal = [-1, 0, 0];
+        assert_eq!(
+            connected_pairs(
+                &[a, b],
+                &[at(1, "OffsetA", [0.; 3]), at(2, "OffsetB", [0.; 3])]
+            ),
+            vec![(1, 2)]
+        );
     }
     #[test]
     fn indexed_catalog_preserves_alias_precedence() {

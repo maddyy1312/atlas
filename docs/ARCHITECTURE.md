@@ -40,7 +40,7 @@ Build with `cargo build --release --locked`. Put local packages, evidence and do
 
 The planner uses an immutable `PieceCatalog` with indexed aliases. Legacy connectivity uses spatial grid/socket candidates; explicit base memberships use spanning trees. Plan collections are shared until a write, with versions for geometry, groups and power caches. Selection is UI state, excluded from plan snapshots and geometry construction.
 
-Crafting calculations are keyed by requested quantities and inventory revision/scope. Catalog rows and category trees use precomputed search text and shared item records. Encyclopedia text is normalized once and search masks are rebuilt only when query/filter inputs change.
+Crafting calculations are keyed by requested quantities and inventory revision/scope. Base Planning shares those model-level calculation and checklist caches, with its material selection rebuilt only after plan content changes. Catalog rows and category trees use precomputed search text and shared item records. Encyclopedia text is normalized once and search masks are rebuilt only when query/filter inputs change.
 
 `icon_cache` decodes visible PNG icons on workers. It retains at most 512 entries and 32 MiB of decoded texture data per cache, with two pending decoders and a 128-pixel thumbnail limit. Cached hits perform no filesystem calls. Import revisions invalidate old entries.
 

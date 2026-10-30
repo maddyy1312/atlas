@@ -214,7 +214,8 @@ impl Catalog {
         }
         Ok(result)
     }
-    /// Groups all required items by their longest recipe path from a raw material.
+    /// Reference implementation for tests; production uses inventory-aware levels.
+    #[cfg(test)]
     pub fn levels(nodes: &[Node]) -> BTreeMap<usize, BTreeMap<String, u64>> {
         fn visit(node: &Node, levels: &mut BTreeMap<usize, BTreeMap<String, u64>>) -> usize {
             let step = node

@@ -94,6 +94,10 @@ pub struct Planner {
     show_ghost: bool,
     show_icons: bool,
     material_steps: bool,
+    material_key: Option<(u64, u64)>,
+    material_selected: BTreeMap<String, u64>,
+    material_calculation: crate::crafting_model_cache::CalculationCache,
+    material_checklist: std::cell::RefCell<crate::crafting_model_cache::ChecklistCache>,
     slot: usize,
     auto_slot: bool,
     message: Option<String>,
@@ -135,6 +139,10 @@ impl Planner {
             show_ghost: true,
             show_icons: true,
             material_steps: false,
+            material_key: None,
+            material_selected: Default::default(),
+            material_calculation: Default::default(),
+            material_checklist: Default::default(),
             slot: 0,
             auto_slot: true,
             message: None,
@@ -153,6 +161,9 @@ impl Planner {
     pub fn reload(&mut self) {
         *self.derived.borrow_mut() = DerivedCache::default();
         self.icons.clear();
+        self.material_key = None;
+        self.material_calculation = Default::default();
+        *self.material_checklist.borrow_mut() = Default::default();
         self.invalidated = true;
         let result = std::fs::read(self.root.join("base-planner.json"))
             .map_err(|e| e.to_string())
@@ -839,37 +850,58 @@ impl Planner {
         };
     }
     fn materials(&mut self, ui: &mut egui::Ui) {
-        let mut plan = MaterialPlan {
-            gathered: (*self.plan.gathered).clone(),
-            ..Default::default()
-        };
-        for key in self
-            .plan
-            .placements
-            .iter()
-            .map(|p| &p.tech)
-            .chain(self.plan.attachments.iter().map(|p| &p.tech))
-        {
-            if let Some(piece) = rules::find_piece(&self.data.pieces, key)
-                && self.catalog.items.contains_key(&piece.recipe_id)
+        let key = (
+            self.plan.placements.version(),
+            self.plan.attachments.version(),
+        );
+        if self.material_key != Some(key) {
+            self.material_selected.clear();
+            for key in self
+                .plan
+                .placements
+                .iter()
+                .map(|p| &p.tech)
+                .chain(self.plan.attachments.iter().map(|p| &p.tech))
             {
-                *plan.selected.entry(piece.recipe_id.clone()).or_default() += 1;
+                if let Some(piece) = rules::find_piece(&self.data.pieces, key)
+                    && self.catalog.items.contains_key(&piece.recipe_id)
+                {
+                    *self
+                        .material_selected
+                        .entry(piece.recipe_id.clone())
+                        .or_default() += 1;
+                }
             }
+            self.material_key = Some(key);
         }
+        let mut plan = MaterialPlan {
+            selected: self.material_selected.clone(),
+            gathered: (*self.plan.gathered).clone(),
+        };
+        self.material_checklist
+            .borrow_mut()
+            .refresh(&self.catalog, &plan);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.material_steps, false, "Hierarchy");
             ui.selectable_value(&mut self.material_steps, true, "Steps");
         });
-        let nodes: Vec<_> = plan
-            .selected
-            .iter()
-            .filter_map(|(id, count)| self.catalog.expand(id, *count).ok())
-            .collect();
+        let calculation =
+            match self
+                .material_calculation
+                .get(&self.catalog, &plan, &BTreeMap::new(), 0, false)
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                    return;
+                }
+            };
+        let nodes = &calculation.nodes;
         if nodes.is_empty() {
             ui.weak("No base pieces.");
         }
         if self.material_steps {
-            let levels = Catalog::levels(&nodes);
+            let levels = &calculation.levels;
             let highest = levels.keys().max().copied().unwrap_or(0);
             for (level, items) in levels.iter().rev() {
                 for (id, count) in items {
@@ -890,7 +922,7 @@ impl Planner {
         }
     }
     fn material_check(&self, ui: &mut egui::Ui, plan: &mut MaterialPlan, id: &str, count: u64) {
-        let mut checked = self.catalog.checked_items(plan).contains(id);
+        let mut checked = self.material_checklist.borrow().checked.contains(id);
         let name = self
             .catalog
             .items
@@ -902,6 +934,9 @@ impl Planner {
             .changed()
         {
             self.catalog.set_checked(plan, id, checked);
+            self.material_checklist
+                .borrow_mut()
+                .refresh(&self.catalog, plan);
         }
     }
     fn material_tree(&self, ui: &mut egui::Ui, plan: &mut MaterialPlan, node: &Node, path: &str) {
@@ -2551,6 +2586,22 @@ pub(crate) fn benchmark_cpu(args: Vec<PathBuf>) -> Result<(), String> {
     }
     let full: Plan = serde_json::from_slice(&std::fs::read(&args[1]).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    // Benchmark warmed UI work rather than the newly asynchronous reference load.
+    let warm_context = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let state = crate::planning::load_state(&args[0], &warm_context);
+        if state.ready && !state.loading {
+            if let Some(error) = state.error {
+                return Err(error);
+            }
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("Planning reference warmup timed out".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let mut cases = Vec::new();
     for limit in [
         100usize,
@@ -2571,7 +2622,11 @@ pub(crate) fn benchmark_cpu(args: Vec<PathBuf>) -> Result<(), String> {
         let context = egui::Context::default();
         let mut scenes = Vec::new();
         let mut panels = Vec::new();
+        let mut snapshots = Vec::new();
         for frame in 0..8 {
+            let snapshot_start = std::time::Instant::now();
+            let before = std::hint::black_box(app.plan.clone());
+            let snapshot_ms = snapshot_start.elapsed().as_secs_f64() * 1000.;
             let start = std::time::Instant::now();
             let count = std::hint::black_box(app.instances()).len();
             let scene_ms = start.elapsed().as_secs_f64() * 1000.;
@@ -2602,9 +2657,11 @@ pub(crate) fn benchmark_cpu(args: Vec<PathBuf>) -> Result<(), String> {
             if frame > 0 {
                 scenes.push(scene_ms);
                 panels.push(start.elapsed().as_secs_f64() * 1000.);
+                snapshots.push(snapshot_ms);
             }
+            app.record_edit(before);
             if frame == 7 {
-                cases.push(serde_json::json!({"components":app.plan.placements.len()+app.plan.attachments.len(),"instances":count,"scene_ms":scenes,"panels_ms":panels}));
+                cases.push(serde_json::json!({"components":app.plan.placements.len()+app.plan.attachments.len(),"instances":count,"scene_ms":scenes,"panels_ms":panels,"snapshot_ms":snapshots}));
             }
         }
     }
