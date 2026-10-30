@@ -262,10 +262,7 @@ impl View {
         instances: &[Instance],
         height: f32,
     ) -> Interaction {
-        let response = ui.allocate_response(
-            ui.available_size().max(egui::vec2(50., 50.)),
-            egui::Sense::click_and_drag(),
-        );
+        let response = ui.allocate_rect(visible_viewport(ui), egui::Sense::click_and_drag());
         let rect = response.rect;
         if response.clicked() || response.drag_started() {
             response.request_focus();
@@ -327,17 +324,22 @@ impl View {
                 ui.ctx().request_repaint();
             }
         }
-        let matrix = self.camera.matrix(rect.aspect_ratio());
-        let ray = response.hover_pos().and_then(|p| {
-            let ndc = [
-                (p.x - rect.left()) / rect.width() * 2. - 1.,
-                1. - (p.y - rect.top()) / rect.height() * 2.,
-            ];
-            Some((
-                world_from_depth(matrix, [ndc[0], ndc[1], -1.])?,
-                world_from_depth(matrix, [ndc[0], ndc[1], 1.])?,
-            ))
-        });
+        let matrix = self
+            .camera
+            .matrix(rect.width().max(1.) / rect.height().max(1.));
+        let ray = response
+            .hover_pos()
+            .filter(|_| rect.is_positive())
+            .and_then(|p| {
+                let ndc = [
+                    (p.x - rect.left()) / rect.width() * 2. - 1.,
+                    1. - (p.y - rect.top()) / rect.height() * 2.,
+                ];
+                Some((
+                    world_from_depth(matrix, [ndc[0], ndc[1], -1.])?,
+                    world_from_depth(matrix, [ndc[0], ndc[1], 1.])?,
+                ))
+            });
         let mut hit = None;
         let mut nearest = f32::INFINITY;
         if let Some((start, end)) = ray {
@@ -501,6 +503,9 @@ impl View {
         input: &Interaction,
         instances: Vec<Instance>,
     ) {
+        if !input.rect.is_positive() {
+            return;
+        }
         ui.painter()
             .rect_filled(input.rect, 0., egui::Color32::from_rgb(12, 70, 104));
         let Some(gl) = gl else {
@@ -1031,6 +1036,7 @@ impl Graphics {
             gl.bind_vertex_array(None);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+            presentation_scissor(gl, &info);
             gl.blit_framebuffer(
                 0,
                 0,
@@ -1046,14 +1052,6 @@ impl Graphics {
             gl.bind_framebuffer(glow::FRAMEBUFFER, destination);
             gl.front_face(previous_front_face);
             gl.disable(glow::DEPTH_TEST);
-            gl.enable(glow::SCISSOR_TEST);
-            let clip = info.clip_rect_in_pixels();
-            gl.scissor(
-                clip.left_px,
-                clip.from_bottom_px,
-                clip.width_px,
-                clip.height_px,
-            );
         }
     }
     fn destroy(&mut self, gl: &glow::Context) {
@@ -1089,6 +1087,122 @@ mod native_tests {
         fn CGLDestroyContext(c: *mut c_void) -> i32;
         fn CGLDestroyPixelFormat(p: *mut c_void) -> i32;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// The callback viewport can be larger than its visible central-panel clip.
+    /// A framebuffer blit must preserve every sidebar pixel, including on Retina.
+    #[test]
+    #[ignore = "requires a macOS desktop OpenGL connection"]
+    fn planner_blit_preserves_sidebar_pixels_at_multiple_display_scales() {
+        unsafe {
+            let mut format = std::ptr::null_mut();
+            let mut context = std::ptr::null_mut();
+            let mut count = 0;
+            assert_eq!(
+                CGLChoosePixelFormat([99, 0x3200, 73, 0].as_ptr(), &mut format, &mut count),
+                0
+            );
+            assert_eq!(
+                CGLCreateContext(format, std::ptr::null_mut(), &mut context),
+                0
+            );
+            assert_eq!(CGLSetCurrentContext(context), 0);
+            let gl = glow::Context::from_loader_function(|name| {
+                dlsym(-2isize as *mut c_void, CString::new(name).unwrap().as_ptr())
+            });
+            let mut graphics = Graphics::new(&gl).unwrap();
+            let target = gl.create_framebuffer().unwrap();
+            let texture = gl.create_texture().unwrap();
+            for scale in [1., 1.5, 2.] {
+                let (width, height) = ((128. * scale) as i32, (96. * scale) as i32);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    width,
+                    height,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(texture),
+                    0,
+                );
+                assert_eq!(
+                    gl.check_framebuffer_status(glow::FRAMEBUFFER),
+                    glow::FRAMEBUFFER_COMPLETE
+                );
+                gl.disable(glow::SCISSOR_TEST);
+                gl.color_mask(true, true, true, true);
+                gl.clear_color(1., 0., 1., 1.);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                let info = egui::PaintCallbackInfo {
+                    viewport: egui::Rect::from_min_size(egui::pos2(10., 8.), egui::vec2(80., 64.)),
+                    clip_rect: egui::Rect::from_min_size(
+                        egui::pos2(24., 20.),
+                        egui::vec2(40., 35.),
+                    ),
+                    pixels_per_point: scale,
+                    screen_size_px: [width as u32, height as u32],
+                };
+                let clip = info.clip_rect_in_pixels();
+                graphics.paint(
+                    &gl,
+                    Some(target),
+                    info,
+                    [
+                        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+                    ],
+                    &[],
+                    false,
+                    false,
+                );
+                gl.finish();
+                let mut pixels = vec![0u8; (width * height * 4) as usize];
+                gl.read_pixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixels)),
+                );
+                assert_eq!(gl.get_error(), glow::NO_ERROR);
+                for y in 0..height {
+                    for x in 0..width {
+                        let inside = x >= clip.left_px
+                            && x < clip.left_px + clip.width_px
+                            && y >= clip.from_bottom_px
+                            && y < clip.from_bottom_px + clip.height_px;
+                        let expected = if inside {
+                            [12, 70, 104, 255]
+                        } else {
+                            [255, 0, 255, 255]
+                        };
+                        let offset = ((y * width + x) * 4) as usize;
+                        assert_eq!(
+                            &pixels[offset..offset + 4],
+                            &expected,
+                            "scale {scale}, pixel ({x},{y}), inside={inside}"
+                        );
+                    }
+                }
+            }
+            graphics.destroy(&gl);
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            CGLSetCurrentContext(std::ptr::null_mut());
+            CGLDestroyContext(context);
+            CGLDestroyPixelFormat(format);
+        }
     }
 
     /// Exercise the actual shader, depth target and blit across hover changes.

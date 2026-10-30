@@ -1194,6 +1194,7 @@ impl Gpu {
             }
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.resolved));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+            presentation_scissor(gl, &info);
             gl.blit_framebuffer(
                 0,
                 0,
@@ -1210,14 +1211,6 @@ impl Gpu {
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.front_face(glow::CCW);
-            gl.enable(glow::SCISSOR_TEST);
-            let clip = info.clip_rect_in_pixels();
-            gl.scissor(
-                clip.left_px,
-                clip.from_bottom_px,
-                clip.width_px,
-                clip.height_px,
-            );
         }
     }
     pub(crate) fn destroy(&mut self, gl: &glow::Context) {

@@ -12,7 +12,9 @@ use crate::{Atlas, Pick, color, kind_color, saved_position};
 use atlas_core::*;
 
 use crate::terrain_colours;
+mod clipping;
 mod export;
+use clipping::*;
 pub(crate) mod planner;
 mod seams;
 pub use export::run_export_worker;
