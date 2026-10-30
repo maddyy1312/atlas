@@ -20,7 +20,7 @@ use std::{
 #[serde(default)]
 struct Dataset {
     schema_version: u32,
-    pieces: Vec<Piece>,
+    pieces: rules::PieceCatalog,
     rules: serde_json::Value,
     recipes: serde_json::Value,
 }
@@ -153,12 +153,9 @@ impl Planner {
                 }
                 serde_json::from_slice::<Dataset>(&b).map_err(|e| e.to_string())
             })
-            .and_then(|mut data| {
+            .and_then(|data| {
                 if data.schema_version != 1 || data.pieces.len() > 2000 {
                     return Err("Unsupported base planner dataset".into());
-                }
-                for piece in &mut data.pieces {
-                    rules::normalize_piece(piece);
                 }
                 let mut seen = BTreeSet::new();
                 for p in &data.pieces {
@@ -169,7 +166,6 @@ impl Planner {
                         return Err("Invalid base planner piece metadata".into());
                     }
                 }
-                data.pieces.sort_by_key(|p| p.order);
                 let catalog = Catalog::parse(&data.recipes.to_string())?;
                 Ok((data, catalog))
             });
@@ -2231,7 +2227,7 @@ mod tests {
         piece
             .extra
             .insert("body_mesh".into(), serde_json::json!(""));
-        app.data.pieces = vec![piece];
+        app.data.pieces = vec![piece].into();
         app.plan.placements = vec![Placement {
             id: 1,
             tech: "TestFoundation".into(),
@@ -2271,7 +2267,7 @@ mod tests {
             occupancy: "wall".into(),
             ..Default::default()
         };
-        app.data.pieces = vec![room, window];
+        app.data.pieces = vec![room, window].into();
         app.plan.placements = vec![Placement {
             id: 1,
             tech: "TestRoom".into(),
@@ -2313,7 +2309,7 @@ mod tests {
                 {"mesh":"inside-bottom","role":"floor"}
             ]),
         );
-        app.data.pieces = vec![room];
+        app.data.pieces = vec![room].into();
         app.plan.placements = vec![
             Placement {
                 id: 1,
@@ -2401,7 +2397,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        app.data.pieces = vec![room, neighbor];
+        app.data.pieces = vec![room, neighbor].into();
         app.plan.placements = vec![
             Placement {
                 id: 1,

@@ -269,7 +269,10 @@ pub(super) fn validate(plan: &Plan) -> Result<(), String> {
 
 /// Resolve both new saves with membership IDs and older plans containing only
 /// socket-connected rooms. This keeps individual-base loading backward compatible.
-pub(super) fn groups(plan: &Plan, pieces: &[rules::Piece]) -> Vec<(u64, Vec<u64>)> {
+pub(super) fn groups(
+    plan: &Plan,
+    pieces: &(impl rules::PieceLookup + ?Sized),
+) -> Vec<(u64, Vec<u64>)> {
     let mut edges = rules::connected_pairs(pieces, &plan.placements);
     let mut roots = BTreeMap::new();
     for p in &plan.placements {
@@ -281,6 +284,12 @@ pub(super) fn groups(plan: &Plan, pieces: &[rules::Piece]) -> Vec<(u64, Vec<u64>
             }
         }
     }
+    let mut adjacency = BTreeMap::<u64, Vec<u64>>::new();
+    for (a, b) in edges {
+        adjacency.entry(a).or_default().push(b);
+        adjacency.entry(b).or_default().push(a);
+    }
+    let base_ids: BTreeMap<_, _> = plan.placements.iter().map(|p| (p.id, p.base_id)).collect();
     let mut remaining: BTreeSet<_> = plan.placements.iter().map(|p| p.id).collect();
     let mut result = Vec::new();
     while let Some(&first) = remaining.first() {
@@ -291,27 +300,26 @@ pub(super) fn groups(plan: &Plan, pieces: &[rules::Piece]) -> Vec<(u64, Vec<u64>
                 continue;
             }
             members.push(id);
-            for &(a, b) in &edges {
-                if a == id {
-                    todo.push(b);
-                } else if b == id {
-                    todo.push(a);
-                }
+            if let Some(neighbors) = adjacency.get(&id) {
+                todo.extend(neighbors);
             }
         }
         members.sort_unstable();
-        let key = plan
-            .placements
-            .iter()
-            .find(|p| p.id == first)
-            .map(|p| if p.base_id == 0 { first } else { p.base_id })
+        let key = base_ids
+            .get(&first)
+            .copied()
+            .filter(|&id| id != 0)
             .unwrap_or(first);
         result.push((key, members));
     }
     result
 }
 
-fn subset(plan: &Plan, members: Option<&[u64]>, pieces: &[rules::Piece]) -> Plan {
+fn subset(
+    plan: &Plan,
+    members: Option<&[u64]>,
+    pieces: &(impl rules::PieceLookup + ?Sized),
+) -> Plan {
     let mut copy = plan.clone();
     if let Some(members) = members {
         let ids: BTreeSet<_> = members.iter().copied().collect();

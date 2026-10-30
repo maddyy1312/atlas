@@ -236,7 +236,7 @@ fn power_piece(
 /// network or a prediction of fuel endurance/day-night duty cycles.
 pub fn totals(
     rules: &Value,
-    pieces: &[Piece],
+    pieces: &(impl base_planner_rules::PieceLookup + ?Sized),
     placed: &[Placement],
     attachments: &[Attachment],
     depth: f32,

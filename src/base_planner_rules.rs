@@ -150,8 +150,68 @@ pub fn normalize_piece(piece: &mut Piece) {
     }
 }
 
-pub fn find_piece<'a>(pieces: &'a [Piece], key: &str) -> Option<&'a Piece> {
-    pieces.iter().find(|p| p.key() == key || p.id == key)
+/// Immutable catalog with aliases resolved once at the import boundary.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "Vec<Piece>")]
+pub struct PieceCatalog {
+    pieces: Vec<Piece>,
+    by_key: std::collections::HashMap<String, usize>,
+}
+impl From<Vec<Piece>> for PieceCatalog {
+    fn from(mut pieces: Vec<Piece>) -> Self {
+        for piece in &mut pieces {
+            normalize_piece(piece);
+        }
+        pieces.sort_by_key(|p| p.order);
+        let mut by_key = std::collections::HashMap::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            // Retain the first match, including collisions between an ID and a TechType.
+            for key in [piece.key(), piece.id.as_str()] {
+                by_key.entry(key.to_owned()).or_insert(index);
+            }
+        }
+        Self { pieces, by_key }
+    }
+}
+impl std::ops::Deref for PieceCatalog {
+    type Target = [Piece];
+    fn deref(&self) -> &Self::Target {
+        &self.pieces
+    }
+}
+impl<'a> IntoIterator for &'a PieceCatalog {
+    type Item = &'a Piece;
+    type IntoIter = std::slice::Iter<'a, Piece>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.pieces.iter()
+    }
+}
+/// Slices remain useful for small rule fixtures; production uses PieceCatalog.
+pub trait PieceLookup {
+    fn lookup(&self, key: &str) -> Option<&Piece>;
+}
+impl PieceLookup for PieceCatalog {
+    fn lookup(&self, key: &str) -> Option<&Piece> {
+        self.by_key.get(key).map(|&i| &self.pieces[i])
+    }
+}
+impl PieceLookup for [Piece] {
+    fn lookup(&self, key: &str) -> Option<&Piece> {
+        self.iter().find(|p| p.key() == key || p.id == key)
+    }
+}
+impl PieceLookup for Vec<Piece> {
+    fn lookup(&self, key: &str) -> Option<&Piece> {
+        self.as_slice().lookup(key)
+    }
+}
+impl<const N: usize> PieceLookup for [Piece; N] {
+    fn lookup(&self, key: &str) -> Option<&Piece> {
+        self.as_slice().lookup(key)
+    }
+}
+pub fn find_piece<'a>(pieces: &'a (impl PieceLookup + ?Sized), key: &str) -> Option<&'a Piece> {
+    pieces.lookup(key)
 }
 pub fn rotate(p: [f32; 3], yaw: u8) -> [f32; 3] {
     match yaw % 4 {
@@ -200,7 +260,7 @@ fn socket_pair(a: &Connector, b: &Connector, pa: &Placement, pb: &Placement) -> 
 /// within one cell. The game's separate terrain/ground-distance test is omitted.
 pub fn snap(
     piece: &Piece,
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     placed: &[Placement],
     cursor: [f32; 3],
     yaw: u8,
@@ -356,7 +416,7 @@ fn overlaps(a: [f32; 6], b: [f32; 6]) -> bool {
 /// collars legitimately overlap in the game.
 pub fn validate(
     piece: &Piece,
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     placed: &[Placement],
     candidate: &Candidate,
 ) -> Result<(), String> {
@@ -621,7 +681,11 @@ pub fn wall_count(piece: &Piece) -> usize {
         piece.wall_slots
     }
 }
-pub fn blocked_walls(pieces: &[Piece], placed: &[Placement], parent_id: u64) -> BTreeSet<usize> {
+pub fn blocked_walls(
+    pieces: &(impl PieceLookup + ?Sized),
+    placed: &[Placement],
+    parent_id: u64,
+) -> BTreeSet<usize> {
     let Some(parent) = placed.iter().find(|p| p.id == parent_id) else {
         return BTreeSet::new();
     };
@@ -662,7 +726,7 @@ pub fn blocked_walls(pieces: &[Piece], placed: &[Placement], parent_id: u64) -> 
 /// A wall fabricator/radio or standing locker is `free` and is intentionally not
 /// counted against the room's eight structural wall slots.
 pub fn interior_allowed(
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     placed: &[Placement],
     attachments: &[Attachment],
     parent_id: u64,
@@ -1041,7 +1105,164 @@ pub fn interior_allowed(
 /// Base membership is authoritative for new plans. Older plans retain support
 /// and adjacency edges so foundations and stacked rooms are not counted as
 /// independent hulls merely because their port list is empty.
-pub fn connected_pairs(pieces: &[Piece], placed: &[Placement]) -> Vec<(u64, u64)> {
+pub fn connected_pairs(
+    pieces: &(impl PieceLookup + ?Sized),
+    placed: &[Placement],
+) -> Vec<(u64, u64)> {
+    // Membership needs a spanning tree, never a quadratic clique.
+    let cells: Vec<_> = placed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let piece = find_piece(pieces, &p.tech)?;
+            piece.is_cell().then_some((i, piece))
+        })
+        .collect();
+    let mut roots = std::collections::HashMap::new();
+    let mut edges = BTreeSet::new();
+    for &(i, _) in &cells {
+        if placed[i].base_id != 0 {
+            let first = *roots.entry(placed[i].base_id).or_insert(i);
+            if first != i {
+                edges.insert((first, i));
+            }
+        }
+    }
+    if !cells.iter().any(|&(i, _)| placed[i].base_id == 0) {
+        return edges
+            .into_iter()
+            .map(|(a, b)| (placed[a].id, placed[b].id))
+            .collect();
+    }
+    let occupied: Vec<_> = cells
+        .iter()
+        .map(|&(i, p)| occupied_cells(p, &placed[i]))
+        .collect();
+    let mut nearby = BTreeSet::new();
+    let mut add_pair = |a: usize, b: usize| {
+        let (ia, ib) = (cells[a].0, cells[b].0);
+        if ia != ib && (placed[ia].base_id == 0 || placed[ib].base_id == 0) {
+            nearby.insert((a.min(b), a.max(b)));
+        }
+    };
+    // Index grid cells for foundation support and stacked-room candidates.
+    let mut grid_index = std::collections::HashMap::<[i32; 3], Vec<usize>>::new();
+    for (i, positions) in occupied.iter().enumerate() {
+        for &cell in positions {
+            grid_index.entry(cell).or_default().push(i);
+        }
+    }
+    for (i, positions) in occupied.iter().enumerate() {
+        for cell in positions {
+            for axis in 0..3 {
+                for direction in [-1, 1] {
+                    let mut neighbor = *cell;
+                    neighbor[axis] = neighbor[axis].saturating_add(direction);
+                    if let Some(entries) = grid_index.get(&neighbor) {
+                        for &j in entries {
+                            add_pair(i, j);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Quantized world sockets catch authored connectors outside the occupied grid.
+    // Bins exceed the exact socket tolerance; the original predicate still decides.
+    let bucket = |p: [f32; 3]| p.map(|v| (f64::from(v) / 0.125).floor() as i64);
+    let mut sockets = std::collections::HashMap::<[i64; 3], Vec<usize>>::new();
+    for (i, &(at, piece)) in cells.iter().enumerate() {
+        for connector in piece.connectors.iter().filter(|c| c.kind == "connection") {
+            let key = bucket(world(connector.position, &placed[at]));
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(entries) = sockets.get(&[key[0] + dx, key[1] + dy, key[2] + dz])
+                        {
+                            for &j in entries {
+                                add_pair(i, j);
+                            }
+                        }
+                    }
+                }
+            }
+            sockets.entry(key).or_default().push(i);
+        }
+    }
+    // Preserve legacy empty-grid room semantics from older imports.
+    for (i, &(at, piece)) in cells
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| occupied[*i].is_empty())
+    {
+        if matches!(
+            piece.cell_type.as_str(),
+            "Room" | "LargeRoom" | "LargeRoomRotated"
+        ) {
+            for (j, &(_, other)) in cells.iter().enumerate().take(i) {
+                if occupied[j].is_empty() && piece.cell_type == other.cell_type {
+                    add_pair(i, j);
+                }
+            }
+        }
+        let _ = at;
+    }
+    let foundation = |p: &Piece| {
+        matches!(
+            p.cell_type.as_str(),
+            "Foundation"
+                | "WallFoundationN"
+                | "WallFoundationW"
+                | "WallFoundationS"
+                | "WallFoundationE"
+        )
+    };
+    let room = |p: &Piece| {
+        matches!(
+            p.cell_type.as_str(),
+            "Room" | "LargeRoom" | "LargeRoomRotated"
+        )
+    };
+    for (i, j) in nearby {
+        let ((ia, pa), (ib, pb)) = (cells[i], cells[j]);
+        let (a, b) = (&placed[ia], &placed[ib]);
+        let (ac, bc) = (&occupied[i], &occupied[j]);
+        let ports = pa
+            .connectors
+            .iter()
+            .any(|ca| pb.connectors.iter().any(|cb| socket_pair(ca, cb, a, b)));
+        let support = (foundation(pa) || foundation(pb))
+            && ac.iter().any(|x| {
+                bc.iter().any(|y| {
+                    (0..3)
+                        .map(|k| (i64::from(x[k]) - i64::from(y[k])).abs())
+                        .sum::<i64>()
+                        == 1
+                })
+            });
+        let stacked = room(pa)
+            && room(pb)
+            && pa.cell_type == pb.cell_type
+            && ac.len() == bc.len()
+            && [-1, 1].iter().any(|dy| {
+                ac.iter()
+                    .all(|c| bc.contains(&[c[0], c[1].saturating_add(*dy), c[2]]))
+            });
+        if ports || support || stacked {
+            edges.insert((ia.min(ib), ia.max(ib)));
+        }
+    }
+    edges
+        .into_iter()
+        .map(|(a, b)| (placed[a].id, placed[b].id))
+        .collect()
+}
+
+#[cfg(test)]
+fn connected_pairs_reference(
+    pieces: &(impl PieceLookup + ?Sized),
+    placed: &[Placement],
+) -> Vec<(u64, u64)> {
     let mut result = Vec::new();
     for (i, a) in placed.iter().enumerate() {
         for b in &placed[i + 1..] {
@@ -1193,7 +1414,7 @@ pub struct PartitionVisual {
     pub door_yaw: f32,
 }
 pub fn partition_visual(
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     placed: &[Placement],
     attachments: &[Attachment],
     parent_id: u64,
@@ -1330,7 +1551,7 @@ pub fn partition_visual(
 /// Dynamic floor/ceiling hole caps are omitted only for a fitted ladder or a
 /// containment column that actually crosses that cell's vertical boundary.
 pub fn cover_is_open(
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     placed: &[Placement],
     attachments: &[Attachment],
     parent_id: u64,
@@ -1420,7 +1641,7 @@ pub fn cover_is_open(
 /// World-space anchor for structural accessories; free furniture is listed in
 /// the interior panel rather than assigned an invented position by the planner.
 pub fn attachment_transform(
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     parent: &Placement,
     component: &Piece,
     slot: Option<usize>,
@@ -1513,7 +1734,7 @@ pub fn attachment_transform(
 /// must be removed first. Interior decorative furniture does not reserve a face.
 pub fn validate_with_attachments(
     piece: &Piece,
-    pieces: &[Piece],
+    pieces: &(impl PieceLookup + ?Sized),
     placed: &[Placement],
     attachments: &[Attachment],
     candidate: &Candidate,
@@ -1765,6 +1986,101 @@ mod tests {
             wall_slot: Some(slot),
             ..Default::default()
         }
+    }
+    #[test]
+    fn indexed_catalog_preserves_alias_precedence() {
+        let catalog = PieceCatalog::from(vec![
+            Piece {
+                id: "alias".into(),
+                tech: "first".into(),
+                order: 1,
+                ..Default::default()
+            },
+            Piece {
+                id: "second".into(),
+                tech: "alias".into(),
+                order: 2,
+                ..Default::default()
+            },
+        ]);
+        for key in ["first", "alias", "second", "missing"] {
+            assert_eq!(
+                find_piece(&catalog, key).map(|p| &p.id),
+                find_piece(&*catalog, key).map(|p| &p.id)
+            );
+        }
+    }
+    #[test]
+    fn connectivity_matches_reference_and_scales() {
+        fn components(placed: &[Placement], edges: Vec<(u64, u64)>) -> BTreeSet<Vec<u64>> {
+            let mut graph = BTreeMap::<u64, Vec<u64>>::new();
+            for (a, b) in edges {
+                graph.entry(a).or_default().push(b);
+                graph.entry(b).or_default().push(a);
+            }
+            let mut unseen: BTreeSet<_> = placed.iter().map(|p| p.id).collect();
+            let mut out = BTreeSet::new();
+            while let Some(&first) = unseen.first() {
+                let mut todo = vec![first];
+                let mut group = vec![];
+                while let Some(id) = todo.pop() {
+                    if unseen.remove(&id) {
+                        group.push(id);
+                        if let Some(next) = graph.get(&id) {
+                            todo.extend(next);
+                        }
+                    }
+                }
+                group.sort_unstable();
+                out.insert(group);
+            }
+            out
+        }
+        let pieces = vec![
+            room(),
+            cell_piece("BaseFoundation", "Foundation", [2, 1, 2]),
+            corridor(),
+        ];
+        // Cover rotations, touching/overlapping cells, mixed membership and legacy sockets.
+        for seed in 0..12_u64 {
+            let placed: Vec<_> = (0..80)
+                .map(|i| {
+                    let mut p = at(
+                        i + 1,
+                        &pieces[(i as usize + seed as usize) % pieces.len()].tech,
+                        [
+                            ((i * 7 + seed) % 13) as f32 * 5.,
+                            ((i + seed) % 3) as f32 * 3.5,
+                            ((i * 3 + seed) % 11) as f32 * 5.,
+                        ],
+                    );
+                    p.yaw = (i % 4) as u8;
+                    p.base_id = if i % 3 == 0 { 0 } else { i % 4 + 100 };
+                    p
+                })
+                .collect();
+            assert_eq!(
+                components(&placed, connected_pairs(&pieces, &placed)),
+                components(&placed, connected_pairs_reference(&pieces, &placed))
+            );
+        }
+        let catalog = PieceCatalog::from(pieces);
+        let placed: Vec<_> = (0..1500)
+            .map(|i| {
+                let mut p = at(i + 1, "BaseRoom", [i as f32 * 20., 0., 0.]);
+                p.base_id = 1;
+                p
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let old = connected_pairs_reference(&catalog, &placed);
+        let old_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = std::time::Instant::now();
+        let new = connected_pairs(&catalog, &placed);
+        let new_ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(new.len(), placed.len() - 1);
+        assert_eq!(components(&placed, new), components(&placed, old));
+        println!("connectivity 1500 cells: reference {old_ms:.3} ms, indexed {new_ms:.3} ms");
     }
     #[test]
     fn game_grid_rounding_and_rotated_footprint_match() {

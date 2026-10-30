@@ -259,7 +259,7 @@ fn broad_box(piece: &Piece, at: &Placement) -> Shape {
 /// New imports must not silently treat unsupported data as empty physical space.
 pub fn validate(
     candidate: &Piece,
-    pieces: &[Piece],
+    pieces: &(impl rules::PieceLookup + ?Sized),
     placed: &[Placement],
     at: &Candidate,
     allowed: Option<AllowedCollider>,
@@ -455,7 +455,12 @@ fn ray_capsule(origin: V, direction: V, s: &Shape) -> Option<(f32, V)> {
 }
 /// Raycast imported physical geometry for exterior-device mounting. The caller
 /// can pass the exact hit collider back to `validate` as its single exemption.
-pub fn raycast(pieces: &[Piece], placed: &[Placement], origin: V, direction: V) -> Option<RayHit> {
+pub fn raycast(
+    pieces: &(impl rules::PieceLookup + ?Sized),
+    placed: &[Placement],
+    origin: V,
+    direction: V,
+) -> Option<RayHit> {
     let direction = unit(direction);
     if length(direction) < EPS {
         return None;
