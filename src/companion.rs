@@ -153,6 +153,12 @@ impl Default for Dashboard {
     }
 }
 impl Dashboard {
+    pub fn invalidate(&mut self) {
+        self.cache.invalidate();
+        self.icons.clear();
+        self.comparison = None;
+    }
+
     pub fn report(&mut self, message: String) {
         self.status = Some(message);
     }
@@ -229,8 +235,9 @@ impl Dashboard {
         atlas: Option<&crate::Atlas>,
         share: Option<ShareInput>,
     ) -> Option<Action> {
-        let data = self.cache.get(root);
-        let rules = crate::planning::load(root);
+        let data = self.cache.get(root, ctx);
+        let rules_reference = crate::planning::load_state(root, ctx);
+        let rules = rules_reference.data;
         let mut action = None;
         if !self.manual_loaded {
             self.manual = std::fs::read(&self.manual_path)
@@ -249,6 +256,21 @@ impl Dashboard {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(MUTED, status);
                 });
+            }
+            if let Some(error) = &self.cache.error {
+                ui.collapsing("Reference data could not be refreshed", |ui| {
+                    ui.label(error);
+                });
+            }
+            if let Some(error) = &rules_reference.error {
+                ui.collapsing("Planning data could not be refreshed", |ui| {
+                    ui.label(error);
+                });
+            }
+            if !self.cache.ready || !rules_reference.ready {
+                ui.spinner();
+                ui.label("Loading reference data…");
+                return;
             }
             match self.view {
                 View::Food | View::Garden => {

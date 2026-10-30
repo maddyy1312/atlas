@@ -1,5 +1,5 @@
-//! Inventory icons shared by food and renewal cards. File revisions are part of
-//! the texture key so replacing an import also retries previously missing files.
+//! Inventory icons shared by food and renewal cards. Dataset revisions invalidate
+//! the bounded texture cache so a replacement import retries missing files.
 use super::*;
 pub(super) fn path<'a>(data: &'a Knowledge, tech: &str) -> Option<&'a str> {
     let direct = |tech: &str| {

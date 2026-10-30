@@ -35,3 +35,13 @@ Use `persistence::create_new` when a saved-plan name must never overwrite an exi
 Run the existing Rust suite and relevant Python tests after structural changes. The planner CPU benchmark records scene preparation and side-panel times, not complete GPU frame times. Keep formatting-only changes in a separate commit from behavior changes.
 
 Build with `cargo build --release --locked`. Put local packages, evidence and downloaded tools under the Git-ignored `artefacts/` directory. Package on the target OS/CPU, run the release audit, sign the macOS bundle, and recreate its ZIP after signing. Commit locally; publish only when explicitly requested.
+
+## Performance caches
+
+The planner uses an immutable `PieceCatalog` with indexed aliases. Legacy connectivity uses spatial grid/socket candidates; explicit base memberships use spanning trees. Plan collections are shared until a write, with versions for geometry, groups and power caches. Selection is UI state, excluded from plan snapshots and geometry construction.
+
+Crafting calculations are keyed by requested quantities and inventory revision/scope. Catalog rows and category trees use precomputed search text and shared item records. Encyclopedia text is normalized once and search masks are rebuilt only when query/filter inputs change.
+
+`icon_cache` decodes visible PNG icons on workers. It retains at most 512 entries and 32 MiB of decoded texture data per cache, with two pending decoders and a 128-pixel thumbnail limit. Cached hits perform no filesystem calls. Import revisions invalidate old entries.
+
+`reference_cache` checks metadata and reloads changed reference files on workers. Unchanged documents retain their shared values, malformed replacements keep the previous valid value, and views expose refresh errors. Import completion explicitly requests a new check and discards older in-flight results. The planning cache mutex protects only state updates; disk reads and parsing happen outside it.

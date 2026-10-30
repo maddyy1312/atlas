@@ -191,6 +191,15 @@ mod tests {
         let b = cache.get(&c, &p, &stock, 1, false).unwrap();
         assert!(!Arc::ptr_eq(&a, &b));
         assert_eq!(b.nodes[0].quantity, 2);
+        let owned = BTreeMap::from([("a".into(), 2)]);
+        assert!(cache.get(&c, &p, &owned, 2, true).unwrap().nodes.is_empty());
+        assert!(
+            !cache
+                .get(&c, &p, &owned, 2, false)
+                .unwrap()
+                .nodes
+                .is_empty()
+        );
         let mut check = ChecklistCache::default();
         check.refresh(&c, &p);
         assert!(check.checked.contains("raw"));

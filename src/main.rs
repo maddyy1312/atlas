@@ -36,6 +36,7 @@ mod overlays;
 mod persistence;
 mod planning;
 mod process;
+mod reference_cache;
 mod resource_estimates;
 mod saves;
 mod setup;

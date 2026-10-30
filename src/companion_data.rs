@@ -2,11 +2,7 @@
 //! a zero-valued statistic; generated game data stays outside the application.
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
-};
+use std::{path::Path, sync::Arc};
 #[derive(Default, Deserialize, Clone)]
 #[serde(default)]
 pub struct Food {
@@ -76,113 +72,103 @@ const FILES: [&str; 8] = [
     "encyclopedia-details.json",
     "recipes.json",
 ];
-fn read(path: &Path) -> Value {
-    if std::fs::metadata(path).is_ok_and(|m| m.len() <= 64 * 1024 * 1024) {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    } else {
-        Value::Null
-    }
-}
 #[derive(Default)]
 pub struct Cache {
-    root: PathBuf,
-    stamp: Vec<Option<SystemTime>>,
-    checked: Option<Instant>,
-    data: Arc<Knowledge>,
+    inner: crate::reference_cache::Cache<Knowledge>,
+    pub loading: bool,
+    pub ready: bool,
+    pub error: Option<String>,
 }
 impl Cache {
-    pub fn get(&mut self, root: &Path) -> Arc<Knowledge> {
-        if self.root == root
-            && self
-                .checked
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
-            return self.data.clone();
-        }
-        self.checked = Some(Instant::now());
-        let stamp = FILES
-            .iter()
-            .map(|n| {
-                std::fs::metadata(root.join(n))
-                    .and_then(|m| m.modified())
-                    .ok()
-            })
-            .collect::<Vec<_>>();
-        if self.root != root || self.stamp != stamp {
-            self.root = root.to_owned();
-            self.stamp = stamp;
-            let guide = serde_json::from_value(read(&root.join(FILES[0]))).unwrap_or_default();
-            let list = |name: &str, key: &str| {
-                read(&root.join(name))[key]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            let solar = read(&root.join(FILES[4]))["rules"]["energy"]["solar"].clone();
-            let details = read(&root.join(FILES[6]));
-            let mut acquisition = std::collections::BTreeSet::new();
-            let mut default_entries = std::collections::BTreeSet::new();
-            if let Some(entries) = details["entries"].as_object() {
-                for (id, entry) in entries {
-                    if entry["acquisition"]
-                        .as_array()
-                        .is_some_and(|v| !v.is_empty())
-                    {
-                        acquisition.insert(id.clone());
-                    }
-                    if entry["acquisition"]
-                        .as_array()
-                        .is_some_and(|v| v.iter().any(|a| a["method"] == "Default"))
-                    {
-                        default_entries.insert(id.clone());
-                    }
-                }
-            }
-            let events = list(FILES[2], "events");
-            for event in &events {
-                for effect in event["effects"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    if let Some(id) = effect
-                        .strip_prefix("Add encyclopedia entry ")
-                        .and_then(|s| s.strip_suffix('.'))
-                    {
-                        acquisition.insert(id.to_owned());
-                    }
-                }
-            }
-            let recipes = read(&root.join(FILES[7]));
-            let craftable = recipes
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| {
-                    r["legacy"] != true
-                        && r["ingredients"].as_array().is_some_and(|v| !v.is_empty())
-                })
-                .filter_map(|r| r["tech_type"].as_str().map(str::to_owned))
-                .collect();
-            self.data = Arc::new(Knowledge {
-                guide,
-                acquisition,
-                default_entries,
-                craftable,
-                entries: list(FILES[1], "entries"),
-                events,
-                sites: list(FILES[3], "sites"),
-                solar,
-                icons: read(&root.join(FILES[5])),
-                icons_revision: self.data.icons_revision.wrapping_add(1),
-            });
-        }
-        self.data.clone()
+    pub fn invalidate(&mut self) {
+        self.inner.invalidate();
     }
+    pub fn get(&mut self, root: &Path, ctx: &eframe::egui::Context) -> Arc<Knowledge> {
+        let state = self.inner.get(root, &FILES, ctx, assemble, validate);
+        self.loading = state.loading;
+        self.ready = state.ready;
+        self.error = state.error;
+        state.data
+    }
+}
+fn validate(index: usize, value: &Value) -> Result<(), String> {
+    if value.is_null() {
+        return Ok(());
+    }
+    match index {
+        0 => serde_json::from_value::<Guide>(value.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        7 if value.is_array() => Ok(()),
+        7 => Err("Expected a recipe list".into()),
+        _ if value.is_object() => Ok(()),
+        _ => Err("Expected a reference object".into()),
+    }
+}
+fn assemble(values: &[Arc<Value>], revisions: &[u64]) -> Result<Knowledge, String> {
+    let guide = if values[0].is_null() {
+        Guide::default()
+    } else {
+        serde_json::from_value((*values[0]).clone()).map_err(|e| e.to_string())?
+    };
+    let list = |index: usize, key: &str| values[index][key].as_array().cloned().unwrap_or_default();
+    let solar = values[4]["rules"]["energy"]["solar"].clone();
+    let details = &values[6];
+    let mut acquisition = std::collections::BTreeSet::new();
+    let mut default_entries = std::collections::BTreeSet::new();
+    if let Some(entries) = details["entries"].as_object() {
+        for (id, entry) in entries {
+            if entry["acquisition"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+            {
+                acquisition.insert(id.clone());
+            }
+            if entry["acquisition"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|a| a["method"] == "Default"))
+            {
+                default_entries.insert(id.clone());
+            }
+        }
+    }
+    let events = list(2, "events");
+    for event in &events {
+        for effect in event["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some(id) = effect
+                .strip_prefix("Add encyclopedia entry ")
+                .and_then(|s| s.strip_suffix('.'))
+            {
+                acquisition.insert(id.to_owned());
+            }
+        }
+    }
+    let craftable = values[7]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| {
+            r["legacy"] != true && r["ingredients"].as_array().is_some_and(|v| !v.is_empty())
+        })
+        .filter_map(|r| r["tech_type"].as_str().map(str::to_owned))
+        .collect();
+    Ok(Knowledge {
+        guide,
+        acquisition,
+        default_entries,
+        craftable,
+        entries: list(1, "entries"),
+        events,
+        sites: list(3, "sites"),
+        solar,
+        icons: (*values[5]).clone(),
+        icons_revision: revisions[5],
+    })
 }
 pub fn label(row: &Value, key: &str) -> String {
     row[key].as_str().unwrap_or("").to_owned()
@@ -211,6 +197,36 @@ pub fn pretty(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_reference_snapshot_when_requested() {
+        let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let mut cache = Cache::default();
+        let start = std::time::Instant::now();
+        cache.get(&root, &ctx);
+        let handoff_us = start.elapsed().as_secs_f64() * 1e6;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let data = loop {
+            let data = cache.get(&root, &ctx);
+            if cache.ready && !cache.loading {
+                break data;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(cache.error.is_none(), "{:?}", cache.error);
+        assert!(!data.guide.foods.is_empty());
+        assert!(!data.entries.is_empty());
+        assert!(data.icons_revision > 0);
+        assert!(std::sync::Arc::ptr_eq(&data, &cache.get(&root, &ctx)));
+        let planning = crate::planning::load_for_test(&root);
+        assert_eq!(planning.schema_version, 1);
+        println!(
+            "reference initial UI handoff: {handoff_us:.3} us; file reads and parsing completed on worker"
+        );
+    }
     #[test]
     fn missing_survival_rates_remain_unknown() {
         let guide: Guide = serde_json::from_value(

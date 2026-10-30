@@ -1203,7 +1203,7 @@ impl Planner {
                 });
                 let curves = self.power_curves();
                 self.power_simulation
-                    .ui(ui, &crate::planning::load(&self.root), &curves);
+                    .ui(ui, &crate::planning::load(&self.root, ui.ctx()), &curves);
                 for unknown in summary.unknown {
                     ui.weak(unknown);
                 }

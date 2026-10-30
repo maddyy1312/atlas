@@ -365,6 +365,8 @@ impl DistributionApp {
         }
     }
     pub(crate) fn changed_data(&mut self, ctx: &egui::Context, map: bool) {
+        self.companion.invalidate();
+        planning::invalidate(&storage::data_dir());
         self.data_manager.invalidate();
         self.map3d.reload();
         if let Some(atlas) = &mut self.atlas {

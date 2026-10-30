@@ -358,24 +358,7 @@ impl Crafting {
     }
 }
 impl Crafting {
-    pub fn ui(&mut self, ctx: &egui::Context) -> bool {
-        if self.error.is_some() {
-            let mut import = false;
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("Crafting");
-                ui.label("Import recipes from your installed game to plan builds and materials.");
-                import = ui.button("Import crafting recipes").clicked();
-                if !self.data_dir.join("recipes.json").exists() {
-                    return;
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error);
-                }
-            });
-            return import;
-        }
-        self.checklist.refresh(&self.catalog, &self.plan);
-        let mut import_icons = false;
+    fn refresh_stock(&mut self) {
         let key = (
             self.snapshot
                 .as_ref()
@@ -401,6 +384,26 @@ impl Crafting {
             self.stock_revision = self.stock_revision.wrapping_add(1);
             self.stock_key = key;
         }
+    }
+    pub fn ui(&mut self, ctx: &egui::Context) -> bool {
+        if self.error.is_some() {
+            let mut import = false;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Crafting");
+                ui.label("Import recipes from your installed game to plan builds and materials.");
+                import = ui.button("Import crafting recipes").clicked();
+                if !self.data_dir.join("recipes.json").exists() {
+                    return;
+                }
+                if let Some(error) = &self.error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                }
+            });
+            return import;
+        }
+        self.checklist.refresh(&self.catalog, &self.plan);
+        let mut import_icons = false;
+        self.refresh_stock();
         egui::SidePanel::left("catalog")
             .default_width(420.0)
             .width_range(300.0..=650.0)
@@ -465,6 +468,7 @@ impl Crafting {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(14.0);
             let use_stock=self.use_inventory&&self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
+            self.refresh_stock();
             self.checklist.refresh(&self.catalog,&self.plan);
             let calculation=match self.calculation.get(&self.catalog,&self.plan,&self.stock,self.stock_revision,use_stock) {
                 Ok(value)=>value,Err(error)=>{ui.colored_label(Color32::LIGHT_RED,error);return;}

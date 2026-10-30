@@ -707,7 +707,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(root.join("metadata.json")).unwrap()).unwrap();
         let info: Value =
             serde_json::from_slice(&std::fs::read(root.join("tech-info.json")).unwrap()).unwrap();
-        let planning = crate::planning::load(
+        let planning = crate::planning::load_for_test(
             &std::env::var_os("ATLAS_RESOURCE_TEST_RULES")
                 .map(PathBuf::from)
                 .unwrap(),

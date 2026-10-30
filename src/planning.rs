@@ -7,7 +7,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant, SystemTime},
 };
 
 /// The imported schema permits additional fields; UI consumers use these typed inputs.
@@ -43,41 +42,55 @@ pub struct Data {
     pub day: Value,
     pub temperature: Value,
 }
-struct Cached {
-    path: std::path::PathBuf,
-    mtime: Option<SystemTime>,
-    checked: Instant,
-    data: Arc<Data>,
+static CACHE: OnceLock<Mutex<BTreeMap<std::path::PathBuf, crate::reference_cache::Cache<Data>>>> =
+    OnceLock::new();
+pub fn invalidate(root: &Path) {
+    if let Some(cache) = CACHE.get() {
+        if let Some(cache) = cache.lock().unwrap().get_mut(root) {
+            cache.invalidate();
+        }
+    }
 }
-pub fn load(root: &Path) -> Arc<Data> {
-    static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap();
-    let path = root.join("planning.json");
-    if let Some(c) = cache.as_ref() {
-        if c.path == path && c.checked.elapsed() < Duration::from_secs(2) {
-            return c.data.clone();
+pub(crate) fn load_state(root: &Path, ctx: &egui::Context) -> crate::reference_cache::State<Data> {
+    fn validate(_: usize, value: &Value) -> Result<(), String> {
+        if value.is_null() {
+            Ok(())
+        } else {
+            serde_json::from_value::<Data>(value.clone())
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         }
     }
-    let mtime = std::fs::metadata(&path).and_then(|v| v.modified()).ok();
-    if let Some(c) = cache.as_mut() {
-        if c.path == path && c.mtime == mtime {
-            c.checked = Instant::now();
-            return c.data.clone();
+    fn build(values: &[Arc<Value>], _: &[u64]) -> Result<Data, String> {
+        if values[0].is_null() {
+            Ok(Data::default())
+        } else {
+            serde_json::from_value((*values[0]).clone()).map_err(|e| e.to_string())
         }
     }
-    let data = Arc::new(
-        std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Data>(&b).ok())
-            .unwrap_or_default(),
-    );
-    *cache = Some(Cached {
-        path,
-        mtime,
-        checked: Instant::now(),
-        data: data.clone(),
-    });
-    data
+    CACHE
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .unwrap()
+        .entry(root.to_path_buf())
+        .or_default()
+        .get(root, &["planning.json"], ctx, build, validate)
+}
+pub fn load(root: &Path, ctx: &egui::Context) -> Arc<Data> {
+    load_state(root, ctx).data
+}
+#[cfg(test)]
+pub(crate) fn load_for_test(root: &Path) -> Arc<Data> {
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let state = load_state(root, &ctx);
+        if state.ready && !state.loading {
+            return state.data;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 impl Data {
     pub fn name<'a>(&'a self, tech: &'a str) -> &'a str {
@@ -298,7 +311,8 @@ impl Tools {
         base_load: f32,
         page: ToolPage,
     ) -> Option<Action> {
-        let data = load(root);
+        let reference = load_state(root, ctx);
+        let data = reference.data;
         let mut action = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(8.);
@@ -306,6 +320,16 @@ impl Tools {
                 ToolPage::Blueprints => "Blueprints",
                 ToolPage::Fuel => "Reactor fuel",
             });
+            if let Some(error) = &reference.error {
+                ui.collapsing("Planning data could not be refreshed", |ui| {
+                    ui.label(error);
+                });
+            }
+            if !reference.ready {
+                ui.spinner();
+                ui.label("Loading planning data…");
+                return;
+            }
             ui.add_space(10.);
             if data.schema_version == 0 {
                 ui.weak("Import planning rules from your installed game.");
@@ -745,7 +769,7 @@ impl MapTools {
         self.dirty = true;
     }
     pub fn controls(&mut self, ui: &mut egui::Ui, meta: &atlas_core::Metadata) {
-        let data = load(&crate::storage::data_dir());
+        let data = load(&crate::storage::data_dir(), ui.ctx());
         egui::CollapsingHeader::new("Scanner Room coverage").show(ui,|ui|{
    if data.scan_rules(0,0).is_none(){ui.weak("Import Planning rules in Game data.");return}
    ui.checkbox(&mut self.enabled,"Show scanner coverage");if ui.button("Place scanner on map").clicked(){self.placing=true;}
@@ -789,7 +813,7 @@ impl MapTools {
         objects: &[atlas_core::Placement],
         slots: &[atlas_core::Slot],
     ) {
-        let data = load(&crate::storage::data_dir());
+        let data = load(&crate::storage::data_dir(), ctx);
         if self.temperature {
             let key = format!(
                 "{layer}:{}:{}:{}:{}:{}",
@@ -1124,6 +1148,7 @@ mod tests {
         let rules = serde_json::json!({"schema_version":1,"tech_ids":{"Part":7},"blueprints":{"Part":[{"kind":"scan","tech":"Fragment","count":2,"seconds":3}]},"fuels":{"bioreactor":{"Fuel":100}},"reactor_rates":{"bioreactor":2},"day":{"seconds":100,"sunrise":0.25,"sunset":0.75}});
         std::fs::write(root.join("planning.json"), rules.to_string()).unwrap();
         let ctx = egui::Context::default();
+        load_for_test(&root);
         let mut tools = Tools {
             selected: "Part".into(),
             ..Default::default()
@@ -1140,7 +1165,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             tools.ui(ctx, &root, None, 1., ToolPage::Fuel);
         });
-        let data = load(&root);
+        let data = load_for_test(&root);
         let mut power = PowerSimulation::default();
         let summary = crate::base_planner_energy::Summary {
             production: 2.,

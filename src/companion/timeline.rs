@@ -315,7 +315,7 @@ impl Dashboard {
                         else {
                             return;
                         };
-                        let rules = crate::planning::load(&crate::storage::data_dir());
+                        let rules = crate::planning::load(&crate::storage::data_dir(), ui.ctx());
                         ui.heading(title(data, &self.selected));
                         if let Some(save) = save {
                             badge(

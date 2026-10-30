@@ -49,6 +49,16 @@ fn frame(
     path: &Path,
     events: Vec<egui::Event>,
 ) -> (egui::FullOutput, Option<Action>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        d.cache.get(path, ctx);
+        let rules = crate::planning::load_state(path, ctx);
+        if d.cache.ready && !d.cache.loading && rules.ready && !rules.loading {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let save = serde_json::json!({"folder":"test slot","encyclopedia":["one"],"completed_goals":["A"],"known_tech":[]});
     let mut action = None;
     let out = ctx.run(
