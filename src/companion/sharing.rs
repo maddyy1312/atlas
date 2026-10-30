@@ -1,12 +1,8 @@
 use super::*;
-use std::io::{Read, Write};
+use std::io::Read;
 impl Dashboard {
     pub(super) fn poll_picker(&mut self) {
-        let result = self.picker.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(v) => Some(v),
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err("File picker stopped.".into())),
-            _ => None,
-        });
+        let result = crate::worker::poll(&mut self.picker).map(|result| result.map_err(str::to_owned).and_then(|r| r));
         if let Some(result) = result {
             self.picker = None;
             match result {
@@ -84,14 +80,14 @@ impl Dashboard {
                             .clicked()
                         {
                             self.picker_save = true;
-                            self.picker = Some(crate::plan_dialog::pick(true, ctx.clone()));
+                            self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::SavePlan, ctx.clone()));
                         }
                         if ui
                             .add_enabled(self.picker.is_none(), egui::Button::new("Open…"))
                             .clicked()
                         {
                             self.picker_save = false;
-                            self.picker = Some(crate::plan_dialog::pick(false, ctx.clone()));
+                            self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::OpenPlan, ctx.clone()));
                         }
                     });
                     if self.picker.is_some() {
@@ -182,31 +178,9 @@ fn write_share(path: &Path, plan: &SharedPlan) -> Result<(), String> {
     if !parent.is_dir() {
         return Err("Choose an existing export folder.".into());
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp = parent.join(format!(".atlas-plan-{}-{stamp}.tmp", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.map_err(|e| format!("Cannot export this plan: {e}"))
+    crate::persistence::write_bytes(path, &bytes).map_err(|e| format!("Cannot export this plan: {e}"))
 }
+
 pub(super) fn base_diagram(ui: &mut egui::Ui, plan: &Value) {
     let Some(pieces) = plan["placements"].as_array().filter(|v| !v.is_empty()) else {
         return;

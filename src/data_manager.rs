@@ -155,36 +155,30 @@ pub struct Manager {
     snapshot: Option<Snapshot>,
     status_receiver: Option<mpsc::Receiver<Snapshot>>,
     status_dirty: bool,
+    status_failed: bool,
     worker: Option<mpsc::Receiver<(String, Result<(), String>)>>,
+    worker_key: String,
     pub message: Option<String>,
     pub imports_busy: bool,
 }
 impl Manager {
     pub fn invalidate(&mut self) {
         self.status_dirty = true;
+        self.status_failed = false;
     }
     fn refresh_status(&mut self, ctx: &egui::Context, root: &Path) {
-        if let Some(snapshot) = self
-            .status_receiver
-            .as_ref()
-            .and_then(|r| r.try_recv().ok())
-        {
-            self.status_receiver = None;
-            if snapshot.root == root {
-                self.snapshot = Some(snapshot);
+        if let Some(result) = crate::worker::poll(&mut self.status_receiver) {
+            match result {
+                Ok(snapshot) if snapshot.root == root => self.snapshot = Some(snapshot),
+                Ok(_) => {}
+                Err(error) => { self.message = Some(error.into()); self.status_failed = true; }
             }
         }
-        let needs_read = self.status_dirty || self.snapshot.as_ref().is_none_or(|s| s.root != root);
+        let needs_read = !self.status_failed && (self.status_dirty || self.snapshot.as_ref().is_none_or(|s| s.root != root));
         if needs_read && self.status_receiver.is_none() {
             self.status_dirty = false;
-            let (tx, rx) = mpsc::channel();
-            self.status_receiver = Some(rx);
             let root = root.to_path_buf();
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                let _ = tx.send(Snapshot::read(&root));
-                ctx.request_repaint();
-            });
+            self.status_receiver = Some(crate::worker::spawn(ctx.clone(), move || Snapshot::read(&root)));
         }
         if self.status_receiver.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -201,8 +195,8 @@ impl Manager {
         self.worker.is_some()
     }
     pub fn poll(&mut self) -> Option<(String, Result<(), String>)> {
-        let result = self.worker.as_ref()?.try_recv().ok()?;
-        self.worker = None;
+        let result = crate::worker::poll(&mut self.worker)?
+            .unwrap_or_else(|error| (self.worker_key.clone(), Err(error.into())));
         self.invalidate();
         self.message = Some(match &result.1 {
             Ok(()) => {
@@ -214,6 +208,7 @@ impl Manager {
     }
     pub fn delete(&mut self, root: PathBuf, key: String) {
         let (tx, rx) = mpsc::channel();
+        self.worker_key = key.clone();
         self.worker = Some(rx);
         self.message = Some("Deleting imported data…".into());
         thread::spawn(move || {
@@ -386,6 +381,15 @@ if ui.add_enabled(!self.imports_busy, egui::Button::new("Delete data")).clicked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disconnected_delete_worker_restores_controls_and_reports_the_target() {
+        let mut manager = Manager::default();
+        let (tx, rx) = mpsc::channel();
+        manager.worker = Some(rx); manager.worker_key = "recipes".into(); drop(tx);
+        let (key, result) = manager.poll().unwrap();
+        assert_eq!(key, "recipes"); assert!(result.is_err());
+        assert!(!manager.is_busy()); assert!(manager.message.is_some());
+    }
     #[test]
     fn status_cache_is_reused_until_invalidated_then_refreshes_in_background() {
         let root = std::env::temp_dir().join(format!("atlas-manager-cache-{}", std::process::id()));

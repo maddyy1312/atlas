@@ -365,10 +365,7 @@ impl Setup {
             Err(error) => self.error = Some(error),
             Ok(game) => {
                 if !deletion {
-                    let _ = std::fs::create_dir_all(app_dir());
-                    if let Ok(bytes) = serde_json::to_vec(&self.game) {
-                        let _ = std::fs::write(app_dir().join("import-path.json"), bytes);
-                    }
+                    crate::persistence::save(&app_dir().join("import-path.json"), &self.game);
                 }
                 self.running = true;
                 self.queued = true;
@@ -679,7 +676,7 @@ impl Setup {
                         ui.add(egui::TextEdit::singleline(&mut self.game).desired_width(650.0).hint_text(egui::RichText::new("Game installation folder or Subnautica.app").color(egui::Color32::from_rgb(144, 164, 176))));
                         if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
-                            thread::spawn(move || {let _=tx.send(Message::Folder(pick_folder()));ctx.request_repaint();});
+                            thread::spawn(move || {let _=tx.send(Message::Folder(crate::dialogs::pick(crate::dialogs::Kind::GameFolder).ok().flatten()));ctx.request_repaint();});
                         }
                     });
                     if matches!(self.mode, ImportMode::Full) {
@@ -997,57 +994,6 @@ fn profile_arguments(command: &mut Command, request: &crate::map_imports::Reques
         .arg(&request.part)
         .arg("--profile-action")
         .arg(&request.action);
-}
-fn pick_folder() -> Option<String> {
-    pick_directory(0)
-}
-pub fn pick_save_folder() -> Option<String> {
-    pick_directory(1)
-}
-pub fn pick_data_folder() -> Option<String> {
-    pick_directory(2)
-}
-fn pick_directory(purpose: u8) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    let result = crate::process::command("osascript")
-        .args([
-            "-e",
-            if purpose == 2 {
-                "POSIX path of (choose folder with prompt \"Select Atlas game data storage folder\")"
-            } else if purpose == 1 {
-                "POSIX path of (choose folder with prompt \"Select a Subnautica save slot folder\")"
-            } else {
-                "POSIX path of (choose folder with prompt \"Select your Subnautica installation\")"
-            },
-        ])
-        .output();
-    #[cfg(target_os="windows")]
-    let result=crate::process::command("powershell.exe").args(["-NoProfile","-STA","-Command", if purpose == 2 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select Atlas game data storage folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else if purpose == 1 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = crate::process::command("zenity")
-        .args([
-            "--file-selection",
-            "--directory",
-            if purpose == 2 {
-                "--title=Select Atlas game data storage folder"
-            } else if purpose == 1 {
-                "--title=Select a Subnautica save slot folder"
-            } else {
-                "--title=Select your Subnautica installation"
-            },
-        ])
-        .output()
-        .or_else(|_| {
-            crate::process::command("kdialog")
-                .args(["--getexistingdirectory", "."])
-                .output()
-        });
-    result
-        .ok()
-        .filter(|r| r.status.success())
-        .and_then(|r| String::from_utf8(r.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]

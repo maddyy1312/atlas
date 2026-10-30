@@ -227,13 +227,7 @@ impl Dashboard {
                                         } else {
                                             self.manual.remove(&key);
                                         }
-                                        if let Some(parent) = self.manual_path.parent() {
-                                            let _ = std::fs::create_dir_all(parent);
-                                        }
-                                        if let Err(e) = std::fs::write(
-                                            &self.manual_path,
-                                            serde_json::to_vec(&self.manual).unwrap_or_default(),
-                                        ) {
+                                        if let Err(e) = crate::persistence::write_json(&self.manual_path, &self.manual) {
                                             self.status =
                                                 Some(format!("Cannot save checkmarks: {e}"));
                                         }

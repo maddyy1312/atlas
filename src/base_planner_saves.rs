@@ -132,18 +132,8 @@ impl Library {
                 format!("{stem} ({suffix}).json")
             };
             let path = self.folder.join(file_name);
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    if let Err(error) = file.write_all(&data).and_then(|_| file.sync_all()) {
-                        let _ = std::fs::remove_file(&path);
-                        return Err(error.to_string());
-                    }
-                    return Ok(path);
-                }
+            match crate::persistence::create_new(&path, &data) {
+                Ok(()) => return Ok(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.to_string()),
             }

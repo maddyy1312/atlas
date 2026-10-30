@@ -19,7 +19,7 @@ pub struct Saves {
     error: Option<String>,
     receiver: Option<mpsc::Receiver<Result<Value, String>>>,
     loaded: Option<SystemTime>,
-    picker: Option<mpsc::Receiver<Option<String>>>,
+    picker: Option<mpsc::Receiver<Result<Option<String>, String>>>,
 }
 impl Saves {
     /// Start a single background read. The Python source is embedded in the app binary,
@@ -27,11 +27,8 @@ impl Saves {
     // Decode on a worker; a failed refresh must leave the previous usable snapshot in place.
     fn read(&mut self, ctx: &egui::Context) {
         let folder = self.folder.trim().to_owned();
-        let (sender, receiver) = mpsc::channel();
-        self.receiver = Some(receiver);
         self.error = None;
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        self.receiver = Some(crate::worker::spawn(ctx.clone(), move || {
             let script=format!("{}\n{}",include_str!("../tools/save_base_plans.py"),include_str!("../tools/read_save.py"));
             let result=(||->Result<Value,String>{
                 use std::io::Write;
@@ -46,22 +43,13 @@ impl Saves {
                 if output.status.success(){serde_json::from_slice(&output.stdout).map_err(|e|format!("Invalid snapshot: {e}"))}
                 else{Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())}
             })();
-            let _ = sender.send(result);
-            ctx.request_repaint();
-        });
+            result
+        }));
     }
     /// Collect a completed worker result without blocking the UI event loop.
     pub fn poll(&mut self) {
-        let result = self
-            .receiver
-            .as_ref()
-            .and_then(|receiver| match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Save reader stopped before returning a snapshot".into()))
-                }
-            });
+        let result = crate::worker::poll(&mut self.receiver)
+            .map(|result| result.map_err(str::to_owned).and_then(|r| r));
         if let Some(result) = result {
             self.receiver = None;
             match result {
@@ -113,13 +101,14 @@ impl Saves {
     }
     /// Draw save selection and progress. Object locations and condition live on the map.
     pub fn ui(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.picker {
-            match rx.try_recv() {
-                Ok(path) => { self.picker = None; if let Some(path) = path { self.folder = path; self.read(ctx); } }
-                Err(mpsc::TryRecvError::Disconnected) => { self.picker = None; self.error = Some("Save folder picker stopped.".into()); }
-                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        if let Some(result) = crate::worker::poll(&mut self.picker) {
+            match result.map_err(str::to_owned).and_then(|r| r) {
+                Ok(Some(path)) => { self.folder = path; self.read(ctx); }
+                Ok(None) => {}
+                Err(error) => self.error = Some(error),
             }
         }
+        if self.picker.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Save game");
             ui.label("Select a slot folder containing gameinfo.json. Saves are read-only; refresh after saving in-game.");
@@ -127,9 +116,7 @@ impl Saves {
                 ui.horizontal_wrapped(|ui| {
                     ui.text_edit_singleline(&mut self.folder);
                     if ui.button("Choose save…").clicked() {
-                        let (tx, rx) = mpsc::channel(); self.picker = Some(rx);
-                        let ctx = ctx.clone();
-                        std::thread::spawn(move || { let _ = tx.send(crate::setup::pick_save_folder()); ctx.request_repaint(); });
+                        self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::SaveFolder, ctx.clone()));
                     }
                     if ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / Refresh")).clicked() { self.read(ctx); }
                     if ui.button("Unload").clicked() { self.snapshot = None; self.loaded = None; self.error = None; }

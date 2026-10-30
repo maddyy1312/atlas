@@ -48,19 +48,14 @@ fn save_location(home: &Path, directory: &Path) -> Result<(), String> {
         .map_err(|e| format!("Data folder is not writable: {e}"))?;
     drop(file);
     std::fs::remove_file(probe).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
-    let bytes = serde_json::to_vec_pretty(&Config {
-        data_directory: directory,
-    })
-    .map_err(|e| e.to_string())?;
-    std::fs::write(home.join("storage.json"), bytes)
+    crate::persistence::write_json(&home.join("storage.json"), &Config { data_directory: directory })
         .map_err(|e| format!("Cannot save storage setting: {e}"))
 }
 
 pub struct Settings {
     path: String,
     error: Option<String>,
-    picker: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    picker: Option<std::sync::mpsc::Receiver<Result<Option<String>, String>>>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -74,21 +69,14 @@ impl Default for Settings {
 impl Settings {
     /// Returns true after a validated change, requesting a fresh process/cache.
     pub fn ui(&mut self, ui: &mut egui::Ui, busy: bool) -> bool {
-        if let Some(rx) = &self.picker {
-            match rx.try_recv() {
-                Ok(path) => {
-                    if let Some(path) = path {
-                        self.path = path;
-                    }
-                    self.picker = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.picker = None,
-                _ => {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
-                }
+        if let Some(result) = crate::worker::poll(&mut self.picker) {
+            match result.map_err(str::to_owned).and_then(|r| r) {
+                Ok(Some(path)) => self.path = path,
+                Ok(None) => {}
+                Err(error) => self.error = Some(error),
             }
         }
+        if self.picker.is_some() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
         ui.strong("Game data storage");
         ui.label(
             egui::RichText::new(format!("Current folder: {}", data_dir().display()))
@@ -101,13 +89,7 @@ impl Settings {
                 .add_enabled(self.picker.is_none(), egui::Button::new("Choose folder…"))
                 .clicked()
             {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.picker = Some(rx);
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::setup::pick_data_folder());
-                    ctx.request_repaint();
-                });
+                self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::DataFolder, ui.ctx().clone()));
             }
             if ui.button("Default").clicked() {
                 self.path = crate::setup::app_dir().join("data").display().to_string();

@@ -169,25 +169,15 @@ fn compare(
 }
 impl Dashboard {
     pub(super) fn poll_sites(&mut self) {
-        if let Some(rx) = &self.site_receiver {
-            match rx.try_recv() {
+        if let Some(result) = crate::worker::poll(&mut self.site_receiver) {
+            match result {
                 Ok(result) => {
-                    let matches =
-                        result.radius == self.site_radius
-                            && result.results.len() == self.sites.len()
-                            && result.results.iter().zip(&self.sites).all(|(a, b)| {
-                                a.site.name == b.name && a.site.position == b.position
-                            });
-                    if matches {
-                        self.comparison = Some(result);
-                    }
-                    self.site_receiver = None
+                    let matches = result.radius == self.site_radius
+                        && result.results.len() == self.sites.len()
+                        && result.results.iter().zip(&self.sites).all(|(a, b)| a.site.name == b.name && a.site.position == b.position);
+                    if matches { self.comparison = Some(result); }
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.site_error = Some("The site comparison stopped. Try again.".into());
-                    self.site_receiver = None
-                }
-                _ => {}
+                Err(error) => self.site_error = Some(error.into()),
             }
         }
     }
@@ -282,18 +272,12 @@ impl Dashboard {
                 (biome, temperature, solar, radiation, travel)
             })
             .collect();
-        let (tx, rx) = mpsc::channel();
-        self.site_receiver = Some(rx);
         self.site_error = None;
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = compare(
-                sites, radius, entities, objects, slots, candidates, yields, names, background,
-            );
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        self.site_receiver = Some(crate::worker::spawn(ctx.clone(), move || compare(
+            sites, radius, entities, objects, slots, candidates, yields, names, background,
+        )));
     }
+
     pub(super) fn sites_ui(
         &mut self,
         ui: &mut egui::Ui,
