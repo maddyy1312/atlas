@@ -69,6 +69,13 @@ impl Events {
         result.reload();
         result
     }
+    #[cfg(all(debug_assertions, feature = "game-data-tests"))]
+    pub fn review_select(&mut self, id: &str) {
+        self.selected = self
+            .document
+            .as_ref()
+            .and_then(|d| d.events.iter().position(|e| e.id == id));
+    }
     pub fn stop_audio(&mut self) {
         self.player.stop();
         self.playing_entry = None;
@@ -184,7 +191,7 @@ impl Events {
                                             self.selected = Some(index);
                                         }
                                         if let Some((badge, color)) = badge {
-                                            ui.label(RichText::new(badge).small().color(color));
+                                            crate::ui_polish::badge(ui, &badge, color);
                                         }
                                     });
                                 }
@@ -208,6 +215,8 @@ impl Events {
                 .id_salt(("events_detail_scroll", self.selected))
                 .show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_max_width(ui.available_width().min(1040.));
+                        ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
                         let Some(index) = self.selected else {
                             ui.heading("Events and radio");
                             ui.label(
@@ -218,7 +227,8 @@ impl Events {
                         let event = &document.events[index];
                         ui.heading(&event.title);
                         if let Some(save) = &self.save {
-                            ui.weak(crate::saves::event_status(save, &event.id));
+                            let (text, color) = event_badge(save, &event.id);
+                            crate::ui_polish::badge(ui, &text, color);
                         }
                         ui.label(RichText::new(&event.category).weak());
                         ui.separator();
@@ -226,59 +236,105 @@ impl Events {
                             && let Some(remaining) =
                                 crate::saves::scheduled_remaining(save, &event.id)
                         {
-                            ui.label(format!(
-                                "Time remaining from saved clock: {:.0} seconds",
-                                remaining
-                            ));
+                            crate::ui_polish::badge(
+                                ui,
+                                &format!("{} remaining · saved clock", duration(remaining)),
+                                crate::ui_polish::GOLD,
+                            );
                         }
                         if !event.message.is_empty() {
                             section(ui, "Message", &event.message);
                         }
-                        self.player.ui(ui, &self.data_dir, &event.audio);
+                        if !event.audio.is_empty() {
+                            crate::ui_polish::card(ui, |ui| {
+                                self.player.ui(ui, &self.data_dir, &event.audio)
+                            });
+                        }
                         for cue in &event.unavailable_audio {
                             ui.weak(format!("No audible sample in game cue: {cue}"));
                         }
                         if !event.conditions.is_empty() {
-                            ui.strong("Conditions and prerequisites");
-                            for condition in &event.conditions {
-                                if let Some(save) = &self.save {
-                                    let checks = crate::saves::condition_checks(save, condition);
-                                    if checks.iter().any(|(_, state)| state.is_some()) {
-                                        ui.label(condition);
+                            crate::ui_polish::card(ui, |ui| {
+                                ui.strong("Conditions and prerequisites");
+                                for (i, condition) in event.conditions.iter().enumerate() {
+                                    if i > 0 {
+                                        ui.separator();
                                     }
-                                    for (label, state) in checks {
-                                        let (badge, color) = match state {
-                                            Some(true) => ("Met", egui::Color32::LIGHT_GREEN),
-                                            Some(false) => ("Unmet", egui::Color32::LIGHT_RED),
-                                            None => ("Unknown", egui::Color32::GRAY),
-                                        };
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.colored_label(color, badge);
-                                            ui.label(label);
-                                        });
+                                    ui.add(
+                                        egui::Label::new(friendly_condition(
+                                            condition,
+                                            &document.events,
+                                        ))
+                                        .wrap()
+                                        .halign(egui::Align::Min),
+                                    );
+                                    if let Some(save) = &self.save {
+                                        for (label, state) in
+                                            crate::saves::condition_checks(save, condition)
+                                                .into_iter()
+                                                .filter(|(_, state)| state.is_some())
+                                        {
+                                            ui.horizontal_wrapped(|ui| {
+                                                crate::ui_polish::badge(
+                                                    ui,
+                                                    if state == Some(true) {
+                                                        "Met"
+                                                    } else {
+                                                        "Unmet"
+                                                    },
+                                                    if state == Some(true) {
+                                                        crate::ui_polish::GREEN
+                                                    } else {
+                                                        crate::ui_polish::RED
+                                                    },
+                                                );
+                                                ui.label(
+                                                    RichText::new(label)
+                                                        .small()
+                                                        .color(crate::ui_polish::MUTED),
+                                                );
+                                            });
+                                        }
                                     }
-                                } else {
-                                    ui.label(format!("• {condition}"));
                                 }
-                            }
-                            ui.add_space(12.0);
+                            });
                         }
                         if document.presentation_version >= 2 {
-                            section(ui, "Trigger", &event.trigger);
+                            if !event.trigger.starts_with("Alternative routes")
+                                && event.trigger != "Serialized story condition:"
+                            {
+                                section(ui, "Trigger", &event.trigger);
+                            }
                             if let Some(delay) = event.delay_seconds {
                                 ui.label(format!("Delay: {}", duration(delay)));
                                 ui.add_space(8.0);
                             }
                             if !event.effects.is_empty() {
-                                ui.strong("Effects");
-                                for effect in &event.effects {
-                                    ui.label(format!("• {effect}"));
-                                }
-                                ui.add_space(12.0);
+                                crate::ui_polish::card(ui, |ui| {
+                                    ui.strong("Effects");
+                                    for (i, effect) in event.effects.iter().enumerate() {
+                                        if i > 0 {
+                                            ui.separator();
+                                        }
+                                        ui.add(
+                                            egui::Label::new(friendly_effect(
+                                                effect,
+                                                &document.events,
+                                            ))
+                                            .wrap()
+                                            .halign(egui::Align::Min),
+                                        );
+                                    }
+                                });
                             }
                         }
                         ui.collapsing("Game data", |ui| {
                             ui.label(format!("Record ID: {}", event.id));
+                            ui.collapsing("Raw conditions and effects", |ui| {
+                                for text in event.conditions.iter().chain(&event.effects) {
+                                    ui.label(text);
+                                }
+                            });
                             if self.display.file_paths && !event.source.is_empty() {
                                 ui.label(&event.source);
                             }
@@ -343,13 +399,73 @@ fn event_badge(save: &serde_json::Value, id: &str) -> (String, egui::Color32) {
         .unwrap_or_else(|| label.to_owned());
     (text, color)
 }
-fn section(ui: &mut egui::Ui, title: &str, body: &str) {
-    if !body.is_empty() {
-        ui.strong(title);
-        ui.add(egui::Label::new(body).wrap().halign(egui::Align::Min));
-        ui.add_space(12.0);
+// Presentation only: retain the source condition and saved-goal checks intact.
+fn goal_title(id: &str, events: &[Event]) -> String {
+    if let Some(key) = id.strip_prefix("OnPlay") {
+        return format!("Listen to {}", goal_title(key, events));
+    }
+    events
+        .iter()
+        .find(|e| e.id == id)
+        .map(|e| e.title.clone())
+        .unwrap_or_else(|| crate::companion_data::pretty(id))
+}
+fn friendly_condition(text: &str, events: &[Event]) -> String {
+    let (body, delay) = text
+        .split_once(" Then schedule after ")
+        .unwrap_or((text, ""));
+    let body = if let Some(keys) = body.strip_prefix("All prerequisite story goals completed: ") {
+        format!(
+            "Requires: {}",
+            keys.trim_end_matches('.')
+                .split(", ")
+                .map(|id| goal_title(id, events))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        )
+    } else if let Some(key) = body.strip_prefix("Story goal completed: ") {
+        format!(
+            "Complete: {}",
+            goal_title(key.trim_end_matches('.'), events)
+        )
+    } else if let Some(tech) = body
+        .strip_prefix("Add ")
+        .and_then(|s| s.strip_suffix(" to inventory/equipment, or construct that TechType."))
+    {
+        format!("Obtain or build {tech}.")
+    } else {
+        body.to_string()
+    };
+    let delay = delay
+        .strip_suffix(" game-time seconds.")
+        .and_then(|s| s.parse::<f64>().ok());
+    if let Some(seconds) = delay {
+        format!("{body} · after {}", duration(seconds))
+    } else if delay.is_none() && text.contains(" Then schedule after ") {
+        text.to_string()
+    } else {
+        body
     }
 }
+fn friendly_effect(text: &str, events: &[Event]) -> String {
+    if text.starts_with("Radio goal: ") && text.contains(" Playback goal: ") {
+        return "Makes this message available on the radio.".into();
+    }
+    if let Some(id) = text
+        .strip_prefix("Complete story goal ")
+        .and_then(|s| s.strip_suffix('.'))
+    {
+        return format!("Completes: {}", goal_title(id, events));
+    }
+    if let Some(name) = text.strip_prefix("Add scanner blueprint progress/unlockable: ") {
+        return format!("Adds blueprint progress: {name}");
+    }
+    text.to_owned()
+}
+fn section(ui: &mut egui::Ui, title: &str, body: &str) {
+    crate::ui_polish::section(ui, title, body);
+}
+
 fn duration(seconds: f64) -> String {
     if seconds >= 3600.0 {
         format!("{:.1} hours ({seconds} seconds)", seconds / 3600.0)

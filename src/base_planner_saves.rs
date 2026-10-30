@@ -235,7 +235,9 @@ fn plan_icon(ui: &mut egui::Ui, trash: bool) -> egui::Response {
     response
 }
 
-fn validate(plan: &Plan) -> Result<(), String> {
+pub(super) fn validate(plan: &Plan) -> Result<(), String> {
+    if !plan.depth.is_finite()||plan.depth.abs()>100000.||!plan.daylight.is_finite()||!(0.0..=1.).contains(&plan.daylight){return Err("Invalid base depth or sunlight value.".into())}
+    if plan.base_names.len()>50000||plan.base_names.values().any(|n|n.len()>256){return Err("Invalid base names.".into())}
     let mut ids = BTreeSet::new();
     let mut parents = BTreeSet::new();
     for piece in &plan.placements {

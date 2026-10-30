@@ -6,7 +6,7 @@ under the output's sibling .import-work directory. Final datasets activate only
 after validation; failed/cancelled imports retain the last complete dataset.
 """
 from __future__ import annotations
-import argparse,re,array,concurrent.futures,hashlib,json,math,os,shutil,signal,struct,subprocess,sys,time,uuid
+import argparse,re,array,concurrent.futures,hashlib,json,math,os,shutil,signal,struct,subprocess,sys,time,uuid,threading
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import data_sections as sections
@@ -20,7 +20,10 @@ REFERENCE_TYPES='Warper,WarperSpawner,WarperMeleeAttack,WarperLastTarget,WarpBal
 EVENT_TYPES='Story.StoryGoal,Story.StoryGoalManager,Story.StoryGoalScheduler,Story.ItemGoal,Story.ItemGoalTracker,Story.BiomeGoal,Story.BiomeGoalTracker,Story.LocationGoal,Story.LocationGoalTracker,Story.CompoundGoal,Story.OnGoalUnlock,StoryGoalCustomEventHandler,CrashedShipExploder,SeaEmperor,SeaEmperorTeleporterTrigger,PrecursorGunStoryEvents,Radio,Story.GoalType,LeakingRadiation,Story.UnlockBlueprintData,Story.UnlockItemData,Story.UnlockSignalData,Incubator,IntroLifepodDirector,LaunchRocket,SubFire'
 class ImportCancelled(Exception):pass
 
+_activity=('Preparing import','Preparing import',time.monotonic())
 def emit(event='progress',**values):
+ global _activity
+ if event=='progress' and values.get('message'):_activity=(values.get('stage','Importing'),values['message'],time.monotonic())
  print(json.dumps(dict(event=event,**values)),flush=True)
 
 # Accept the selected installation layout, then use one normalized root throughout extraction.
@@ -264,22 +267,36 @@ class Importer:
   self.rasterizers={}
   from script_progress import ScriptProgress,plan
   self.script_progress=ScriptProgress(plan(args),emit)
+ def start_monitor(self):
+  # Includes in-process copying, validation and cleanup, not just subprocesses.
+  self.monitor_stop=threading.Event()
+  def monitor():
+   while not self.monitor_stop.wait(15):
+    stage,message,changed=_activity
+    if time.monotonic()-changed>=14:
+     seconds=int(time.monotonic()-changed)
+     print(json.dumps(dict(event='progress',stage=stage,message=f'{message} — still working ({seconds}s since the last update)')),flush=True)
+     self.script_progress.report()
+  self.monitor_thread=threading.Thread(target=monitor,daemon=True);self.monitor_thread.start()
+ def stop_monitor(self):
+  if getattr(self,'monitor_stop',None):self.monitor_stop.set();self.monitor_thread.join()
  def cancelled(self):return self.args.cancel_file and self.args.cancel_file.exists()
  def check_cancel(self):
   if self.cancelled():raise ImportCancelled('Import cancelled; last complete dataset retained.')
  # Give each extraction process its own process group so cancellation also stops its child tools.
  def run(self,command,*,label=None,cwd=None):
   self.check_cancel()
-  if label:emit(stage=self.stage,message=label,progress=None)
+  started=time.monotonic();last_notice=started;activity=label or self.stage
+  emit(stage=self.stage,message='Starting '+activity,progress=None)
   with self.log.open('a',encoding='utf8') as log:
    log.write('\nCOMMAND '+repr([str(v) for v in command])+'\n');log.flush()
    kw={'cwd':str(cwd or self.build),'env':self.env,'stdout':log,'stderr':subprocess.STDOUT}
-   if os.name=='nt':kw['creationflags']=subprocess.CREATE_NEW_PROCESS_GROUP
+   if os.name=='nt':kw['creationflags']=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
    else:kw['start_new_session']=True
    progress_position=self.log.stat().st_size;progress_buffer=''
    process=subprocess.Popen([str(v) for v in command],**kw)
    def relay():
-    nonlocal progress_position,progress_buffer
+    nonlocal progress_position,progress_buffer,last_notice,activity
     # Use the current operation's real completed/total counts. A coarse outer
     # step index is not a percentage of expensive work inside that operation.
     with self.log.open(encoding='utf8',errors='replace') as reader:
@@ -291,7 +308,8 @@ class Importer:
      except (ValueError,TypeError):
       match=re.search(r'Exported \[(\d+)/(\d+)\]',clean)
       if match and int(match[2])>0:
-       done,total=map(int,match.groups());emit(stage=self.stage,message=f'Exporting assets: {done:,} / {total:,}',progress=min(done/total,.99))
+       done,total=map(int,match.groups());activity=f'Exporting assets: {done:,} / {total:,}';emit(stage=self.stage,message=activity,progress=min(done/total,.99));last_notice=time.monotonic()
+       if getattr(self,'script_progress',None):self.script_progress.action(done/total)
       continue
      if not isinstance(record,dict):continue
      event=record.get('event',record.get('stage',''))
@@ -301,14 +319,27 @@ class Importer:
       fraction=done/total
      if not isinstance(fraction,(int,float)) or not math.isfinite(fraction) or not 0<=fraction<=1:fraction=None
      title={'model-batch':'Reading model bundles','texture-batch':'Reading texture bundles','prefab':'Importing object models','texture':'Importing model textures','base-planner-model':'Importing base models','base-planner-prefab':'Reading builder pieces','base-planner-assembly':'Assembling base pieces','base-planner-texture':'Writing base textures','audio':'Rendering event audio'}.get(event)
-     message=record.get('message') or title
+     message=record.get('message') or record.get('status') or title
      if not message and record.get('stage')=='full-terrain':message='Importing full terrain'
      if not message:continue
      if isinstance(done,(int,float)) and isinstance(total,(int,float)) and total>0:message+=f': {done:,} / {total:,}'
      detail=record.get('techtype',record.get('tech',record.get('piece')))
      if detail:message+=' · '+str(detail)
+     activity=message;last_notice=time.monotonic()
      emit(stage=self.stage,message=message,progress=min(fraction,.99) if fraction is not None else None)
-     if getattr(self,'script_progress',None):self.script_progress.update(fraction)
+     tracker=getattr(self,'script_progress',None)
+     if tracker:
+      explicit=record.get('script_fraction')
+      if isinstance(explicit,(int,float)) and math.isfinite(explicit):tracker.update(explicit,absolute=True)
+      else:
+       # Ordered multi-stage scripts restart their completed/total counter in
+       # each phase. Map them into disjoint intervals rather than locking the
+       # whole script at 100% after its first batch.
+       phases={'base-planner-model':(0.,.3),'base-planner-prefab':(.3,.45),'base-planner-assembly':(.45,.8),'base-planner-texture':(.8,.95)}
+       if event in phases and fraction is not None:
+        lo,hi=phases[event];tracker.update(lo+(hi-lo)*fraction,absolute=True)
+       else:tracker.update(fraction)
+      tracker.action(fraction)
    while process.poll() is None:
     if self.cancelled():
      if os.name=='nt':subprocess.run(['taskkill','/F','/T','/PID',str(process.pid)],stdout=log,stderr=log)
@@ -324,11 +355,21 @@ class Importer:
       process.wait()
      raise ImportCancelled('Import cancelled; last complete dataset retained.')
     relay()
+    if time.monotonic()-last_notice>=15:
+     elapsed=int(time.monotonic()-started)
+     emit(stage=self.stage,message=f'{activity} — still running ({elapsed//60}m {elapsed%60:02d}s elapsed)')
+     last_notice=time.monotonic()
+     if getattr(self,'script_progress',None):self.script_progress.report()
     time.sleep(.15)
    relay() # Fast final batches can finish between polling intervals.
    if process.returncode:
     tail=self.log.read_text(errors='replace', encoding='utf-8-sig')[-5000:]
     raise RuntimeError(f'{label or self.stage} failed (exit {process.returncode}). See {self.log}\n'+tail)
+  emit(stage=self.stage,message=f'Finished {label or self.stage} ({time.monotonic()-started:.1f}s)',progress=1.)
+ def finalising(self,message,fraction=None):
+  """Report publication work separately from extraction script completion."""
+  emit(stage='Finalising import',message=message,progress=fraction)
+  if getattr(self,'script_progress',None) and fraction is not None:self.script_progress.finalise(fraction)
  def step(self,name):
   self.stage=name;emit(stage=name,message=name,progress=None);self.completed+=1
  def tool(self,name,*arguments):
@@ -483,7 +524,7 @@ class Importer:
   config.parent.mkdir(parents=True,exist_ok=True)
   config.write_text(json.dumps(dict(dotnet=str(self.args.dotnet),assetstudio=str(self.args.assetstudio))), encoding='utf-8')
   self.tool('extract_crafting_icons.py','--game',self.game,'--tool-config',config,'--recipes',self.build/'data/recipes.json','--output',self.build/'data','--work',self.build/'work/crafting-icons')
-  (self.build/'data/crafting-icons.json').write_text(json.dumps({i['tech_type']:i['icon'] for i in sections.read(self.build/'data','recipes.json') if i.get('icon')})+'\n', encoding='utf-8')
+  # The extractor writes the complete Items atlas index, not only craftable recipes.
  def events(self,audio=True):
   if audio:self.tool('extract_event_audio.py','--game',self.game,'--check-library')
   self.step('Reading radio messages and story events')
@@ -503,6 +544,26 @@ class Importer:
     self.asset(bundle,audio/str(index)/sub,'-m',mode,'--load-all','-t','monoBehaviour,gameObject,transform','-f','assetName_pathID','-g','none')
   self.tool('extract_event_audio.py','--game',self.game,'--dump',audio,'--events',self.build/'data/events.json','--output',self.build/'data','--work',self.build/'work/event-audio','--binding',self.build/'evidence/fmod-binding.json','--code',self.build/'evidence')
   (self.build/'data/event-audio.json').write_text(json.dumps(sections.audio_index(sections.read(self.build/'data','events.json')))+'\n', encoding='utf-8')
+ def planning(self):
+  self.step('Reading planning rules from the selected game')
+  helper=self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll'
+  types='MapRoomFunctionality,BaseBioReactor,BaseNuclearReactor,DayNightCycle,WaterTemperatureSimulation'
+  self.run([self.args.dotnet,helper,self.game/'Managed/Assembly-CSharp.dll',self.build/'evidence',types],label='Reading planning rule code')
+  folder=self.build/'work/planning'
+  for i,prefix in enumerate(('main.unity_','essentials.unity_')):
+   self.asset(self.bundle(prefix),folder/str(i),'-m','dump','-t','monoBehaviour','--filter-by-name','PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle','-g','none','-f','assetName_pathID')
+  self.asset(self.bundle('maproomfunctionality.prefab_'),folder/'2','-m','dump','-t','monoBehaviour','--filter-by-name','MapRoomFunctionality','-g','none','-f','assetName_pathID')
+  self.tool('extract_planning.py','--evidence',self.build/'evidence','--dump',folder,'--language',self.game/'StreamingAssets/SNUnmanagedData/LanguageFiles/English.json','--output',self.build/'data/planning.json','--context',self.build/'data' if (self.build/'data/events.json').is_file() else self.output)
+ def field_guide(self):
+  self.step('Reading food, crop growth and resource renewal rules')
+  helper=self.args.schema_probe or HERE/'SchemaProbe/published/SchemaProbe.dll'
+  types='Eatable,Survival,GrowingPlant,Plantable,FruitPlant,PickPrefab,WaterParkCreature,WaterParkCreatureData,WaterPark,CreatureDeath,Stalker,SeaTreader,SeaTreaderSounds'
+  self.run([self.args.dotnet,helper,self.game/'Managed/Assembly-CSharp.dll',self.build/'evidence',types],label='Reading food and renewal code')
+  # Harvest output identities connect picked food/seeds to their wild plants.
+  techdata=self.build/'work/field-guide-techdata'
+  self.asset(self.game/'resources.assets',techdata,'-t','textAsset','--filter-by-name','TechData','-g','none')
+  # Dependencies are staged before this join, preserving the previous published cache.
+  self.tool('extract_field_guide.py','--context',self.build/'data','--code',self.build/'evidence','--tech-data',techdata/'TechData.txt','--output',self.build/'data/field-guide.json')
  def encyclopedia_reference(self):
   self.step('Reading encyclopedia statistics and acquisition')
   self.schema(reference=True)
@@ -519,6 +580,14 @@ class Importer:
   self.tool('extract_world_features.py','--game',self.game,'--data',self.build/'data','--work',self.build/'work/world-features','--output',self.build/'data/world-features.json','--assetstudio',self.args.assetstudio,'--dotnet',self.args.dotnet)
  def execute_encyclopedia(self):self.execute_addon('encyclopedia')
  def execute_addon(self,key,skip_textures=False):
+  if key=='field-guide':
+   # Prepare missing reference inputs once; never rerun expensive prefab reads
+   # when an already imported reference dataset can supply the food tables.
+   keep=self.args.keep_work;self.args.keep_work=True
+   try:
+    if not (self.output/'encyclopedia-prefab-data.json').is_file():self.execute_addon('encyclopedia')
+    if not (self.output/'planning.json').is_file():self.execute_addon('planning')
+   finally:self.args.keep_work=keep
   parts=sections.selected(key)
   if key=='map':parts=[p for p in parts if p['key'] not in ('aurora-models','base-models','object-models')]  # Optional media imports separately.
   if skip_textures:parts=[p for p in parts if p['key']!='terrain-colours']
@@ -530,7 +599,7 @@ class Importer:
    for dependency in part.get('requires',[]):
     supplied=any(dependency==name or dependency.startswith(name+'/') for name in owned)
     if not (self.output/dependency).exists() and not supplied:raise ValueError('Import the parent dataset first; missing '+dependency)
-  seed=['metadata.json','tech-info.json','encyclopedia.json','encyclopedia-details.json','encyclopedia-prefab-data.json','recipes.json','events.json']
+  seed=['metadata.json','tech-info.json','encyclopedia.json','encyclopedia-details.json','encyclopedia-prefab-data.json','recipes.json','events.json','planning.json']
   if any(p['group']=='Map' for p in parts) and key not in ('terrain-colours','aurora-models','base-models','object-models'):seed=list(dict.fromkeys([*REQUIRED_FILES,*seed]))
   for name in seed:
    if (self.output/name).is_file():shutil.copy2(self.output/name,self.build/'data'/name)
@@ -558,6 +627,7 @@ class Importer:
   if 'object-models' in ids and key!='object-models':self.object_models()
   if 'terrain-colours' in ids:self.terrain_colours(self.build/'data' if ids & {'terrain','mesh3d'} else self.output)
   if ids & {'encyclopedia-entries','encyclopedia-images'}:self.encyclopedia()
+  if 'planning' in ids:self.planning()
   if 'recipes' in ids:self.schema();self.recipes(icons='icons' in ids)
   elif 'icons' in ids:
    shutil.copy2(self.output/'recipes.json',self.build/'data/recipes.json');self.icons()
@@ -568,6 +638,7 @@ class Importer:
    self.encyclopedia_reference()
    owned=list(dict.fromkeys([*owned,'encyclopedia-details.json','encyclopedia-prefab-data.json']))
    if (self.build/'data/tech-info.json').is_file():owned.append('tech-info.json')
+  if 'field-guide' in ids:self.field_guide()
   # Merge only media links when replacing a subtype; preserve the other subtype.
   if 'recipes' in ids and 'icons' not in ids:
    doc=sections.apply_icons(sections.read(self.build/'data','recipes.json'),sections.icon_index(self.output),self.output)
@@ -589,21 +660,32 @@ class Importer:
     if entry.get('image') and not (self.output/entry['image']).is_file():entry['image']=None
    (self.build/'data/encyclopedia.json').write_text(json.dumps(doc)+'\n', encoding='utf-8')
   self.check_cancel()
+  self.finalising('Preparing updated data and retaining unchanged files',0.)
   ready=self.output.parent/(self.output.name+'.ready-'+uuid.uuid4().hex)
-  if self.output.exists():sections.clone_unchanged(self.output,ready)
+  if self.output.exists():
+   def retained(count,name):
+    self.check_cancel();self.finalising(f'Retaining unchanged files: {count:,} · {name}')
+   sections.clone_unchanged(self.output,ready,retained)
   else:ready.mkdir()
   if skip_textures and key=='map':shutil.rmtree(ready/'terrain-colours',ignore_errors=True)
-  for name in owned:
+  for position,name in enumerate(owned):
+   self.finalising("Copying "+name,.4*position/max(1,len(owned)))
    source=self.build/'data'/name;target=ready/name
    if target.is_dir():shutil.rmtree(target)
    elif target.exists():target.unlink()
-   if source.is_dir():shutil.copytree(source,target)
-   elif source.is_file():shutil.copy2(source,target)
+   if source.exists():
+    def copied(fraction,detail):
+     self.check_cancel();self.finalising('Copying '+name+' · '+detail,.4*(position+fraction)/max(1,len(owned)))
+    sections.copy_progress(source,target,copied)
    else:raise ValueError('Import did not generate '+name)
   manifest.update(schema_version=SCHEMA_VERSION,source_assembly_sha256=assembly,source_game=str(self.game),created_unix=int(time.time()))
   if 'terrain' in ids:manifest['terrain']={'resolution':getattr(self.args,'terrain_resolution',2048),'pixel_metres':4096/getattr(self.args,'terrain_resolution',2048),'source':('CompiledOctreesCache/LOD0' if getattr(self.args,'terrain_source','mini2')=='full' else 'WorldMeshes/Mini2')}
-  manifest['files']=sections.staged_hashes(ready,self.output,manifest.get('files',{}))
+  self.finalising('Calculating file checksums',.4)
+  def hashed(fraction,name):
+   self.check_cancel();self.finalising('Checking '+name,.4+.35*fraction)
+  manifest['files']=sections.staged_hashes(ready,self.output,manifest.get('files',{}),hashed)
   (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n', encoding='utf-8')
+  self.finalising('Validating imported data',.75)
   # An encyclopedia refresh does not alter or need to rescan multi-gigabyte terrain.
   if any(p['group']=='Map' for p in parts) and key not in ('terrain-colours','aurora-models','base-models','object-models'):
    if (ready/'mesh3d').exists():validate_view_mesh(ready/'mesh3d')
@@ -628,7 +710,8 @@ class Importer:
   textured=requested if textures is None else set(filter(None,textures.split(',')))
   if textured-requested:raise ValueError('Textures require a selected matching mesh')
   extra=set(filter(None,addons.split(',')))
-  if extra-{'encyclopedia','crafting','events','event-entries','audio','aurora-models','base-models','object-models'}:raise ValueError('Unknown setup data section')
+  if 'field-guide' in extra:extra.update(('encyclopedia','planning'))
+  if extra-{'encyclopedia','crafting','events','event-entries','audio','aurora-models','base-models','object-models','planning','field-guide'}:raise ValueError('Unknown setup data section')
   # Audio needs native files outside a copied Data folder. Fail before costly
   # terrain/model extraction when audio was explicitly requested.
   if extra & {'events','audio'}:self.tool('extract_event_audio.py','--game',self.game,'--check-library')
@@ -661,6 +744,8 @@ class Importer:
   if 'events' in extra or {'event-entries','audio'}<=extra:self.execute_addon('events')
   elif 'event-entries' in extra:self.execute_addon('event-entries')
   elif 'audio' in extra:self.execute_addon('audio')
+  if 'field-guide' in extra:self.execute_addon('field-guide')
+  elif 'planning' in extra:self.execute_addon('planning')
   self.args.keep_work=keep_work
   if not keep_work:sections.cleanup_import_work(self.scratch,self.build)
   emit(event='complete',stage='Setup complete',message='Selected Atlas imports are ready.',progress=1.0,output=str(self.output))
@@ -669,7 +754,7 @@ class Importer:
   self.tool('extract_event_audio.py','--game',self.game,'--check-library')
   self.map_data()
   self.terrain_colours(self.build/'data')
-  self.encyclopedia();self.recipes();self.events();self.encyclopedia_reference()
+  self.encyclopedia();self.recipes();self.events();self.encyclopedia_reference();self.planning();self.field_guide()
   self.step('Validating complete dataset');counts=validate_data(self.build/'data');validate_reference_data(self.build/'data');self.check_cancel()
   self.step('Activating local data cache');self.publish(counts)
   emit(event='complete',stage='Complete',message='Atlas data is ready.',progress=1.0,output=str(self.output),counts=counts)
@@ -716,23 +801,26 @@ class Importer:
   self.asset(constructor,self.build/'work/mvb-mask','-t','tex2d','--filter-by-name','ValidConstructorPlacementMask','--export-asset-list','xml','-g','none')
   self.asset(constructor,self.build/'work/mvb-dump','-m','dump','--load-all','--export-asset-list','xml','-g','none');self.tool('extract_routes_placement.py','--game',self.game)
  def publish(self,counts):
+  self.finalising('Copying completed datasets',0.)
   ready=self.output.parent/(self.output.name+'.ready-'+uuid.uuid4().hex);ready.mkdir()
-  for name in REQUIRED_FILES:shutil.copy2(self.build/'data'/name,ready/name)
-  if (self.build/'data/mesh3d').is_dir():shutil.copytree(self.build/'data/mesh3d',ready/'mesh3d')
-  if (self.build/'data/terrain-colours').is_dir():shutil.copytree(self.build/'data/terrain-colours',ready/'terrain-colours')
-  self.copy_encyclopedia(ready)
-  for name in ['encyclopedia-details.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','crafting-icons.json','event-audio.json']:shutil.copy2(self.build/'data'/name,ready/name)
-  for media in ['crafting-icons','event-audio']:shutil.copytree(self.build/'data'/media,ready/media)
-  published=[p.relative_to(ready).as_posix() for p in (ready/'mesh3d').rglob('*') if p.is_file()]+REQUIRED_FILES+['encyclopedia-details.json','encyclopedia-prefab-data.json','world-features.json','encyclopedia.json','recipes.json','events.json','crafting-icons.json','event-audio.json']+[p.relative_to(ready).as_posix() for p in sorted(p for media in ['encyclopedia-images','crafting-icons','event-audio'] for p in (ready/media).rglob('*') if p.is_file())]
-  files={name:{'bytes':(ready/name).stat().st_size,'sha256':hashlib.sha256((ready/name).read_bytes()).hexdigest()} for name in published}
-  for path in (ready/'terrain-colours').rglob('*'):
-   if path.is_file():files[path.relative_to(ready).as_posix()]={'bytes':path.stat().st_size,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+  names=REQUIRED_FILES+['mesh3d','terrain-colours','encyclopedia.json','encyclopedia-images','encyclopedia-details.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','planning.json','field-guide.json','crafting-icons.json','event-audio.json','crafting-icons','event-audio']
+  names=[name for name in names if (self.build/'data'/name).exists()]
+  for index,name in enumerate(names):
+   def copied(fraction,detail):
+    self.check_cancel();self.finalising('Copying '+name+' · '+detail,.4*(index+fraction)/max(1,len(names)))
+   sections.copy_progress(self.build/'data'/name,ready/name,copied)
+  self.finalising('Calculating file checksums',.4)
+  def hashed(fraction,name):
+   self.check_cancel();self.finalising('Checking '+name,.4+.35*fraction)
+  files=sections.staged_hashes(ready,self.output,{},hashed)
   manifest={'schema_version':SCHEMA_VERSION,'created_unix':int(time.time()),'source_game':str(self.game),'source_assembly_sha256':hashlib.sha256((self.game/'Managed/Assembly-CSharp.dll').read_bytes()).hexdigest(),'counts':counts,'files':files,'terrain':{'resolution':getattr(self.args,'terrain_resolution',2048),'pixel_metres':4096/getattr(self.args,'terrain_resolution',2048),'source':('CompiledOctreesCache/LOD0' if getattr(self.args,'terrain_source','mini2')=='full' else 'WorldMeshes/Mini2')},'limitations':['Generated from the selected installed game; not a live-save simulation.','Named small-cave boundaries outside authored batch regions use documented mesh/slot sampling.','Nested authored initial objects are recovered; arbitrary runtime-generated loot is not treated as fixed locations.']}
   (ready/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n', encoding='utf-8')
+  self.finalising('Validating imported data',.75)
   validate_data(ready)
   if (ready/'terrain-colours').is_dir():validate_terrain_colours(ready)
   self.activate(ready)
  def activate(self,ready):
+  self.finalising('Activating imported data',.85)
   # Core refreshes keep independently saved maps; profile activation never enters this path.
   profiles=self.output/'map-imports'
   if profiles.is_dir() and not (ready/'map-imports').exists():
@@ -746,8 +834,11 @@ class Importer:
   except BaseException:
    if backup.exists():backup.replace(self.output)
    raise
+  self.finalising('Removing the previous data version',.87)
   if backup.exists():shutil.rmtree(backup)
+  self.finalising('Cleaning up temporary import files',.9)
   if not self.args.keep_work:sections.cleanup_import_work(self.scratch,self.build)
+  self.finalising('Imported data is ready',.99)
 
 def main(argv=None):
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--terrain-source',choices=['mini2','full'],default='mini2');p.add_argument('--terrain-workers',type=int,choices=range(1,9),default=min(4,max(1,(os.cpu_count() or 2)//2)));p.add_argument('--terrain-probe',type=Path);p.add_argument('--terrain-resolution',type=int,choices=[1024,2048,4096],default=2048);p.add_argument('--game',type=Path);p.add_argument('--output',type=Path,required=True);p.add_argument('--tool-config',type=Path);p.add_argument('--assetstudio',type=Path);p.add_argument('--dotnet');p.add_argument('--schema-probe',type=Path);p.add_argument('--ilspycmd',help='Compatibility option; not needed because SchemaProbe embeds ILSpy engine');p.add_argument('--rasterizers',type=Path);p.add_argument('--cancel-file',type=Path);p.add_argument('--keep-work',action='store_true');mode=p.add_mutually_exclusive_group();mode.add_argument('--encyclopedia-only',action='store_true',help='Add PDA encyclopedia to an existing map cache without rebuilding terrain');mode.add_argument('--crafting-only',action='store_true',help='Import crafting recipes without rebuilding the map');mode.add_argument('--events-only',action='store_true',help='Import radio and event records without rebuilding the map');mode.add_argument('--section',choices=[p['key'] for p in sections.CATALOG]+list(sections.GROUPS));p.add_argument('--setup-maps');p.add_argument('--setup-textures');p.add_argument('--setup-sections',default='');p.add_argument('--map-profile');p.add_argument('--profile-part',choices=['mesh','textures','all'],default='all');p.add_argument('--profile-action',choices=['import','reimport','delete'],default='import');p.add_argument('--list',action='store_true');a=p.parse_args(argv)
@@ -770,8 +861,9 @@ def main(argv=None):
  a.dotnet=a.dotnet or shutil.which('dotnet')
  if not a.assetstudio or not a.assetstudio.is_file():p.error('Choose AssetStudioModCLI.dll or provide a valid --tool-config')
  if not a.dotnet:p.error('.NET runtime not found; install it or provide --dotnet')
+ importer=None
  try:
-  importer=Importer(a)
+  importer=Importer(a);importer.start_monitor()
   if a.setup_maps is not None:importer.execute_setup(a.setup_maps,a.setup_sections,a.setup_textures)
   elif a.map_profile:
    import map_profiles
@@ -785,4 +877,6 @@ def main(argv=None):
   return 0
  except ImportCancelled as error:emit(event='cancelled',stage='Cancelled',message=str(error));return 2
  except Exception as error:emit(event='error',stage='Import failed',message=str(error));return 1
+ finally:
+  if importer is not None:importer.stop_monitor()
 if __name__=='__main__':raise SystemExit(main())

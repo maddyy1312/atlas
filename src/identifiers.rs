@@ -1,6 +1,6 @@
 //! Resolve display names and optional TechType identifiers from imported metadata.
 use std::collections::BTreeMap;
-use subnautica_atlas::Entity;
+use atlas_core::Entity;
 #[derive(serde::Deserialize)]
 pub struct Identifier {
     pub tech_name: Option<String>,
@@ -51,7 +51,7 @@ impl Names {
             show_techtype_id: false,
             show_prefab: false,
             show_paths: false,
-            entries: serde_json::from_str(subnautica_atlas::assets::text(
+            entries: serde_json::from_str(atlas_core::assets::text(
                 "entity-identifiers.json",
             ))
             .expect("Game TechType identifiers"),
@@ -81,10 +81,10 @@ impl Names {
     pub fn label(&self, entity: &Entity) -> String {
         let mut label = if self.show_techtype {
             self.tech_name(entity)
-                .unwrap_or_else(|| subnautica_atlas::display_name(entity))
+                .unwrap_or_else(|| atlas_core::display_name(entity))
                 .to_owned()
         } else {
-            subnautica_atlas::display_name(entity).to_owned()
+            atlas_core::display_name(entity).to_owned()
         };
         if self.show_techtype_id
             && let Some(id) = self.entries.get(&entity.id).and_then(|i| i.tech_id)

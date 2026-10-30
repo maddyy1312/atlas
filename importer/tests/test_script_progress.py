@@ -6,9 +6,8 @@ class ScriptProgressTests(unittest.TestCase):
  def test_cached_and_live_scripts_share_overall_progress(self):
   events=[];tracker=ScriptProgress(['cached.py','live.py'],lambda **v:events.append(v))
   tracker.finish('cached.py');tracker.start('live.py');tracker.update(.5)
-  self.assertEqual(events[-1]['script_total'],2)
-  self.assertEqual(events[-1]['script_index'],2)
-  self.assertEqual(events[-1]['script_progress'],.75)
+  self.assertAlmostEqual(events[-1]['script_progress'],.6)
+  self.assertNotIn('script_total',events[-1])
   tracker.finish();tracker.complete();self.assertEqual(events[-1]['script_progress'],1.)
  def test_encyclopedia_plan_contains_statistics_without_models(self):
   scripts=plan(argparse.Namespace(section='encyclopedia'))
@@ -17,3 +16,20 @@ class ScriptProgressTests(unittest.TestCase):
  def test_model_imports_are_not_available_in_catalog(self):
   from data_sections import CATALOG
   self.assertFalse(any(part['key'] in ('encyclopedia-models','encyclopedia-textures') for part in CATALOG))
+ def test_one_script_does_not_finish_overall_import_before_publication(self):
+  events=[];tracker=ScriptProgress(['one.py'],lambda **v:events.append(v))
+  tracker.start('one.py');tracker.update(1.)
+  self.assertLess(events[-1]['script_progress'],.8)
+  tracker.finish();self.assertEqual(events[-1]['script_progress'],.8)
+  tracker.finalise(.5);self.assertAlmostEqual(events[-1]['script_progress'],.9)
+  tracker.complete();self.assertEqual(events[-1]['script_progress'],1.)
+ def test_action_only_import_starts_at_zero_and_reports_real_action_progress(self):
+  events=[];tracker=ScriptProgress([],lambda **v:events.append(v))
+  self.assertEqual(events[-1]['script_progress'],0.)
+  tracker.action(.5);self.assertEqual(events[-1]['script_progress'],.4)
+  tracker.finalise(.5);self.assertEqual(events[-1]['script_progress'],.9)
+ def test_phase_progress_is_monotonic_when_a_new_counter_restarts(self):
+  events=[];tracker=ScriptProgress(['base.py'],lambda **v:events.append(v))
+  tracker.start('base.py');tracker.update(.3,absolute=True);tracker.update(.31,absolute=True)
+  tracker.update(.8,absolute=True);tracker.update(.1,absolute=True)
+  values=[e['script_progress'] for e in events];self.assertEqual(values,sorted(values))

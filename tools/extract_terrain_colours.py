@@ -4,6 +4,7 @@
 Only authored extraction logic is distributed. Game materials and images are read
 from the selected installation and written to its optional local data cache.
 """
+from import_status import status
 import argparse, hashlib, io, json, os, shutil, struct, subprocess
 from pathlib import Path
 from game_layout import bundle_dir
@@ -149,8 +150,10 @@ def extract(a):
         rec['cap_border']=floats.get('_CapBorderBlendRange',.1)
         records.append(rec)
     if any(p is None for p in required.values()):raise ValueError('A terrain albedo dependency bundle is missing')
+    status('Decoding terrain textures',.55)
     textures=a.work/'textures';run(a,set(required.values()),textures,['-t','tex2d','--filter-by-pathid',','.join(str(i) for _,i in required)])
     images={(p.parent.name.removesuffix('_export'),int(p.stem)):p for p in textures.rglob('*.png')}
+    status('Checking and saving terrain textures',.8)
     for rec in records:
         for label in ('main','side','cap'):
             if label not in rec:continue
@@ -160,6 +163,7 @@ def extract(a):
             with Image.open(image) as im:im.verify()
             name=hashlib.sha256(image.read_bytes()).hexdigest()+'.png';shutil.copy2(image,a.output/name);rec[label]=name
     result={'version':1,'materials':records,'source':'Selected game globalId Resources terrain palette and source-qualified material/albedo assets','limitations':'Albedo preview; game lighting, normal maps, specular, emission, animated lava and alpha-driven material-border blending are not simulated.'}
+    status('Writing terrain material index',.97)
     (a.output/'index.json').write_text(json.dumps(result,separators=(',',':'))+'\n', encoding='utf-8')
     print(json.dumps({'event':'terrain-colours','status':'Imported','materials':len(records),'textures':len(required)}),flush=True)
     return result

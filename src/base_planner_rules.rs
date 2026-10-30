@@ -2014,7 +2014,7 @@ mod tests {
         );
     }
     #[test]
-    fn partitions_share_a_cell_graph_and_door_requires_opposite_halves() {
+    fn large_room_partitions_and_doors_remain_disabled() {
         let large = cell_piece("BaseLargeRoom", "LargeRoom", [6, 1, 3]);
         let partition = component("BasePartition", "partition");
         let door = component("BasePartitionDoor", "partition_door");
@@ -2035,14 +2035,14 @@ mod tests {
         let south = north + 1;
         let doorway = north + 2;
         assert_eq!(slot_count(&large, &partition), 72);
-        assert!(interior_allowed(&pieces, &placed, &[], 1, &partition, Some(north)).is_ok());
+        assert!(interior_allowed(&pieces, &placed, &[], 1, &partition, Some(north)).is_err());
         let one = vec![attached(1, "BasePartition", north)];
         assert!(interior_allowed(&pieces, &placed, &one, 1, &door, Some(doorway)).is_err());
         let mut both = vec![
             attached(1, "BasePartition", north),
             attached(2, "BasePartition", south),
         ];
-        assert!(interior_allowed(&pieces, &placed, &both, 1, &door, Some(doorway)).is_ok());
+        assert!(interior_allowed(&pieces, &placed, &both, 1, &door, Some(doorway)).is_err());
         assert!(interior_allowed(&pieces, &placed, &both, 1, &reactor, Some(0)).is_err());
         both.push(attached(3, "BasePartitionDoor", doorway));
         assert!(interior_allowed(&pieces, &placed, &both, 1, &door, Some(doorway)).is_err());

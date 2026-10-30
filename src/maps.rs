@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-use subnautica_atlas::*;
+use atlas_core::*;
 pub struct MapView {
     pub names: Vec<String>,
     pub regions: Vec<u16>,
@@ -68,12 +68,12 @@ pub fn load(
     caves: &CaveIntervals,
 ) -> Vec<MapView> {
     let datasets: [&[u8]; 6] = [
-        subnautica_atlas::assets::bytes("depth-islands.bin"),
-        subnautica_atlas::assets::bytes("depth-surface.bin"),
-        subnautica_atlas::assets::bytes("depth-jellyshroom.bin"),
-        subnautica_atlas::assets::bytes("depth-lost-river.bin"),
-        subnautica_atlas::assets::bytes("depth-ilz.bin"),
-        subnautica_atlas::assets::bytes("depth-lava-lakes.bin"),
+        atlas_core::assets::bytes("depth-islands.bin"),
+        atlas_core::assets::bytes("depth-surface.bin"),
+        atlas_core::assets::bytes("depth-jellyshroom.bin"),
+        atlas_core::assets::bytes("depth-lost-river.bin"),
+        atlas_core::assets::bytes("depth-ilz.bin"),
+        atlas_core::assets::bytes("depth-lava-lakes.bin"),
     ];
     load_datasets(
         ctx,
@@ -329,17 +329,38 @@ fn relief(heights: &[f32], meta: &Metadata, x: usize, y: usize, range: [f32; 2])
             / (1.0 + exaggeration * exaggeration * (dx * dx + dz * dz)).sqrt()
     };
     let hillshade = (0.65 * light_at(3.0) + 0.35 * light_at(12.0)).clamp(-0.5, 1.0);
-    let step = (32.0 / pixel).round().max(1.0) as isize;
-    let surroundings =
-        (sample(step, 0) + sample(-step, 0) + sample(0, step) + sample(0, -step)) * 0.25;
-    // Local height differences remain visible even in an otherwise shallow, bright biome.
-    let local_relief = ((h - surroundings) / 120.0).clamp(-0.18, 0.10);
+    // A short circular neighbourhood avoids the four displaced silhouettes
+    // produced by the old 32 m cross. Interpolate samples so the contrast does
+    // not jump as the sampling radius crosses pixel boundaries.
+    let smooth_sample = |dx: f32, dy: f32| {
+        let x0 = dx.floor() as isize;
+        let y0 = dy.floor() as isize;
+        let tx = dx - x0 as f32;
+        let ty = dy - y0 as f32;
+        let top = sample(x0, y0) * (1. - tx) + sample(x0 + 1, y0) * tx;
+        let bottom = sample(x0, y0 + 1) * (1. - tx) + sample(x0 + 1, y0 + 1) * tx;
+        top * (1. - ty) + bottom * ty
+    };
+    let local_relief = local_height_relief(h, pixel, smooth_sample);
     let depth = (range[1] - h).max(0.0);
     let span = (range[1] - range[0]).max(1.0);
     // A logarithmic depth ramp gives the first tens of metres useful tonal separation.
     let depth_fraction = ((depth / 60.0).ln_1p() / (span / 60.0).ln_1p()).clamp(0.0, 1.0);
     let depth_tone = 0.98 - 0.42 * depth_fraction;
     ((0.63 + 0.37 * hillshade) * depth_tone + local_relief).clamp(0.25, 0.98)
+}
+
+/// Gentle local contrast, separate from directional slope lighting. This is
+/// not a cast shadow: limit its reach and strength around tall formations.
+fn local_height_relief(h: f32, pixel: f32, sample: impl Fn(f32, f32) -> f32) -> f32 {
+    const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const DIRECTIONS: [(f32, f32); 8] = [
+        (1., 0.), (DIAGONAL, DIAGONAL), (0., 1.), (-DIAGONAL, DIAGONAL),
+        (-1., 0.), (-DIAGONAL, -DIAGONAL), (0., -1.), (DIAGONAL, -DIAGONAL),
+    ];
+    let radius = 12. / pixel;
+    let surroundings = DIRECTIONS.iter().map(|&(x, y)| sample(x * radius, y * radius)).sum::<f32>() / 8.;
+    ((h - surroundings) / 240.).clamp(-0.045, 0.04)
 }
 
 /// Contours use raster coordinates; their world extent stays fixed at every import detail.
@@ -1091,15 +1112,15 @@ mod tests {
     }
     #[test]
     fn small_caves_have_distinct_authored_regions_and_vertical_membership() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let ctx = egui::Context::default();
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let batches = BTreeMap::new();
         let cave = CaveIntervals::load();
-        let groups = subnautica_atlas::assets::bytes("small-cave-groups.bin");
+        let groups = atlas_core::assets::bytes("small-cave-groups.bin");
         assert_eq!(groups.len(), cave.pairs.len());
         assert_eq!(small_cave_names()[0], "Grand Reef Deep");
         assert_eq!(small_cave_names()[1], "Sparse Reef Deep");
@@ -1136,7 +1157,7 @@ mod tests {
     }
     #[test]
     fn cave_slices_preserve_overlaps_and_crater_outline() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let cave = CaveIntervals::load();
@@ -1150,9 +1171,9 @@ mod tests {
                 .all(|p| p[0].is_finite() && p[1].is_finite() && p[1] - p[0] >= 2.0)
         );
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let batches: Vec<CaveBatch> =
-            serde_json::from_str(subnautica_atlas::assets::text("cave-batches.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("cave-batches.json")).unwrap();
         let batches = batches.into_iter().map(|b| (b.batch, b.biome)).collect();
         let ctx = egui::Context::default();
         for height in [-100.0, -500.0, -1200.0] {
@@ -1195,7 +1216,7 @@ mod tests {
         let mut pool = shallow.clone();
         pool[64 * 128 + 64] -= 10.0;
         assert!(
-            relief(&shallow, &meta, 64, 64, range) - relief(&pool, &meta, 64, 64, range) > 0.07
+            relief(&shallow, &meta, 64, 64, range) - relief(&pool, &meta, 64, 64, range) > 0.03
         );
     }
     #[test]
@@ -1230,6 +1251,22 @@ mod tests {
         }
         assert!((values[0] - values[1]).abs() < 0.001);
         assert!((values[1] - values[2]).abs() < 0.001);
+    }
+    #[test]
+    fn raised_terrain_does_not_cast_a_distant_cross_shaped_halo() {
+        let meta = relief_metadata(128);
+        let flat = vec![-100.; 128 * 128];
+        let raised: Vec<_> = (0..128 * 128).map(|i| {
+            let x = (i % 128) as f32 - 64.;
+            let y = (i / 128) as f32 - 64.;
+            if x*x + y*y <= 8.*8. { 0. } else { -100. }
+        }).collect();
+        for (x,y) in [(96,64),(32,64),(64,96),(64,32)] {
+            assert!((relief(&raised,&meta,x,y,[-200.,0.])-relief(&flat,&meta,x,y,[-200.,0.])).abs() < 0.001);
+        }
+        // Neighbourhood contrast is bounded, even beside an extreme cliff.
+        assert_eq!(local_height_relief(-100.,1.,|_,_| 1000.),-0.045);
+        assert!(local_height_relief(0.,1.,|x,y| x*2.+y*3.).abs() < 0.00001);
     }
     // Optional visual fixture: render imported heights directly without building every map texture.
     #[test]
@@ -1315,13 +1352,13 @@ mod tests {
     }
     #[test]
     fn all_layers_load_with_valid_regions_and_geometry() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let batches: Vec<CaveBatch> =
-            serde_json::from_str(subnautica_atlas::assets::text("cave-batches.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("cave-batches.json")).unwrap();
         let batches = batches.into_iter().map(|b| (b.batch, b.biome)).collect();
         let maps = load(
             &egui::Context::default(),

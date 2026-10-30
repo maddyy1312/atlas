@@ -1,0 +1,263 @@
+//! Portable, user-authored planning data and calculations. Never store imported
+//! descriptions, artwork, models, save bytes or inventory contents in a share file.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_SHARE_BYTES: usize = 16 * 1024 * 1024;
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Site {
+    pub name: String,
+    pub position: [f32; 3],
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Marker {
+    pub name: String,
+    pub position: [f32; 2],
+    pub height: Option<f32>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Farm {
+    pub crops: BTreeMap<String, u32>,
+    pub packed: BTreeMap<String, u32>,
+    pub outputs: BTreeMap<String, String>,
+    pub harvests: BTreeMap<String, u32>,
+    pub people: u32,
+    pub hours: f64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedPlan {
+    pub format: String,
+    pub version: u32,
+    pub name: String,
+    pub base: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub crafting: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<Site>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub farm: Option<Farm>,
+}
+impl SharedPlan {
+    pub fn empty(name: String) -> Self {
+        Self {
+            format: "atlas-plan".into(),
+            version: 1,
+            name,
+            base: None,
+            crafting: BTreeMap::new(),
+            markers: vec![],
+            sites: vec![],
+            farm: None,
+        }
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_SHARE_BYTES {
+            return Err("Plan exceeds the 16 MB limit.".into());
+        }
+        let value: Self = serde_json::from_slice(bytes)
+            .map_err(|e| format!("Cannot read this Atlas plan: {e}"))?;
+        value.validate()?;
+        Ok(value)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.format != "atlas-plan" || self.version != 1 {
+            return Err("Unsupported Atlas plan version.".into());
+        }
+        if self.name.trim().is_empty() || self.name.len() > 256 {
+            return Err("Give the plan a name of at most 256 characters.".into());
+        }
+        if self.markers.len() > 5000 || self.sites.len() > 4 || self.crafting.len() > 10000 {
+            return Err("Plan contains too many entries.".into());
+        }
+        for (tech, count) in &self.crafting {
+            if tech.is_empty() || tech.len() > 128 || *count > 1_000_000 {
+                return Err("Invalid crafting quantity or item.".into());
+            }
+        }
+        for s in &self.sites {
+            point(&s.position)?;
+            if s.name.len() > 256 {
+                return Err("Site name too long.".into());
+            }
+        }
+        for m in &self.markers {
+            point(&m.position)?;
+            if m.height
+                .is_some_and(|v| !v.is_finite() || v.abs() > 100000.)
+                || m.name.len() > 256
+            {
+                return Err("Invalid marker.".into());
+            }
+        }
+        if let Some(f) = &self.farm {
+            if f.crops.len() > 1000
+                || f.packed.len() > 1000
+                || f.outputs.len() > 1000
+                || f.harvests.len() > 1000
+                || !f.hours.is_finite()
+                || f.hours <= 0.
+                || f.hours > 10000.
+                || f.people == 0
+                || f.people > 1000
+                || f.outputs
+                    .iter()
+                    .any(|(a, b)| a.len() > 128 || b.len() > 128)
+                || f.crops
+                    .iter()
+                    .chain(f.packed.iter())
+                    .chain(f.harvests.iter())
+                    .any(|(k, v)| k.len() > 128 || *v > 100000)
+            {
+                return Err("Invalid farming plan.".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let b = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        if b.len() > MAX_SHARE_BYTES {
+            Err("Plan exceeds the 16 MB limit.".into())
+        } else {
+            Ok(b)
+        }
+    }
+}
+fn point<const N: usize>(p: &[f32; N]) -> Result<(), String> {
+    if p.iter().all(|v| v.is_finite() && v.abs() <= 100000.) {
+        Ok(())
+    } else {
+        Err("Invalid map coordinates.".into())
+    }
+}
+/// Independent food/water decay follows Eatable; missing rates remain unknown.
+pub fn nutrition(
+    fresh: Option<f64>,
+    rate: Option<f64>,
+    decomposes: bool,
+    seconds: f64,
+    floor: Option<f64>,
+) -> Option<f64> {
+    let fresh = fresh?;
+    if !decomposes {
+        return Some(fresh);
+    }
+    Some((fresh - rate? * seconds.max(0.)).max(floor?))
+}
+/// Total nutrition when each packed item is consumed at evenly spaced meal
+/// times. The closed-form clipped arithmetic series avoids per-item work even
+/// for large shared plans. Food and water are evaluated independently.
+pub fn meal_nutrition(
+    fresh: Option<f64>,
+    rate: Option<f64>,
+    decomposes: bool,
+    age: f64,
+    duration: f64,
+    count: u32,
+    floor: Option<f64>,
+) -> Option<f64> {
+    let fresh = fresh?;
+    if count == 0 {
+        return Some(0.);
+    }
+    if !decomposes {
+        return Some(fresh * count as f64);
+    }
+    let rate = rate?;
+    let floor = floor?;
+    if !rate.is_finite() || rate < 0. || !age.is_finite() || !duration.is_finite() {
+        return None;
+    }
+    let count = count as f64;
+    let step = duration.max(0.) / count;
+    let first = fresh - rate * (age.max(0.) + step * 0.5);
+    let decrement = rate * step;
+    if decrement == 0. {
+        return Some(first.max(floor) * count);
+    }
+    let above = (((first - floor) / decrement).ceil()).clamp(0., count);
+    Some(above * first - decrement * above * (above - 1.) * 0.5 + (count - above) * floor)
+}
+
+pub fn harvests(growth: Option<f64>, interval: Option<f64>, hours: f64) -> Option<u32> {
+    let first = growth?;
+    if !first.is_finite() || first < 0. || !hours.is_finite() || hours < 0. {
+        return None;
+    }
+    let end = hours * 3600.;
+    if end < first {
+        return Some(0);
+    }
+    Some(
+        interval
+            .filter(|v| v.is_finite() && *v > 0.)
+            .map(|v| ((end - first) / v).floor() as u32)
+            .unwrap_or(0)
+            .saturating_add(1),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn share_round_trip_and_limits() {
+        let mut p = SharedPlan::empty("Reef base".into());
+        p.sites.push(Site {
+            name: "Site A".into(),
+            position: [1., -2., 3.],
+        });
+        assert_eq!(
+            SharedPlan::decode(&p.encode().unwrap()).unwrap().sites[0].position,
+            [1., -2., 3.]
+        );
+        p.sites[0].position[0] = f32::NAN;
+        assert!(p.encode().is_err());
+        assert!(SharedPlan::decode(br#"{"format":"other"}"#).is_err());
+        assert!(SharedPlan::decode(&vec![0; MAX_SHARE_BYTES + 1]).is_err());
+    }
+    #[test]
+    fn food_and_water_decay_independently() {
+        assert_eq!(
+            nutrition(Some(10.), Some(0.1), true, 200., Some(-25.)),
+            Some(-10.)
+        );
+        assert_eq!(
+            nutrition(Some(3.), Some(0.1), true, 200., Some(-25.)),
+            Some(-17.)
+        );
+        assert_eq!(nutrition(Some(3.), None, false, 200., None), Some(3.));
+        assert_eq!(nutrition(Some(3.), None, true, 200., Some(-25.)), None);
+    }
+    #[test]
+    fn meals_spoil_during_trip_and_respect_decay_floor() {
+        assert_eq!(
+            meal_nutrition(Some(40.), Some(0.1), true, 0., 400., 2, Some(-25.)),
+            Some(40.)
+        ); // 30 + 10
+        assert_eq!(
+            meal_nutrition(Some(10.), Some(1.), true, 0., 100., 2, Some(-25.)),
+            Some(-40.)
+        ); // -15 + -25
+        assert_eq!(
+            meal_nutrition(Some(10.), None, false, 0., 100., 2, None),
+            Some(20.)
+        );
+        assert_eq!(
+            meal_nutrition(Some(10.), None, true, 0., 100., 2, Some(-25.)),
+            None
+        );
+    }
+    #[test]
+    fn crops_do_not_regrow_without_evidence() {
+        assert_eq!(harvests(Some(100.), None, 1.), Some(1));
+        assert_eq!(harvests(Some(100.), Some(50.), 0.1), Some(6));
+        assert_eq!(harvests(None, Some(50.), 1.), None);
+    }
+}

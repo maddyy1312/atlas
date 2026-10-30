@@ -4,6 +4,7 @@
 Unknown mechanics stay absent. Serialized defaults are labelled separately from
 runtime rules. No table in this source contains copied game values or game text.
 """
+from import_status import status
 import argparse, collections, hashlib, json, re, math
 from pathlib import Path
 from extract_encyclopedia import jsonc, entries_from_dump
@@ -266,7 +267,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ['encyclopedia','pda','enum','tech-data','prefab-data','code','output']:p.add_argument('--'+name,type=Path,required=True)
     for name in ['metadata','tech-info','recipes','events']:p.add_argument('--'+name,type=Path)
-    a=p.parse_args();doc=build(a.encyclopedia,a.pda,a.enum,a.tech_data,a.prefab_data,a.code,a.metadata,a.tech_info,a.recipes,a.events);a.output.write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n', encoding='utf-8');
+    a=p.parse_args();status('Joining Encyclopedia statistics and unlock conditions',.05);doc=build(a.encyclopedia,a.pda,a.enum,a.tech_data,a.prefab_data,a.code,a.metadata,a.tech_info,a.recipes,a.events);status('Writing Encyclopedia reference data',.95);a.output.write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n', encoding='utf-8');
     if a.tech_info and a.tech_info.is_file():a.tech_info.write_text(json.dumps(update_warper_info(read(a.tech_info,{}),read(a.prefab_data,{}),read(a.metadata,{}),a.code),ensure_ascii=False)+'\n', encoding='utf-8')
     print(json.dumps({'entries':len(doc['entries']),'extra_entries':len(doc['extra_entries'])}))
 if __name__=='__main__':main()

@@ -84,7 +84,7 @@ fn depth_scaled(value: f32, depth: f32, rules: &Value) -> Option<f32> {
     let scale = number(&rules["integrity"], "depth_scale_m")?;
     (scale > 0.0).then_some(value * (1.0 + (depth - start) / scale).max(1.0))
 }
-fn curve(keys: &Value, t: f32) -> Option<f32> {
+pub(crate) fn curve(keys: &Value, t: f32) -> Option<f32> {
     let keys = keys.as_array()?;
     let first = keys.first()?;
     let last = keys.last()?;
@@ -548,7 +548,7 @@ mod tests {
         assert!(!active.assumptions.is_empty());
     }
     #[test]
-    fn fitted_chargers_inherit_parent_depth_and_off_state() {
+    fn fitted_chargers_always_consume_power_regardless_of_legacy_toggle() {
         let parent = placed(1, "Room");
         let catalog = [room(), piece("BatteryCharger")];
         let mut a = Attachment {
@@ -567,7 +567,7 @@ mod tests {
                 1.0,
             )
             .consumption,
-            0.0,
+            4.0,
         );
         a.charging = true;
         close(

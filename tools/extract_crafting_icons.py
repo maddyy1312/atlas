@@ -101,6 +101,33 @@ def attach_icons(recipes, exported, output, dumps=None):
     return missing
 
 
+def export_atlas_icons(exported, output, dumps=None):
+    """Keep every exact Items sprite, including raw food, seeds and cuttings.
+
+    Recipe membership is not an icon inventory: most uncooked foods and planting
+    materials are never crafted. The same game atlas serves those items too.
+    """
+    index = sprite_index(exported, dumps)
+    destination = output / 'crafting-icons'
+    destination.mkdir(parents=True, exist_ok=True)
+    result = {}
+    for source in index.values():
+        if not source.is_file():
+            raise ValueError('Sprite PNG missing: ' + str(source))
+        with Image.open(source) as image:
+            if image.format != 'PNG' or max(image.size) > 2048 or min(image.size) < 1:
+                raise ValueError('Invalid exported icon')
+            pixels = image.convert('RGBA')
+            if pixels.getbbox() is None:
+                continue
+            name = hashlib.sha256(source.read_bytes()).hexdigest() + '.png'
+            pixels.save(destination / name)
+        tech = source.stem.rsplit(' @', 1)[0]
+        result[tech.casefold()] = 'crafting-icons/' + name
+    (output / 'crafting-icons.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ['game', 'tool-config', 'recipes', 'output', 'work']:
@@ -129,11 +156,16 @@ def main():
     subprocess.run([config['dotnet'], config['assetstudio'], str(stages), '-o', str(dumps),
                     '-m', 'dump', '-t', 'sprite', '-f', 'assetName_pathID', '-g', 'none', '-r'], check=True)
     recipes = json.loads(a.recipes.read_text(encoding='utf-8-sig'))
+    all_icons = export_atlas_icons(exported, a.output, dumps)
     missing = attach_icons(recipes, exported, a.output, dumps)
+    # Keep canonical recipe keys for existing consumers; the full atlas also
+    # exposes case-folded keys, as SpriteManager does for TechType names.
+    all_icons.update({item['tech_type']: item['icon'] for item in recipes if item.get('icon')})
+    (a.output / 'crafting-icons.json').write_text(json.dumps(all_icons, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if not any(item.get('icon') for item in recipes):
         raise ValueError('No recipe icons matched the game Items atlas')
     a.recipes.write_text(json.dumps(recipes, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    print(json.dumps(dict(event='crafting-icons', icons=sum('icon' in i for i in recipes), missing=missing)))
+    print(json.dumps(dict(event='crafting-icons', icons=len(all_icons), recipe_icons=sum('icon' in i for i in recipes), missing=missing)))
 
 
 if __name__ == '__main__':

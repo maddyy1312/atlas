@@ -40,34 +40,61 @@ def apply_audio(doc,index,root):
  doc['media_version']=index.get('media_version',0) if (root/'event-audio').is_dir() else 0
  return doc
 
-def clone_unchanged(source,destination):
+def clone_unchanged(source,destination,progress=None):
  """Link immutable datasets into staging; replacements must unlink before writing.
 
 The manifest is copied because the staging manifest is edited in place. No
 unchanged dataset is opened for writing by the import activation path.
  """
- import os,shutil
+ import os,shutil,time
+ last=0.;count=0
  def link(src,dst):
+  nonlocal last,count
+  count+=1
+  if progress and time.monotonic()-last>=.5:progress(count,Path(src).name);last=time.monotonic()
   if Path(src).name=='manifest.json':return shutil.copy2(src,dst)
   try:os.link(src,dst)
   except OSError:shutil.copy2(src,dst)
   return dst
  shutil.copytree(source,destination,copy_function=link)
 
-def staged_hashes(ready,source,previous):
- """Retain hashes only for files still sharing an unchanged source inode."""
- import hashlib
- result={}
- for path in sorted(ready.rglob('*')):
-  # Saved maps own profile.json and their own mesh/material indexes. Do not
-  # duplicate those entries in every unrelated core-data update.
-  if path.relative_to(ready).parts[0]=='map-imports':continue
-  if not path.is_file() or path.name=='manifest.json':continue
+def staged_hashes(ready,source,previous,progress=None):
+ """Stream checksums; reuse unchanged inodes and report bytes actually checked."""
+ import hashlib,time
+ paths=[p for p in sorted(ready.rglob('*')) if p.relative_to(ready).parts[0]!='map-imports' and p.is_file() and p.name!='manifest.json']
+ total=sum(p.stat().st_size for p in paths);done=0;last=0.;result={}
+ def report(name,force=False):
+  nonlocal last
+  if progress and (force or time.monotonic()-last>=.5):progress(done/max(1,total),name);last=time.monotonic()
+ for path in paths:
   name=path.relative_to(ready).as_posix();old=source/name;stat=path.stat();entry=previous.get(name)
   same=old.is_file() and old.stat().st_ino==stat.st_ino and old.stat().st_dev==stat.st_dev
-  if same and entry and entry.get('bytes')==stat.st_size:result[name]=entry
-  else:result[name]={'bytes':stat.st_size,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+  if same and entry and entry.get('bytes')==stat.st_size:result[name]=entry;done+=stat.st_size
+  else:
+   digest=hashlib.sha256()
+   with path.open('rb') as stream:
+    while block:=stream.read(1024*1024):digest.update(block);done+=len(block);report(name)
+   result[name]={'bytes':stat.st_size,'sha256':digest.hexdigest()}
+  report(name)
+ if progress:progress(1.,'Checksums complete')
  return result
+
+
+def copy_progress(source,target,progress):
+ """Copy a staged dataset with byte progress, including large individual files."""
+ import shutil,time
+ paths=[p for p in source.rglob('*') if p.is_file()] if source.is_dir() else [source]
+ total=sum(p.stat().st_size for p in paths);done=0;last=0.
+ if source.is_dir():target.mkdir(parents=True,exist_ok=True)
+ for path in paths:
+  destination=target/path.relative_to(source) if source.is_dir() else target
+  destination.parent.mkdir(parents=True,exist_ok=True)
+  with path.open('rb') as reader,destination.open('wb') as writer:
+   while block:=reader.read(1024*1024):
+    writer.write(block);done+=len(block)
+    if time.monotonic()-last>=.5:progress(done/max(1,total),path.name);last=time.monotonic()
+  shutil.copystat(path,destination)
+ progress(1.,source.name)
 
 def cleanup_import_work(scratch,build):
  """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""

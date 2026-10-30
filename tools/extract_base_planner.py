@@ -5,6 +5,7 @@ No game assets or decompiled source are distributed. Code evidence and AssetStud
 exports live only in private import work. Dynamic base cells are assembled from
 Base.LoadPieces' generator prefabs, rather than the rendererless builder ghosts.
 """
+from import_status import status
 import argparse, hashlib, json, math, os, re, shutil, struct, subprocess
 from pathlib import Path
 import numpy as np
@@ -498,13 +499,16 @@ def extract(args):
             piece.update(data)
             # Exact OBB queries replace the old document-only AABB fallback.
             piece['collision_bounds']=[]
+    status('Resolving base placement, integrity and power rules',.8)
     rules={}
     try:
         import base_planner_rules
         if hasattr(base_planner_rules,'apply_rules'):rules=base_planner_rules.apply_rules(pieces,base,prefabs,evidence,args,built_components)
     except ImportError:pass
+    status('Preparing base model textures',.82)
     if not args.catalog_only:export_textures(args,output,work)
     result=dict(schema_version=1,cell_size=size,pieces=pieces,recipes=recipes,rules=rules,source_assembly_sha256=source_hash,geometry_note='Static default cell assemblies; dynamic doors/openings follow planner placement state separately.')
+    status('Writing base catalog, connections and model references',.97)
     (output/'base-planner.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n', encoding='utf-8')
     print(json.dumps(dict(event='base-planner',pieces=len(pieces),models=sum(bool(p['mesh']) for p in pieces))),flush=True)
     return result

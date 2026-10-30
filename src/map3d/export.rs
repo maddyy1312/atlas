@@ -84,6 +84,19 @@ pub(super) struct Background {
     message: String,
     started: std::time::Instant,
 }
+fn create_private_export_directory(directory: &Path) -> Result<(), String> {
+    // Apply mode at creation, before any request or log is written. Windows
+    // inherits the current user's TEMP directory access controls.
+    #[allow(unused_mut)]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory).map_err(|e| e.to_string())
+}
+
 impl Background {
     fn spawn(config: Configuration) -> Result<Self, String> {
         Self::spawn_at(config, &std::env::current_exe().map_err(|e| e.to_string())?)
@@ -96,7 +109,7 @@ impl Background {
             .as_nanos();
         let directory =
             std::env::temp_dir().join(format!("atlas-png-{}-{stamp}", std::process::id()));
-        std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
+        create_private_export_directory(&directory)?;
         let spawn = (|| {
             let path = directory.join("request.json");
             std::fs::write(
@@ -105,18 +118,13 @@ impl Background {
             )
             .map_err(|e| e.to_string())?;
             let log = File::create(directory.join("worker.log")).map_err(|e| e.to_string())?;
-            let mut command = std::process::Command::new(executable);
+            let mut command = crate::process::command(executable);
             command
                 .arg("--atlas-export-worker")
                 .arg(path)
                 .stdin(std::process::Stdio::null())
                 .stdout(log.try_clone().map_err(|e| e.to_string())?)
                 .stderr(log);
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000); // Suppress a console window.
-            }
             command.spawn().map_err(|e| e.to_string())
         })();
         match spawn {
@@ -1581,5 +1589,20 @@ mod tests {
         assert_eq!(restored.profile, "full-quarter-m");
         let defaults: Options = serde_json::from_str("{}").unwrap();
         assert!(defaults.texture && defaults.depth);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_directory_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn export_directory_is_owner_only_and_not_reused() {
+        let root=std::env::temp_dir().join(format!("atlas-private-permission-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&root);
+        create_private_export_directory(&root).unwrap();
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,0o700);
+        assert!(create_private_export_directory(&root).is_err());
+        std::fs::remove_dir(root).unwrap();
     }
 }

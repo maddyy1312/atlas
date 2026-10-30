@@ -247,5 +247,26 @@
       "base-planner-models"
     ],
     "requires": []
+  },
+  {
+    "key": "planning",
+    "group": "Planning",
+    "label": "Blueprint, scanner, temperature and fuel rules",
+    "files": [
+      "planning.json"
+    ],
+    "requires": []
+  },
+  {
+    "key": "field-guide",
+    "group": "Planning",
+    "label": "Farming, food and resource renewal",
+    "files": [
+      "field-guide.json"
+    ],
+    "requires": [
+      "encyclopedia-prefab-data.json",
+      "planning.json"
+    ]
   }
 ]

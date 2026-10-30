@@ -34,7 +34,7 @@ class Profiles(unittest.TestCase):
   def rasterize():
    calls.append((worker.args.terrain_source,worker.args.mesh_detail,worker.args.terrain_resolution))
    folder=worker.build/'data/mesh3d';folder.mkdir();(folder/'index.json').write_text('{}');(folder/'terrain.bin').write_bytes(str(calls[-1]).encode())
-  worker=SimpleNamespace(output=self.root,scratch=work,build=work/'build',args=SimpleNamespace(),check_cancel=lambda:None,rasterize=rasterize)
+  worker=SimpleNamespace(output=self.root,scratch=work,build=work/'build',args=SimpleNamespace(),finalising=lambda *args:None,check_cancel=lambda:None,rasterize=rasterize)
   return worker,calls
  def test_import_all_and_skip_existing(self):
   worker,calls=self.fake_importer()

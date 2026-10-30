@@ -54,4 +54,55 @@ class BootstrapTests(unittest.TestCase):
   self.assertEqual(len(b.CATALOG['assetstudio']['sha256']),64)
   for entry in b.CATALOG['dotnet']['runtimes'].values():self.assertEqual(len(entry['sha512']),128)
   for entry in b.CATALOG['python']['runtimes'].values():self.assertEqual(len(entry['sha256']),64)
+class ExtractionSecurityTests(unittest.TestCase):
+ def test_zip_and_tar_enforce_total_unpacked_bytes(self):
+  for kind in ('zip','tar'):
+   with tempfile.TemporaryDirectory() as t:
+    root=Path(t);archive=root/('input.'+kind)
+    if kind=='zip':
+     with zipfile.ZipFile(archive,'w') as writer:
+      writer.writestr('a',b'123456');writer.writestr('b',b'123456')
+    else:
+     with tarfile.open(archive,'w') as writer:
+      for name in ('a','b'):
+       member=tarfile.TarInfo(name);member.size=6;writer.addfile(member,io.BytesIO(b'123456'))
+    with mock.patch.object(b,'MAX_UNPACK_BYTES',10):
+     with self.assertRaisesRegex(b.SetupError,'size limit'):b.unpack(archive,root/'out',b.Reporter())
+    self.assertFalse((root/'out/b').exists())
+ def test_member_count_is_bounded_even_for_empty_files(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);archive=root/'many.zip'
+   with zipfile.ZipFile(archive,'w') as writer:
+    for name in ('a','b','c'):writer.writestr(name,b'')
+   with mock.patch.object(b,'MAX_ARCHIVE_MEMBERS',2):
+    with self.assertRaises(b.SetupError):b.unpack(archive,root/'out',b.Reporter())
+ def test_tar_uses_data_filter_and_allows_safe_runtime_symlink(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t);archive=root/'runtime.tar'
+   with tarfile.open(archive,'w') as writer:
+    member=tarfile.TarInfo('bin/python');member.size=1;member.mode=0o777;writer.addfile(member,io.BytesIO(b'x'))
+    if os.name!='nt':
+     link=tarfile.TarInfo('bin/python3');link.type=tarfile.SYMTYPE;link.linkname='python';writer.addfile(link)
+   original=tarfile.TarFile.extract
+   with mock.patch.object(tarfile.TarFile,'extract',autospec=True,side_effect=original) as extract:
+    b.unpack(archive,root/'out',b.Reporter())
+    self.assertTrue(all(call.kwargs['filter']=='data' for call in extract.call_args_list))
+   if os.name!='nt':
+    self.assertEqual((root/'out/bin/python3').read_bytes(),b'x')
+    self.assertEqual((root/'out/bin/python').stat().st_mode & 0o022,0)
+ def test_pip_uses_checked_in_hashes(self):
+  with tempfile.TemporaryDirectory() as t:
+   calls=[]
+   with mock.patch.object(b,'python_ready',side_effect=[False,False,True]),mock.patch.object(b,'run',side_effect=lambda command,*a,**k:calls.append(command)):
+    b.prepare_python(sys.executable,Path(t),True,b.Reporter())
+   command=calls[-1]
+   for option in ('--require-hashes','--isolated','--only-binary=:all:','--no-deps'):self.assertIn(option,command)
+   self.assertTrue(command[-1].endswith('python-requirements.lock'))
+ def test_action_references_are_commit_pinned(self):
+  import re
+  text=(BASE.parent/'.github/workflows/release.yml').read_text()
+  refs=re.findall(r'uses: ([^\s]+)',text)
+  self.assertTrue(refs)
+  self.assertTrue(all(re.fullmatch(r'[^@]+@[0-9a-f]{40}',ref) for ref in refs))
+
 if __name__=='__main__':unittest.main()

@@ -202,3 +202,52 @@ and rejects coloured display imagery, allowing RGB565/BC1 neutral-colour
 quantization. Native green > 0.5 sampling and north-first exported rows remain
 unchanged. Refresh only **Map → Vehicle Bay placement** to repair an old mask;
 terrain and other imported data do not need to be replaced.
+
+
+## Planning tools
+
+`tools/extract_planning.py` reads the selected installation's scanner tables, unlock prerequisites, fuel tables, temperature curves and day/night timings. Its `planning.json` is private imported data, never a shipped resource. The independent **Planning** import runs after map/events during initial setup so location and event unlock routes can be joined. Replace Planning after replacing those sources. Missing serialized fields remain unknown.
+
+`src/planning.rs` owns blueprint/fuel tools, cached 2D temperature and Scanner Room coverage overlays, and the day/night power integrator. Scanner coverage uses the existing candidate/slot compatibility predicate and full XYZ distance; it does not claim runtime ResourceTracker visibility. Temperature uses imported biome baselines and Hermite curves, excluding local heat targets and Perlin noise. Solar forecasting deliberately declares its smooth daylight approximation. Disconnected planner bases are simulated independently using cached steady-state totals.
+
+Save decoding emits a unique pickupable `inventory_items` ledger with nearest-container ownership. Crafting allocates that ledger once across the recipe graph, consuming owned intermediate products before ingredients and reusing batch surplus. Equipment, queued items, loose world loot and unopened capsules are excluded. The ledger is read-only and old snapshots require a refresh. No planning tools modify saves.
+
+
+## Companion planning workspace
+
+`src/companion.rs` owns the Tools sidebar and user-owned session state. Its views under `src/companion/` share the same cards, secondary text, status colours and native disclosure headers. `companion_data.rs` lazily refreshes small reference tables by path and modification time; missing numerical fields stay `None`. Food input is virtualized and icons are cached. Site comparisons clone a bounded spatial snapshot onto a worker and discard results if the requested sites changed meanwhile.
+
+`tools/extract_field_guide.py` derives nutrition, spoilage, growth, fruit-return intervals and breeding conditions from imported prefab components and the selected game code. The independent `field-guide` import prepares missing Encyclopedia/Planning inputs and publishes only the derived table. It does not assume missing respawn rules prove that resources are finite, or infer seed/fruit relationships from spelling. `plantTechType` can establish a seed-to-mature-plant route, but does not establish harvested quantities.
+
+`tools/save_base_plans.py` decodes the ordered Base cell/face arrays. Packed repeated values must retain their order and duplicates; `read_save.numbers()` is only for sets of technology IDs. Grid origins, occupied cells, corridor connections and rotated multi-cell rooms use the confirmed saved schema. Unsupported positions/furniture are reported rather than guessed. The helper is embedded before the read-only save reader and sent over stdin, avoiding Windows command-length limits. The example save contains no player Base records; synthetic grid fixtures cover conversion instead.
+
+`companion_model.rs` defines version 1 of the single-file `atlas-plan` format (`.atlasplan`). New exports contain only base designs. Legacy crafting, food, marker and site sections are accepted for compatibility but discarded before preview/apply. Imports are size/count bounded, reject unknown envelope fields and validate matching base pieces before applying. Food and Garden are separate pages with independent duration settings. Base loading uses existing merge/ID remapping and undo history. Reading a file is a preview, never an automatic apply/save. `plan_dialog.rs` performs file picking on a worker; typed paths remain available without desktop dialog dependencies.
+
+Progression keeps prerequisite groups and alternative trigger routes distinct. A queued radio message is not treated as played. Completion checkmarks are scoped to the selected save and remain separate from recorded progress. The diagram review harness is compiled only in debug builds with the `game-data-tests` feature and an explicit `ATLAS_REVIEW_STATE` path; it is excluded from release builds.
+
+### Planning estimates and food links
+
+`atlas_core::expected_candidates` mirrors `CSVEntitySpawner.GetPrefabForSlot`:
+compatible prefab weights are divided by slot density, and totals above one are
+normalized together. Keep all competitors in the denominator, including types
+that are not displayed. Multiply the selection probability by the authored spawn
+count. These are fresh-world estimates, not claims about a loaded save's remaining
+resources. Keep fractional expectations until display; only final totals round down.
+
+`resource_estimates` resolves existing tech-info drop parameters through the game's
+localized item table. Outcrop chance tests are ordered, with fallback only when no
+roll succeeds. Whole-deposit estimates use the midpoint of a recovered whole-yield
+range; unavailable ranges remain unknown. Deposit and loose-item localized names
+can be identical: never choose the first matching label.
+
+The food guide's optional `map_tech` joins TechData harvest outputs and serialized
+Plantable targets to world metadata. Do not infer plant identities from names.
+Crafting icons now retain the whole Items atlas, including uncooked food and seeds.
+Old installs can refresh Crafting icons, food rules, and Events independently.
+Meal estimates evaluate spoilage at evenly spaced consumption times through the
+trip; the chosen food age is its age at departure. They describe one player.
+
+Progression routes are OR alternatives whose required keys are AND prerequisites.
+Radio availability differs from radio playback. `OnPlay...` links may navigate to
+its radio entry, but completion checks must retain the exact playback key. Missing
+scene/animation triggers must not be invented from numbered event names.

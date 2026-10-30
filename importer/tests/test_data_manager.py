@@ -82,3 +82,17 @@ class ReferenceMediaTests(unittest.TestCase):
    self.assertTrue((build/'data/encyclopedia-models/a.bin').is_file())
    self.assertTrue((scratch/'source-fingerprint.json').is_file())
    self.assertFalse((build/'work/terrain').exists());self.assertFalse((build/'data/unrelated.png').exists());self.assertFalse((build/'evidence').exists());self.assertFalse((build/'work/encyclopedia-prefabs/views').exists())
+
+class MeasuredPublicationTests(unittest.TestCase):
+ def test_copy_and_hash_report_actual_bytes_without_modifying_source(self):
+  import hashlib
+  with tempfile.TemporaryDirectory() as t:
+   source=Path(t)/'source';source.mkdir();payload=b'abcd'*600000
+   (source/'large.bin').write_bytes(payload);ready=Path(t)/'ready';copied=[];hashed=[]
+   sections.copy_progress(source,ready,lambda fraction,name:copied.append(fraction))
+   result=sections.staged_hashes(ready,source,{},lambda fraction,name:hashed.append(fraction))
+   self.assertEqual((source/'large.bin').read_bytes(),payload)
+   self.assertEqual((ready/'large.bin').read_bytes(),payload)
+   self.assertEqual(result['large.bin']['sha256'],hashlib.sha256(payload).hexdigest())
+   self.assertEqual(copied[-1],1.);self.assertEqual(hashed[-1],1.)
+   self.assertEqual(copied,sorted(copied));self.assertEqual(hashed,sorted(hashed))

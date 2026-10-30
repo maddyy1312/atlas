@@ -5,7 +5,6 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
     sync::{OnceLock, mpsc},
     thread,
 };
@@ -218,7 +217,7 @@ impl Manager {
         self.worker = Some(rx);
         self.message = Some("Deleting imported data…".into());
         thread::spawn(move || {
-            let result = Command::new(crate::setup::local_python())
+            let result = crate::process::command(crate::setup::local_python())
                 .arg(crate::setup::resources().join("importer/manage_data.py"))
                 .arg("--data")
                 .arg(root)
@@ -343,7 +342,7 @@ impl Manager {
                 if let Some(a) = self.row(ui, root, "all", "All game data", &[]) {
                     action = Some(a)
                 }
-                for group in ["Map", "Encyclopedia", "Crafting", "Events", "Base Planning"] {
+                for group in ["Map", "Encyclopedia", "Crafting", "Events", "Base Planning", "Planning"] {
                     ui.separator();
                     egui::CollapsingHeader::new(group)
                         .default_open(true)

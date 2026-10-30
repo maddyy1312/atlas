@@ -24,7 +24,7 @@ APP_NAME = 'Atlas'
 import tomllib
 VERSION = tomllib.loads((ROOT/'Cargo.toml').read_text(encoding='utf-8-sig'))['package']['version']
 DATA_FILES = {
- 'base-planner.json',
+ 'base-planner.json','planning.json','field-guide.json',
  'encyclopedia-details.json','encyclopedia-textures.json','encyclopedia-models.json','encyclopedia-prefab-data.json','world-features.json','recipes.json','events.json','encyclopedia.json','crafting-icons.json','event-audio.json','metadata.json','catalog.json','object-capabilities.json','entity-identifiers.json',
  'tech-info.json','overlay-sites.json','aurora-hazards.json','aurora-shape.json',
  'sea-treader-paths.json','mvb-placement.json','cave-batches.json',
@@ -181,7 +181,7 @@ def archive(root, destination):
 def build(args):
     platform_id=args.platform or rid()
     output=Path(args.output).expanduser().resolve() if args.output else ROOT/'outputs';output.mkdir(parents=True,exist_ok=True)
-    binary=Path(args.binary).resolve() if args.binary else ROOT/'target/release'/('subnautica-atlas-distribution.exe' if platform_id.startswith('win-') else 'subnautica-atlas-distribution')
+    binary=Path(args.binary).resolve() if args.binary else ROOT/'target/release'/('atlas.exe' if platform_id.startswith('win-') else 'atlas')
     if not binary.is_file():raise SetupError('Compile the distribution binary first, or pass --binary.')
     # Reject any executable that embeds a game dataset.
     for marker in BINARY_SENTINELS:
@@ -212,6 +212,8 @@ def build(args):
         compile_rasterizers(resources/'bin',args.cxx,platform_id)
         if not args.no_bundle_python:python_runtime(resources/'runtime/python',platform_id,output/'.tool-downloads')
         shutil.copy2(ROOT/'distribution/PUBLIC_README.md',resources/'README.md')
+        shutil.copy2(ROOT/'LICENSE',resources/'LICENSE')
+        shutil.copy2(ROOT/'DISCLAIMER.md',resources/'DISCLAIMER.md')
         notices=resources/'THIRD-PARTY';count=rust_notices(notices/'Rust')
         extraction=notices/'Extraction-tools';extraction.mkdir(exist_ok=True)
         for license in (ROOT/'distribution/licenses').glob('*.txt'):shutil.copy2(license,extraction/license.name)
@@ -226,7 +228,7 @@ def build(args):
         archive(final,output/f'Atlas-{platform_id}.zip')
         # Separate source artifact: authored source, rules, and license material only.
         source=temp/'atlas-distribution';source.mkdir()
-        for name in ['Cargo.toml','Cargo.lock','README.md','build.rs','.gitignore','.gitattributes']:
+        for name in ['Cargo.toml','Cargo.lock','README.md','LICENSE','DISCLAIMER.md','build.rs','.gitignore','.gitattributes']:
             shutil.copy2(ROOT/name,source/name)
         for folder in ['src','tools','importer','distribution','assets','docs','.github']:copy_sources(ROOT/folder,source/folder,native=False)
         audit_tree(source)

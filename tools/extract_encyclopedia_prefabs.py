@@ -6,6 +6,7 @@ from EntTechData, not filename guesses. Models contain only root-hierarchy visib
 mesh geometry in its authored bind/rest pose; animation, materials and textures are
 not simulated. Every generated asset stays in the user's cache.
 """
+from import_status import status
 import argparse, base64, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess, xml.etree.ElementTree as ET
 from pathlib import Path
 from extract_encyclopedia_details import component_rows,scalar
@@ -414,7 +415,7 @@ def extract(game,enttech,enum_path,assetstudio,dotnet,work,output,models=False,e
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         for completed,(tech,data) in enumerate(pool.map(export,sorted(mapping.items())),1):
             result['by_tech'][tech]=data
-            print(json.dumps({'event':'prefab','techtype':tech,'models':models,'completed':completed,'total':len(mapping)}),flush=True)
+            print(json.dumps({'event':'prefab','techtype':tech,'models':models,'completed':completed,'total':len(mapping),'script_fraction':.05+.85*completed/max(1,len(mapping))}),flush=True)
     if models:
         media=output/'encyclopedia-models';media.mkdir(exist_ok=True)
         if tech_types is None:
@@ -423,6 +424,7 @@ def extract(game,enttech,enum_path,assetstudio,dotnet,work,output,models=False,e
                 stem=path.name.removesuffix('.materials.json') if path.name.endswith('.materials.json') else path.stem
                 if path.is_file() and stem not in wanted:path.unlink()
 
+    status('Writing Encyclopedia object statistics',.94)
     (output/'encyclopedia-prefab-data.json').write_text(json.dumps(result,ensure_ascii=False)+'\n', encoding='utf-8')
     return result
 

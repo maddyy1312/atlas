@@ -112,15 +112,20 @@ def execute(importer,identity,part='all',action='import'):
     importer.rasterize()
     validate_view_mesh(data/'mesh3d')
    if want_textures:
-    importer.terrain_colours(data);validate_terrain_colours(data)
+    importer.terrain_colours(data);importer.finalising('Validating terrain textures',.1);validate_terrain_colours(data)
+    importer.finalising('Deduplicating terrain textures',.25)
     deduplicate_textures(data/'terrain-colours',importer.scratch/'texture-pool')
+   importer.finalising('Preparing saved map files',.45)
    stage.mkdir()
    for name in (*MAP_FILES,'mesh3d','terrain-colours'):
     source=data/name
     if source.is_dir():shutil.copytree(source,stage/name,copy_function=os.link)
     elif source.is_file():shutil.copy2(source,stage/name)
+   importer.finalising('Writing map profile index',.75)
    describe(stage,option,fingerprint)
+   importer.finalising('Activating saved map',.85)
    importer.check_cancel();activate(stage,target)
+   importer.finalising('Saved map is ready',.98)
    emit(event='progress',stage='Saved map profile',profile=option['id'])
   finally:
    if stage.exists():shutil.rmtree(stage)

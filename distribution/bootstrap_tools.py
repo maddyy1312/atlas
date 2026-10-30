@@ -73,7 +73,7 @@ def download(entry, cache, reporter):
         return file
     temporary = file.with_suffix(file.suffix + '.part')
     reporter.emit('download', 'Downloading ' + entry['filename'])
-    request = urllib.request.Request(entry['url'], headers={'User-Agent': 'Subnautica-Atlas-Distribution-Setup/1'})
+    request = urllib.request.Request(entry['url'], headers={'User-Agent': 'Atlas-Setup/1'})
     try:
         opener = urllib.request.build_opener(SafeRedirect)
         with opener.open(request, timeout=60) as response, temporary.open('wb') as f:
@@ -104,30 +104,60 @@ def safe_path(root, name):
         raise SetupError('Archive path escapes destination: ' + name)
     return path
 
+# Bound both logical extracted bytes and member counts, including hardlinks.
+MAX_UNPACK_BYTES = 2 * 1024**3
+MAX_MEMBER_BYTES = 512 * 1024**2
+MAX_ARCHIVE_MEMBERS = 100000
+
 def unpack(archive, destination, reporter):
-    """Archive extraction keeps official runtime links, rejects escaping links."""
-    destination = Path(destination); destination.mkdir(parents=True, exist_ok=True)
+    """Extract bounded data archives, retaining only safe runtime links."""
+    destination = Path(destination)
+    if destination.is_symlink():raise SetupError('Archive destination must not be a link.')
+    destination.mkdir(parents=True, exist_ok=True)
+    total = count = 0
+    def reserve(size):
+        nonlocal total, count
+        count += 1
+        if count > MAX_ARCHIVE_MEMBERS or size < 0 or size > MAX_MEMBER_BYTES:
+            raise SetupError('Tool archive exceeds the supported member count or file size.')
+        total += size
+        if total > MAX_UNPACK_BYTES:raise SetupError('Tool archive exceeds the unpacked size limit.')
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             for member in z.infolist():
-                reporter.check(); path = safe_path(destination, member.filename)
+                reporter.check();reserve(member.file_size);path = safe_path(destination, member.filename)
                 mode = member.external_attr >> 16
-                if stat.S_ISLNK(mode): raise SetupError('Unexpected link in ZIP archive.')
-                if member.is_dir(): path.mkdir(parents=True, exist_ok=True); continue
+                if stat.S_ISLNK(mode):raise SetupError('Unexpected link in ZIP archive.')
+                if member.is_dir():path.mkdir(parents=True, exist_ok=True);continue
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with z.open(member) as source, path.open('wb') as target: shutil.copyfileobj(source, target)
-                if mode & 0o111: path.chmod(path.stat().st_mode | 0o111)
+                written = 0
+                with z.open(member) as source, path.open('wb') as target:
+                    while block := source.read(1024*1024):
+                        reporter.check();written += len(block)
+                        if written > member.file_size:raise SetupError('Archive member exceeds its declared size.')
+                        target.write(block)
+                if written != member.file_size:raise SetupError('Truncated archive member.')
+                if mode & 0o111:path.chmod(path.stat().st_mode | 0o111)
     else:
+        if not hasattr(tarfile, 'data_filter'):
+            raise SetupError('Safe archive extraction requires Python 3.12+ or a supported Python with tarfile.data_filter.')
+        sizes = {}
         with tarfile.open(archive, 'r:*') as tar:
             for member in tar:
-                reporter.check(); path = safe_path(destination, member.name)
-                if member.isdev() or member.isfifo(): raise SetupError('Unexpected special file in tool archive.')
+                reporter.check();path = safe_path(destination, member.name)
+                if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                    raise SetupError('Unexpected special file in tool archive.')
+                size = member.size
+                if member.islnk():
+                    if member.linkname not in sizes:raise SetupError('Archive hardlink target must precede the link.')
+                    size = sizes[member.linkname]
+                reserve(size)
+                if member.isfile() or member.islnk():sizes[member.name] = size
                 if member.issym() or member.islnk():
                     target = (path.parent if member.issym() else destination) / member.linkname
                     if Path(member.linkname).is_absolute() or not target.resolve().is_relative_to(destination.resolve()):
                         raise SetupError('Archive link escapes destination.')
-                # All paths and link targets are validated before extraction.
-                tar.extract(member, path=destination, set_attrs=True)
+                tar.extract(member, path=destination, set_attrs=True, filter='data')
 
 def install_archive(entry, cache, target, reporter, marker):
     archive = download(entry, cache / 'downloads', reporter)
@@ -192,7 +222,8 @@ def run(command, reporter, log, env=None):
     return log.read_text(errors='replace', encoding='utf-8-sig')
 
 def python_ready(python):
-    probe = "import sys,numpy,shapely,PIL; assert (3,10)<=sys.version_info[:2]<=(3,13); assert int(shapely.__version__.split('.')[0])>=2; print(sys.executable)"
+    versions = tuple(CATALOG['python_packages'][name] for name in ('numpy','shapely','Pillow'))
+    probe = "import sys,numpy,shapely,PIL; assert (3,10)<=sys.version_info[:2]<=(3,13); assert (numpy.__version__,shapely.__version__,PIL.__version__)=="+repr(versions)+"; print(sys.executable)"
     try: return subprocess.run([str(python), '-c', probe], capture_output=True, text=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired): return False
 
@@ -212,8 +243,8 @@ def prepare_python(value, cache, permit_downloads, reporter):
     reporter.emit('python', 'Preparing the app-private Python environment')
     # Recreate unusable environments: app updates/moves can leave dead interpreter links.
     run([base, '-m', 'venv', '--clear', str(venv)], reporter, cache / 'logs/python-venv.log')
-    requirements = [f'{name}=={version}' for name, version in CATALOG['python_packages'].items()]
-    run([str(executable), '-m', 'pip', 'install', '--disable-pip-version-check', '--only-binary=:all:', *requirements], reporter, cache / 'logs/python-packages.log')
+    requirements = BASE / 'python-requirements.lock'
+    run([str(executable), '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--index-url', 'https://pypi.org/simple', '--require-hashes', '--only-binary=:all:', '--no-deps', '-r', str(requirements)], reporter, cache / 'logs/python-packages.log')
     if not python_ready(executable): raise SetupError('The installed Python environment failed its import check.')
     return str(executable.absolute())
 

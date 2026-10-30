@@ -21,7 +21,7 @@ pub struct Entity {
     pub prefab: String,
     pub tech: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Candidate {
     pub entity: usize,
     pub count: u32,
@@ -91,6 +91,16 @@ pub fn unproject(screen: [f32; 2], center: [f32; 2], scale: f32) -> [f32; 2] {
         screen[0] / scale + center[0],
         -screen[1] / scale + center[1],
     ]
+}
+/// CSVEntitySpawner.GetPrefabForSlot divides each compatible weight by density,
+/// preserving an empty outcome below total 1 and normalizing above it. All
+/// competitors must be supplied, even if the caller only displays resources.
+pub fn expected_candidates<'a>(candidates: &'a [Candidate], slot: &Slot) -> Vec<(&'a Candidate, f64)> {
+    if !slot.density.is_finite() || slot.density <= 0. {return vec![];}
+    let eligible = |c: &&Candidate| c.slot < 32 && slot.mask & (1u32 << c.slot) != 0 && c.weight.is_finite() && c.weight > 0.;
+    let sum: f64 = candidates.iter().filter(eligible).map(|c| c.weight as f64 / slot.density as f64).sum();
+    let denominator = sum.max(1.);
+    candidates.iter().filter(eligible).map(|c| (c, c.weight as f64 / slot.density as f64 / denominator * c.count as f64)).collect()
 }
 // A slot is a possible spawn: compatibility does not imply the object exists in a save.
 pub fn eligible(candidate: &Candidate, slot: &Slot) -> bool {

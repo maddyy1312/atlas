@@ -18,6 +18,12 @@ struct Entry {
     category: Vec<String>,
     body: String,
     image: Option<String>,
+    #[serde(default)]
+    unused: bool,
+    #[serde(default)]
+    deprecated: bool,
+    #[serde(default)]
+    enabled: Option<bool>,
     #[serde(default, flatten)]
     details: EntryDetails,
 }
@@ -58,6 +64,9 @@ pub struct Encyclopedia {
     open: HashSet<usize>,
     selected: Option<usize>,
     search: String,
+    show_unused: bool,
+    audio: HashMap<String, Vec<crate::audio::Track>>,
+    player: crate::audio::Player,
     last_query: String,
     saved_open: Option<HashSet<usize>>,
     error: Option<String>,
@@ -78,6 +87,9 @@ impl Encyclopedia {
             open: HashSet::new(),
             selected: None,
             search: String::new(),
+            show_unused: false,
+            audio: HashMap::new(),
+            player: Default::default(),
             last_query: String::new(),
             saved_open: None,
             error: None,
@@ -90,7 +102,22 @@ impl Encyclopedia {
         result.reload();
         result
     }
+    #[cfg(all(debug_assertions, feature = "game-data-tests"))]
+    pub fn review_select(&mut self, id: &str) {
+        let selected = self.entries.iter().position(|e| e.id == id);
+        if self.selected != selected {
+            self.player.stop();
+            self.image = None;
+            self.enlarged = false;
+            self.selected = selected;
+        }
+    }
+    pub fn stop_audio(&mut self) {
+        self.player.stop();
+    }
     pub fn reload(&mut self) {
+        self.player.stop();
+        self.audio = load_entry_audio(&self.data_dir);
         self.entries.clear();
         self.tree.clear();
         self.selected = None;
@@ -158,11 +185,21 @@ impl Encyclopedia {
             }
             self.last_query = query.clone();
         }
+        if !self.show_unused
+            && self
+                .selected
+                .is_some_and(|i| entry_is_unused(&self.entries[i]))
+        {
+            self.selected = None;
+            self.player.stop();
+        }
         let previous_selection = self.selected;
         let matches: Vec<bool> = self
             .entries
             .iter()
-            .map(|entry| matches_query(entry, &query))
+            .map(|entry| {
+                (self.show_unused || !entry_is_unused(entry)) && matches_query(entry, &query)
+            })
             .collect();
         egui::SidePanel::left("encyclopedia_sidebar")
             .default_width(310.0)
@@ -188,6 +225,7 @@ impl Encyclopedia {
                         panel_open = Some(false);
                     }
                 });
+                ui.checkbox(&mut self.show_unused, "Show unused entries");
                 ui.separator();
                 let pda_matches: Vec<bool> = matches
                     .iter()
@@ -258,122 +296,146 @@ impl Encyclopedia {
                     });
             });
         if self.selected != previous_selection {
+            self.player.stop();
             self.enlarged = false;
             self.image = None;
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            let Some(index) = self.selected else {
-                ui.label("Select an encyclopedia entry.");
-                return;
-            };
-            let entry = &self.entries[index];
-            ui.add_space(6.0);
-            ui.heading(&entry.title);
-            if let Some(save) = &self.save
-                && !entry.id.starts_with("tech:")
-            {
-                let obtained = crate::saves::contains(save, "encyclopedia", &entry.id);
-                ui.label(
-                    RichText::new(if obtained {
-                        "✓ Obtained in save"
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width().min(1040.), ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
+                    let Some(index) = self.selected else {
+                        ui.label("Select an encyclopedia entry.");
+                        return;
+                    };
+                    let entry = &self.entries[index];
+                    ui.add_space(6.0);
+                    ui.heading(&entry.title);
+                    if let Some(save) = &self.save
+                        && !entry.id.starts_with("tech:")
+                    {
+                        let obtained = crate::saves::contains(save, "encyclopedia", &entry.id);
+                        crate::ui_polish::badge(
+                            ui,
+                            if obtained { "Obtained" } else { "Not obtained" },
+                            if obtained {
+                                crate::ui_polish::GREEN
+                            } else {
+                                crate::ui_polish::MUTED
+                            },
+                        );
+                    }
+                    if !entry.category.is_empty() {
+                        ui.label(RichText::new(entry.category.join(" › ")).small().weak());
+                    }
+                    ui.separator();
+                    let show_pda_image = !entry.id.starts_with("tech:") && entry.image.is_some();
+                    let image_name = entry.image.clone().filter(|_| show_pda_image);
+                    if let Some(name) = &image_name {
+                        if self.image.as_ref().is_none_or(|(loaded, _)| loaded != name) {
+                            self.image =
+                                Some((name.clone(), load_texture(ctx, &self.data_dir, name)));
+                        }
                     } else {
-                        "Not obtained in this save"
-                    })
-                    .color(if obtained {
-                        egui::Color32::LIGHT_GREEN
-                    } else {
-                        ui.visuals().weak_text_color()
-                    }),
-                );
-            }
-            if !entry.category.is_empty() {
-                ui.label(RichText::new(entry.category.join(" › ")).small().weak());
-            }
-            ui.separator();
-            let show_pda_image = !entry.id.starts_with("tech:") && entry.image.is_some();
-            let image_name = entry.image.clone().filter(|_| show_pda_image);
-            if let Some(name) = &image_name {
-                if self.image.as_ref().is_none_or(|(loaded, _)| loaded != name) {
-                    self.image = Some((name.clone(), load_texture(ctx, &self.data_dir, name)));
-                }
-            } else {
-                self.image = None;
-            }
-            // Media stays outside the text scroller so wheel gestures cannot move both.
-            if show_pda_image {
-                ui.columns(1, |columns| {
+                        self.image = None;
+                    }
+                    // Media stays outside the text scroller so wheel gestures cannot move both.
                     if show_pda_image {
-                        let ui = &mut columns[0];
-                        ui.strong("PDA image");
-                        if let Some((_, image)) = &self.image {
-                            match image {
-                                Ok(texture) => {
-                                    let size = fit_size(
-                                        texture.size_vec2(),
-                                        egui::vec2(ui.available_width(), 400.0),
-                                    );
-                                    if ui
-                                        .add(
-                                            egui::Image::new(texture)
-                                                .fit_to_exact_size(size)
-                                                .sense(egui::Sense::click()),
-                                        )
-                                        .on_hover_text("Click to enlarge")
-                                        .clicked()
-                                    {
-                                        self.enlarged = true;
-                                        self.fit = true;
+                        ui.columns(1, |columns| {
+                            if show_pda_image {
+                                let ui = &mut columns[0];
+
+                                if let Some((_, image)) = &self.image {
+                                    match image {
+                                        Ok(texture) => {
+                                            let size = fit_size(
+                                                texture.size_vec2(),
+                                                egui::vec2(ui.available_width(), 400.0),
+                                            );
+                                            if ui
+                                                .add(
+                                                    egui::Image::new(texture)
+                                                        .fit_to_exact_size(size)
+                                                        .sense(egui::Sense::click()),
+                                                )
+                                                .on_hover_text("Click to enlarge")
+                                                .clicked()
+                                            {
+                                                self.enlarged = true;
+                                                self.fit = true;
+                                            }
+                                            ui.add_space(12.0);
+                                        }
+                                        Err(error) => {
+                                            ui.colored_label(
+                                                ui.visuals().error_fg_color,
+                                                format!("Image unavailable: {error}"),
+                                            );
+                                        }
                                     }
-                                    ui.add_space(12.0);
-                                }
-                                Err(error) => {
-                                    ui.colored_label(
-                                        ui.visuals().error_fg_color,
-                                        format!("Image unavailable: {error}"),
-                                    );
                                 }
                             }
-                        }
+                        });
+                        ui.separator();
                     }
-                });
-                ui.separator();
-            }
-            egui::ScrollArea::vertical()
-                .id_salt(("encyclopedia_entry", &entry.id))
-                .show(ui, |ui| {
-                    ui.add_space(10.0);
-                    if !entry.body.trim().is_empty() {
-                        egui::CollapsingHeader::new("PDA entry")
-                            .id_salt(("entry_body", &entry.id))
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                ui.label(rich_text(&entry.body, ui));
+                    if let Some(tracks) = self.audio.get(&entry.id).filter(|v| !v.is_empty()) {
+                        crate::ui_polish::card(ui, |ui| self.player.ui(ui, &self.data_dir, tracks));
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt(("encyclopedia_entry", &entry.id))
+                        .show(ui, |ui| {
+                            ui.add_space(10.0);
+                            if !entry.body.trim().is_empty() {
+                                egui::CollapsingHeader::new("PDA entry")
+                                    .id_salt(("entry_body", &entry.id))
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        crate::ui_polish::card(ui, |ui| {
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(ui.available_width().min(850.), 0.),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(rich_text(
+                                                            &entry.body,
+                                                            ui,
+                                                        ))
+                                                        .wrap(),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                            }
+                            ui.add_space(12.0);
+                            ui.push_id(&entry.id, |ui| {
+                                acquisition_ui(
+                                    ui,
+                                    &entry.details.acquisition,
+                                    self.display.file_paths,
+                                );
+                                sections_ui(ui, &entry.details.sections, self.display);
+                                if self.display.tech_name && !entry.details.techtypes.is_empty() {
+                                    egui::CollapsingHeader::new("Technical identifiers").show(
+                                        ui,
+                                        |ui| {
+                                            ui.label(entry.details.techtypes.join(", "));
+                                        },
+                                    );
+                                }
                             });
-                    }
-                    ui.add_space(12.0);
-                    ui.push_id(&entry.id, |ui| {
-                        acquisition_ui(ui, &entry.details.acquisition, self.display.file_paths);
-                        sections_ui(ui, &entry.details.sections, self.display);
-                        if self.display.tech_name && !entry.details.techtypes.is_empty() {
-                            egui::CollapsingHeader::new("Technical identifiers").show(ui, |ui| {
-                                ui.label(entry.details.techtypes.join(", "));
-                            });
-                        }
-                    });
-                    if self.details_status.is_none()
-                        && entry.details.sections.is_empty()
-                        && entry.details.acquisition.is_empty()
-                    {
-                        ui.weak("No additional game data was found for this entry.");
-                    }
-                    if let Some(status) = &self.details_status {
-                        ui.add_space(12.0);
-                        ui.weak(status);
-                        if ui.small_button("Import encyclopedia details…").clicked() {
-                            import = true;
-                        }
-                    }
-                });
+                            if let Some(status) = &self.details_status {
+                                ui.add_space(12.0);
+                                ui.weak(status);
+                                if ui.small_button("Import encyclopedia details…").clicked() {
+                                    import = true;
+                                }
+                            }
+                        });
+                },
+            );
         });
         if self.enlarged
             && let Some((_, Ok(texture))) = &self.image
@@ -442,6 +504,105 @@ struct Acquisition {
     description: String,
     #[serde(default)]
     source: Option<String>,
+}
+// Restrict this to explicit flags and whole-field placeholder markers. A real
+// story entry mentioning corrupted data or lacking a recovered route stays visible.
+fn entry_is_unused(entry: &Entry) -> bool {
+    if entry.id.starts_with("tech:") {
+        return false;
+    }
+    let placeholder = |s: &str| {
+        matches!(
+            plain_text(s)
+                .trim()
+                .trim_matches(['[', ']', '(', ')'])
+                .trim()
+                .to_ascii_uppercase()
+                .as_str(),
+            "CORRUPTED" | "REMOVED" | "UNUSED" | "DEPRECATED" | "OBSOLETE" | "PLACEHOLDER"
+        )
+    };
+    entry.unused
+        || entry.deprecated
+        || entry.enabled == Some(false)
+        || placeholder(&entry.title)
+        || placeholder(&entry.body)
+}
+fn load_entry_audio(root: &Path) -> HashMap<String, Vec<crate::audio::Track>> {
+    let mut result: HashMap<String, Vec<crate::audio::Track>> = HashMap::new();
+    let read = |name: &str| -> serde_json::Value {
+        let path = root.join(name);
+        if !std::fs::metadata(&path).is_ok_and(|m| m.len() <= 64 * 1024 * 1024) {
+            return serde_json::Value::Null;
+        }
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    };
+    let index = read("event-audio.json");
+    if let Some(tracks) = index["tracks"].as_object() {
+        for (id, row) in tracks {
+            if let Ok(tracks) =
+                serde_json::from_value::<Vec<crate::audio::Track>>(row["audio"].clone())
+            {
+                result.insert(id.clone(), tracks);
+            }
+        }
+    }
+    let events = read("events.json");
+    for event in events["events"].as_array().into_iter().flatten() {
+        let Some(id) = event["id"].as_str() else {
+            continue;
+        };
+        let mut targets = vec![id];
+        for effect in event["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+        {
+            if let Some(key) = effect
+                .strip_prefix("Add encyclopedia entry ")
+                .and_then(|s| s.strip_suffix('.'))
+            {
+                targets.push(key);
+            }
+        }
+        let tracks = serde_json::from_value::<Vec<crate::audio::Track>>(event["audio"].clone())
+            .unwrap_or_default();
+        for key in targets {
+            let entry = result.entry(key.into()).or_default();
+            for track in &tracks {
+                if crate::audio::valid_relative(&track.path)
+                    && !entry.iter().any(|t| t.path == track.path)
+                {
+                    entry.push(track.clone());
+                }
+            }
+        }
+    }
+    // Narration is a separate FMOD bank event, not PDAData's pickup sound.
+    // Match the authored Ency_ identifier exactly; never guess from display titles.
+    let narration: Vec<_> = result.values().flatten().filter_map(|track| {
+        let key = track.source_event.strip_prefix("event:/player/story/VO/Ency_")?;
+        if key.is_empty() || !crate::audio::valid_relative(&track.path) { return None; }
+        let mut voice = track.clone();
+        voice.label = "Voice log".into();
+        voice.kind = "voice".into();
+        Some((key.to_owned(), voice))
+    }).collect();
+    for (key, track) in narration {
+        let tracks = result.entry(key).or_default();
+        if !tracks.iter().any(|t| t.path == track.path) { tracks.push(track); }
+    }
+    for tracks in result.values_mut() {
+        tracks.retain(|track| crate::audio::valid_relative(&track.path)
+            && !matches!(track.source_event.as_str(),
+                "event:/loot/new_PDA_data" | "event:/tools/scanner/new_PDA_data"));
+    }
+    result.retain(|_, tracks| !tracks.is_empty());
+    result
 }
 fn matches_query(entry: &Entry, query: &str) -> bool {
     let contains = |value: &str| value.to_lowercase().contains(query);
@@ -926,6 +1087,79 @@ mod tests {
         }
     }
     #[test]
+    fn unused_filter_preserves_real_corruption_text_and_unknown_routes() {
+        let mut valid = entry("Valid", &["Technical"]);
+        valid.body = "The transmission was corrupted, but some data remains.".into();
+        assert!(!entry_is_unused(&valid));
+        let mut placeholder = entry("Placeholder", &["Technical"]);
+        placeholder.body = "<b>CORRUPTED</b>".into();
+        assert!(entry_is_unused(&placeholder));
+        let mut removed = entry("Removed", &[]);
+        removed.title = "REMOVED".into();
+        assert!(entry_is_unused(&removed));
+        valid.deprecated = true;
+        assert!(entry_is_unused(&valid));
+        valid.id = "tech:DebugThing".into();
+        assert!(!entry_is_unused(&valid));
+    }
+    #[test]
+    fn unused_toggle_reveals_entries_without_changing_imported_data() {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let mut app = Encyclopedia::new(std::env::temp_dir().join("atlas-absent-polish-data"));
+        app.error = None;
+        app.entries = vec![entry("Normal", &[]), entry("REMOVED", &[])];
+        app.tree = build_tree(&app.entries);
+        render(&mut app, &ctx, vec![]);
+        let out = render(&mut app, &ctx, vec![]);
+        assert!(labels(&out).iter().any(|(t, _)| t == "Normal"));
+        assert!(!labels(&out).iter().any(|(t, _)| t == "REMOVED"));
+        click_label(&mut app, &ctx, "Show unused entries");
+        let out = render(&mut app, &ctx, vec![]);
+        assert!(labels(&out).iter().any(|(t, _)| t == "REMOVED"));
+        assert_eq!(app.entries.len(), 2);
+    }
+    #[test]
+    fn pda_audio_joins_exact_ids_and_explicit_unlocks_only() {
+        let root =
+            std::env::temp_dir().join(format!("atlas-pda-audio-polish-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("event-audio.json"),serde_json::json!({"tracks":{"pda-log":{"audio":[{"path":"event-audio/test.wav","label":"Voice log"}]}}}).to_string()).unwrap();
+        std::fs::write(root.join("events.json"),serde_json::json!({"events":[{"id":"pda-log","audio":[{"path":"event-audio/test.wav"}]},{"id":"download","effects":["Add encyclopedia entry terminal."],"audio":[{"path":"event-audio/terminal.wav"}]}]}).to_string()).unwrap();
+        let map = load_entry_audio(&root);
+        assert_eq!(map["pda-log"].len(), 1);
+        assert_eq!(map["terminal"][0].path, "event-audio/terminal.wav");
+        assert!(!map.contains_key("pda-log-2"));
+        let mut app = Encyclopedia::new(root.clone());
+        app.error = None;
+        app.entries = vec![entry("pda-log", &[])];
+        app.tree = build_tree(&app.entries);
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        let out = render(&mut app, &ctx, vec![]);
+        assert!(labels(&out).iter().any(|(t, _)| t == "Play"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn survivor_voice_logs_use_exact_bank_ids_and_exclude_pickup_cues() {
+        let root = std::env::temp_dir().join(format!("atlas-survivor-audio-{}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("event-audio.json"), serde_json::json!({"tracks":{
+            "Lifepod1":{"audio":[{"path":"event-audio/notification.wav","source_event":"event:/loot/new_PDA_data"}]},
+            "bank-audio:aurora":{"audio":[{"path":"event-audio/aurora.wav","source_event":"event:/player/story/VO/Ency_Lifepod1"}]},
+            "bank-audio:degasi":{"audio":[{"path":"event-audio/degasi.wav","source_event":"event:/player/story/VO/Ency_JellyPDAObservatory"}]},
+            "text-only":{"audio":[{"path":"event-audio/notification.wav","source_event":"event:/tools/scanner/new_PDA_data"}]}
+        }}).to_string()).unwrap();
+        let map = load_entry_audio(&root);
+        assert_eq!(map["Lifepod1"].len(),1);
+        assert_eq!(map["Lifepod1"][0].path,"event-audio/aurora.wav");
+        assert_eq!(map["JellyPDAObservatory"][0].path,"event-audio/degasi.wav");
+        assert_eq!(map["JellyPDAObservatory"][0].kind,"voice");
+        assert!(!map.contains_key("text-only"));
+        assert!(!map.contains_key("Lifepod12"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn pda_and_reference_panels_expand_and_collapse_independently() {
         let ctx = egui::Context::default();
         ctx.style_mut(|s| s.animation_time = 0.0);
@@ -964,6 +1198,9 @@ mod tests {
             category: category.iter().map(|s| s.to_string()).collect(),
             body: "Body".into(),
             image: None,
+            unused: false,
+            deprecated: false,
+            enabled: None,
             details: EntryDetails::default(),
         }
     }

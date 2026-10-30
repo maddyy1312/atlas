@@ -6,7 +6,6 @@
 use eframe::egui;
 use serde_json::Value;
 use std::{
-    process::Command,
     sync::{Arc, mpsc},
     time::SystemTime,
 };
@@ -32,25 +31,20 @@ impl Saves {
         self.error = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = Command::new(crate::setup::local_python())
-                .args([
-                    "-c",
-                    include_str!("../tools/read_save.py"),
-                    "--save",
-                    &folder,
-                    "--data",
-                    &crate::storage::data_dir().to_string_lossy(),
-                ])
-                .output()
-                .map_err(|e| format!("Cannot start the save reader: {e}"))
-                .and_then(|output| {
-                    if output.status.success() {
-                        serde_json::from_slice(&output.stdout)
-                            .map_err(|e| format!("Invalid snapshot: {e}"))
-                    } else {
-                        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-                    }
-                });
+            let script=format!("{}\n{}",include_str!("../tools/save_base_plans.py"),include_str!("../tools/read_save.py"));
+            let result=(||->Result<Value,String>{
+                use std::io::Write;
+                let mut child=crate::process::command(crate::setup::local_python())
+                    .args(["-","--save",&folder,"--data",&crate::storage::data_dir().to_string_lossy()])
+                    .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+                    .spawn().map_err(|e|format!("Cannot start the save reader: {e}"))?;
+                if let Err(e)=child.stdin.take().ok_or("Save reader input unavailable")?.write_all(script.as_bytes()){
+                    let _=child.kill();let _=child.wait();return Err(format!("Cannot send save reader: {e}"));
+                }
+                let output=child.wait_with_output().map_err(|e|e.to_string())?;
+                if output.status.success(){serde_json::from_slice(&output.stdout).map_err(|e|format!("Invalid snapshot: {e}"))}
+                else{Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())}
+            })();
             let _ = sender.send(result);
             ctx.request_repaint();
         });

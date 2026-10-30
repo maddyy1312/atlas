@@ -4,6 +4,7 @@
 Uses the selected game's native FMOD library; the library and media are never
 bundled with Atlas. No sound is sent to the audio device during extraction.
 """
+from import_status import status
 import argparse, array, ctypes as c, hashlib, json, os, re, struct, sys, time, wave
 from pathlib import Path
 
@@ -443,6 +444,7 @@ def main():
     document=json.loads(a.events.read_text(encoding='utf-8-sig'))
     a.work.mkdir(parents=True,exist_ok=True)
     renderer=Renderer(a.game,json.loads(a.binding.read_text(encoding='utf-8-sig'))['header_version'])
+    status('Reading the game audio bank index',.01)
     bank_events=renderer.render(None,a.work/'inventory.wav',inspect_only=True)
     refs=discover(a.dump,document,bank_events)
     for record in document['events']:
@@ -478,12 +480,14 @@ def main():
         except (ValueError,OSError) as error:
             unavailable.add(event);file.unlink(missing_ok=True)
             print(json.dumps(dict(event='audio-warning',message=str(error),source_event=event)),flush=True)
-        print(json.dumps(dict(event='audio',completed=index+1,total=len(events),source_event=event)),flush=True)
+        print(json.dumps(dict(event='audio',completed=index+1,total=len(events),source_event=event,script_fraction=.05+.88*(index+1)/max(1,len(events)))),flush=True)
+    status('Linking audio to event entries',.94)
     for record in document['events']:
         record['audio']=[dict(track,**exported[track['source_event']]) for track in refs.get(record['id'],[]) if track['source_event'] in exported]
         record['unavailable_audio']=[track['source_event'] for track in refs.get(record['id'],[]) if track['source_event'] in unavailable]
     if events and not exported:raise ValueError('No event audio could be rendered; previous audio was retained. See audio warnings in the import log.')
     document['media_version']=3
+    status('Writing Events audio index',.98)
     a.events.write_text(json.dumps(document,ensure_ascii=False,indent=2)+'\n', encoding='utf-8')
     print(json.dumps(dict(audio_files=len(exported),entries_with_audio=sum(bool(e.get('audio')) for e in document['events']),silent_cues=len(unavailable))))
 if __name__=='__main__':main()

@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Extract planning rules from the selected installation; no bundled game tables."""
+import argparse,json,re,hashlib
+from pathlib import Path
+from base_planner_rules import numeric,constant,depth_curve
+from extract_encyclopedia_details import scanner_records
+from extract_recipes import jsonc
+from import_status import status
+
+def curve(text,field):
+    return depth_curve([text.replace('AnimationCurve '+field+'\n','AnimationCurve depthCurve\n')])
+
+def extract(evidence,dump,language,output,context=None):
+    def code(name):
+        path=evidence/(name+'.cs')
+        return path.read_text(encoding='utf-8-sig') if path.is_file() else ''
+    enum={int(n):name for name,n in re.findall(r'^\s*(\w+)\s*=\s*(\d+)',code('TechType'),re.M)}
+    lang=jsonc(language)
+    texts={}
+    for path in dump.rglob('*.txt'):
+        key=path.name.split(' @')[0].split('_#')[0].removesuffix('.txt')
+        texts.setdefault(key,[]).append(path.read_text(encoding='utf-8-sig'))
+    def document(name):return '\n'.join(texts.get(name,[]))
+    def scalar(text,field):
+        m=re.search(r'^\s*(?:float|double) '+re.escape(field)+r' = ([-+\d.eE]+)',text,re.M)
+        return float(m[1]) if m else None
+    status('Reading blueprint prerequisites and scan requirements',.1)
+    pda=document('PDAData')
+    if not enum or not pda:raise ValueError('Planning import requires TechType definitions and the PDAData component from the selected game.')
+    def section(name):
+        m=re.search(r'^\tList`1 '+name+r'\n(.*?)(?=^\t[^\t]|\Z)',pda,re.M|re.S)
+        return m[1] if m else ''
+    def tech(n):return enum.get(int(n),'')
+    default=[tech(n) for n in re.findall(r'SInt32 data = (\d+)',section('defaultTech'))]
+    routes={}
+    def add(target,route):
+        if target and target!='None':routes.setdefault(target,[]).append(route)
+    for scan in scanner_records(pda):
+        add(tech(scan.get('blueprint',0)),dict(kind='scan',tech=tech(scan.get('key',0)),count=int(scan.get('totalFragments',1)),seconds=float(scan.get('scanTime',0))))
+    for block in re.split(r'^\t{3}\[\d+\]\n',section('analysisTech'),flags=re.M)[1:]:
+        trigger=re.search(r'SInt32 techType = (\d+)',block)
+        unlock=re.search(r'List`1 unlockTechTypes\n(.*?)(?=\n\t{4}[^\t]|\Z)',block,re.S)
+        if trigger and unlock:
+            for n in re.findall(r'SInt32 data = (\d+)',unlock[1]):add(tech(n),dict(kind='analysis',tech=tech(trigger[1])))
+    for block in re.split(r'^\t{3}\[\d+\]\n',section('compoundTech'),flags=re.M)[1:]:
+        target=re.search(r'SInt32 techType = (\d+)',block)
+        if target:add(tech(target[1]),dict(kind='compound',requires=[tech(n) for n in re.findall(r'SInt32 data = (\d+)',block)]))
+    if context:
+        sites=context/'overlay-sites.json'
+        if sites.is_file():
+            for site in json.loads(sites.read_text(encoding='utf-8-sig')).get('sites',[]):
+                if site.get('kind')=='DataBox':add(site.get('properties',{}).get('TechType'),dict(kind='location',id=site['id'],name=site['name'],position=site['position_xyz']))
+        events=context/'events.json'
+        if events.is_file():
+            for event in json.loads(events.read_text(encoding='utf-8-sig')).get('events',[]):
+                for effect in event.get('effects',[]):
+                    target=re.fullmatch(r'(?:Make blueprint available|Add scanner blueprint progress/unlockable): (.+)\.',effect)
+                    if target:add(target[1],dict(kind='event',id=event['id'],name=event['title']))
+    scanner=code('MapRoomFunctionality');match=re.search(r'scanRange = Mathf.Min\(([^,]+),\s*([^+]+)\+.*?\*\s*([\d.]+)f\)',scanner)
+    speed=re.search(r'scanInterval = Mathf.Max\(([^,]+),\s*([^\-]+)-.*?\*\s*([\d.]+)f\)',scanner)
+    def values(match):return [numeric(v) for v in match.groups()] if match else None
+    status('Reading fuel tables, biome temperatures and day/night rules',.45)
+    fuels={}
+    for name,kind in [('BaseBioReactor','bioreactor'),('BaseNuclearReactor','nuclear')]:
+        text=code(name);table=re.search(r'Dictionary<TechType, float> charge\s*=.*?;\n',text,re.S)
+        fuels[kind]={t:float(v) for t,v in re.findall(r'TechType\.(\w+),\s*([-\d.]+)f',table[0] if table else '')}
+    biome={}
+    for block in re.split(r'\n\t{3}\[\d+\]\n',document('WaterBiomeManager')):
+        name=re.search(r'string name = ("[^"\n]*")',block);value=scalar(block,'temperature')
+        if name and value is not None:biome[json.loads(name[1])]=value
+    temperature=document('WaterTemperatureSimulation');day=document('DayNightCycle')
+    heat=re.search(r'Mathf.Clamp\(([-\d.]+)f - magnitude,\s*([-\d.]+)f,\s*([-\d.]+)f\)',code('WaterTemperatureSimulation'))
+    slots=re.search(r'GameObject\[\] upgradeSlots\s+Array Array\s+int size = (\d+)',document('MapRoomFunctionality'))
+    result=dict(schema_version=1,tech_ids={name:n for n,name in enum.items()},names={name:lang.get(name,name) for name in enum.values()},default_blueprints=default,blueprints=routes,scanner=dict(range=values(match),interval=values(speed),upgrade_slots=int(slots[1]) if slots else None),fuels=fuels,reactor_rates={kind:constant(code(name),'powerPerSecond') for kind,name in [('bioreactor','BaseBioReactor'),('nuclear','BaseNuclearReactor')]},day=dict(seconds=constant(code('DayNightCycle'),'kDayLengthSeconds'),sunrise=scalar(day,'sunRiseTime'),sunset=scalar(day,'sunSetTime')),temperature=dict(biomes=biome,depth=curve(temperature,'depthModifier'),day=curve(temperature,'dayNightModifier'),day_depth=curve(temperature,'dayNightDepthMultiplier'),noise_amplitude=scalar(temperature,'perlinAmplitude'),heat=values(heat)),source_enum_sha256=hashlib.sha256((evidence/'TechType.cs').read_bytes()).hexdigest())
+    # Missing serialized rules are explicit; never invent temperatures or curve values.
+    output.write_text(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)+'\n',encoding='utf-8')
+    status('Planning rules ready',1.)
+    return result
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ('evidence','dump','language','output'):p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--context',type=Path)
+    a=p.parse_args();extract(a.evidence,a.dump,a.language,a.output,a.context)
+if __name__=='__main__':main()

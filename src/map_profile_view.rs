@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     #[test]
     fn profile_switch_preserves_catalogue_and_checked_selections() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let ctx = egui::Context::default();
@@ -115,7 +115,7 @@ mod tests {
             std::env::temp_dir().join(format!("atlas-switch-profile-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let mut metadata: serde_json::Value =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         metadata["width"] = 4.into();
         metadata["height"] = 4.into();
         std::fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();

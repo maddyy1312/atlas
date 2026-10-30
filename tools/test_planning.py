@@ -1,0 +1,28 @@
+"""Synthetic planning evidence; no copied game definitions or content."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from extract_planning import extract
+
+class PlanningExtractionTests(unittest.TestCase):
+    def test_rules_are_read_from_selected_evidence_and_missing_rules_stay_unknown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);evidence=root/'code';dump=root/'dump';evidence.mkdir();dump.mkdir()
+            (evidence/'TechType.cs').write_text('Ore = 1,\nPart = 2,\nFragment = 3,\nFuel = 4,\n',encoding='utf-8')
+            (evidence/'MapRoomFunctionality.cs').write_text('scanRange = Mathf.Min(90f, 30f + count * 20f);\nscanInterval = Mathf.Max(2f, 12f - count * 3f);',encoding='utf-8')
+            (evidence/'BaseBioReactor.cs').write_text('Dictionary<TechType, float> charge = new() { { TechType.Fuel, 123f } };\npublic const float powerPerSecond = 2f;',encoding='utf-8')
+            (evidence/'DayNightCycle.cs').write_text('public const float kDayLengthSeconds = 100f;',encoding='utf-8')
+            (dump/'PDAData.txt').write_text('\tList`1 defaultTech\n\t\tArray Array\n\t\t\t\tSInt32 data = 1\n\tList`1 scanner\n\t\tArray Array\n\t\t\t[0]\n\t\t\t\tSInt32 key = 3\n\t\t\t\tSInt32 blueprint = 2\n\t\t\t\tSInt32 totalFragments = 5\n\t\t\t\tfloat scanTime = 7\n',encoding='utf-8')
+            (dump/'MapRoomFunctionality.txt').write_text('\tGameObject[] upgradeSlots\n\t\tArray Array\n\t\tint size = 3\n',encoding='utf-8')
+            (root/'language.json').write_text('{"Part":"Test component"}',encoding='utf-8')
+            (root/'overlay-sites.json').write_text(json.dumps({'sites':[{'kind':'DataBox','properties':{'TechType':'Part'},'id':'box','name':'Test box','position_xyz':[1,2,3]}]}),encoding='utf-8')
+            result=extract(evidence,dump,root/'language.json',root/'planning.json',root)
+            self.assertEqual(result['scanner'],{'range':[90,30,20],'interval':[2,12,3],'upgrade_slots':3})
+            self.assertEqual(result['default_blueprints'],['Ore'])
+            self.assertEqual(result['blueprints']['Part'][0],{'kind':'scan','tech':'Fragment','count':5,'seconds':7})
+            self.assertEqual(result['blueprints']['Part'][1]['kind'],'location')
+            self.assertEqual(result['fuels']['bioreactor']['Fuel'],123)
+            self.assertIsNone(result['day']['sunrise'])
+            self.assertEqual(result['temperature']['biomes'],{})
+            self.assertEqual(json.loads((root/'planning.json').read_text(encoding='utf-8'))['names']['Part'],'Test component')

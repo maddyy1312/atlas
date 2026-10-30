@@ -221,3 +221,12 @@ class ReaderTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class InventoryLedgerTests(unittest.TestCase):
+    def test_nearest_container_capsule_exclusion_and_player_deduplication(self):
+        def obj(uid,parent='',pickup=False):return dict(id=uid,parent=parent,class_id='ore',components={'Pickupable':{}} if pickup else {})
+        objects={o['id']:o for o in [obj('vehicle'),obj('locker','vehicle'),obj('ore','locker',True),obj('capsule'),obj('hidden','capsule',True),obj('player-item','',True),obj('loose','',True)]}
+        rows=reader.inventory_ledger(objects,{'vehicle':'Vehicle','locker':'Storage','capsule':'Time capsule'},{'ore':{'tech':'Ore','name':'Ore'}},[objects['player-item'],objects['player-item']])
+        self.assertEqual({r['id'] for r in rows},{'ore','player-item'})
+        self.assertEqual(next(r['owner'] for r in rows if r['id']=='ore'),'locker')

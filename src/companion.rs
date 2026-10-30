@@ -1,0 +1,509 @@
+//! Player-facing planning workspace. Views share imported data and use the same
+//! panel vocabulary; expensive spatial comparisons run on a background worker.
+#[path = "companion/completion.rs"]
+mod completion;
+#[path = "companion/food.rs"]
+mod food;
+#[path = "companion/icons.rs"]
+mod icons;
+#[cfg(all(debug_assertions, feature = "game-data-tests"))]
+#[path = "companion/review.rs"]
+mod review;
+#[path = "companion/sharing.rs"]
+mod sharing;
+#[path = "companion/sites.rs"]
+mod sites;
+#[path = "companion/timeline.rs"]
+mod timeline;
+use crate::companion_data::{Cache, Knowledge, label, pretty};
+use crate::companion_model::{Farm, SharedPlan, Site};
+use eframe::egui::{self, Color32, Pos2, RichText, Stroke};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+const ACCENT: Color32 = Color32::from_rgb(65, 211, 223);
+const MUTED: Color32 = Color32::from_rgb(143, 171, 186);
+const GREEN: Color32 = Color32::from_rgb(91, 220, 155);
+const GOLD: Color32 = Color32::from_rgb(248, 197, 95);
+const RED: Color32 = Color32::from_rgb(247, 124, 128);
+#[derive(Default, Clone, Copy, PartialEq)]
+pub enum View {
+    #[default]
+    Food,
+    Garden,
+    Completion,
+    Sites,
+    Timeline,
+    Resources,
+    SaveBases,
+    Sharing,
+    Blueprints,
+    Fuel,
+}
+impl View {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Food => "Food",
+            Self::Garden => "Garden",
+            Self::Completion => "Completion",
+            Self::Sites => "Base Locations",
+            Self::Timeline => "Progression",
+            Self::Resources => "Renewables",
+            Self::SaveBases => "Saved bases",
+            Self::Sharing => "Base sharing",
+            Self::Blueprints => "Blueprints",
+            Self::Fuel => "Reactor fuel",
+        }
+    }
+}
+pub enum Action {
+    Import(&'static str),
+    Map {
+        tech: Option<String>,
+        position: Option<[f32; 3]>,
+    },
+    PickSite,
+    Base {
+        plan: Value,
+        replace: bool,
+    },
+}
+pub struct ShareInput {
+    pub base: Value,
+}
+pub struct Dashboard {
+    pub view: View,
+    pub farm: Farm,
+    pub sites: Vec<Site>,
+    cache: Cache,
+    search: String,
+    selected: String,
+    selection_history: std::collections::BTreeMap<u8, String>,
+    icons: std::collections::BTreeMap<String, Option<egui::TextureHandle>>,
+    food_mode: u8,
+    garden_hours: f64,
+    age: f64,
+    starting_food: f64,
+    starting_water: f64,
+    resource_filter: String,
+    completion_group: String,
+    only_missing: bool,
+    include_unknown: bool,
+    manual: BTreeSet<String>,
+    manual_loaded: bool,
+    manual_path: PathBuf,
+    event_filter: String,
+    site_radius: f32,
+    site_receiver: Option<mpsc::Receiver<sites::Comparison>>,
+    comparison: Option<sites::Comparison>,
+    site_error: Option<String>,
+    share_path: String,
+    share_name: String,
+    picker: Option<mpsc::Receiver<Result<Option<String>, String>>>,
+    picker_save: bool,
+    shared: Option<SharedPlan>,
+    replace: bool,
+    status: Option<String>,
+    base_index: usize,
+}
+impl Default for Dashboard {
+    fn default() -> Self {
+        Self {
+            view: View::Food,
+            farm: Farm {
+                people: 1,
+                hours: 1.,
+                ..Default::default()
+            },
+            sites: vec![],
+            cache: Default::default(),
+            search: String::new(),
+            selected: String::new(),
+            selection_history: Default::default(),
+            icons: Default::default(),
+            food_mode: 0,
+            garden_hours: 1.,
+            age: 0.,
+            starting_food: 100.,
+            starting_water: 100.,
+            resource_filter: "supported".into(),
+            completion_group: "PDA entries".into(),
+            only_missing: false,
+            include_unknown: false,
+            manual: Default::default(),
+            manual_loaded: false,
+            manual_path: crate::setup::app_dir().join("completion.json"),
+            event_filter: String::new(),
+            site_radius: 300.,
+            site_receiver: None,
+            comparison: None,
+            site_error: None,
+            share_path: String::new(),
+            share_name: "My Atlas Plan".into(),
+            picker: None,
+            picker_save: false,
+            shared: None,
+            replace: false,
+            status: None,
+            base_index: 0,
+        }
+    }
+}
+impl Dashboard {
+    pub fn report(&mut self, message: String) {
+        self.status = Some(message);
+    }
+    pub fn sidebar(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("planning_navigation")
+            .default_width(205.)
+            .width_range(175.0..=280.)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.add_space(10.);
+                for title in ["Plan", "Discover", "Library"] {
+                    ui.add_space(8.);
+                    ui.weak(title);
+                    for view in [
+                        View::Food,
+                        View::Garden,
+                        View::Sites,
+                        View::Blueprints,
+                        View::Fuel,
+                        View::Completion,
+                        View::Timeline,
+                        View::Resources,
+                        View::SaveBases,
+                        View::Sharing,
+                    ] {
+                        let group = match view {
+                            View::Food
+                            | View::Garden
+                            | View::Sites
+                            | View::Blueprints
+                            | View::Fuel => "Plan",
+                            View::Completion | View::Timeline | View::Resources => "Discover",
+                            _ => "Library",
+                        };
+                        if group == title
+                            && ui
+                                .add_sized(
+                                    [ui.available_width(), 32.],
+                                    egui::Button::selectable(self.view == view, view.title())
+                                        .right_text(""),
+                                )
+                                .clicked()
+                        {
+                            if self.view != view {
+                                self.selection_history
+                                    .insert(self.view as u8, self.selected.clone());
+                                self.view = view;
+                                self.selected = self
+                                    .selection_history
+                                    .get(&(view as u8))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                self.search.clear();
+                                self.status = None;
+                            }
+                        }
+                    }
+                }
+            });
+    }
+    pub fn add_site(&mut self, position: [f32; 3]) {
+        self.sites.push(Site {
+            name: format!("Site {}", self.sites.len() + 1),
+            position,
+        });
+        self.view = View::Sites;
+        self.comparison = None;
+    }
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        save: Option<&Value>,
+        atlas: Option<&crate::Atlas>,
+        share: Option<ShareInput>,
+    ) -> Option<Action> {
+        let data = self.cache.get(root);
+        let rules = crate::planning::load(root);
+        let mut action = None;
+        if !self.manual_loaded {
+            self.manual = std::fs::read(&self.manual_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            self.manual_loaded = true;
+        }
+        self.poll_picker();
+        self.poll_sites();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(8.);
+            ui.heading(self.view.title());
+            ui.add_space(8.);
+            if let Some(status) = &self.status {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(MUTED, status);
+                });
+            }
+            match self.view {
+                View::Food | View::Garden => {
+                    self.food_mode = u8::from(self.view == View::Garden);
+                    self.food_ui(ui, &data, save, root, &mut action);
+                }
+                View::Completion => self.completion_ui(ui, &data, &rules, save, &mut action),
+                View::Sites => self.sites_ui(ui, ctx, &data, &rules, save, atlas, &mut action),
+                View::Timeline => self.timeline_ui(ui, &data, save, &mut action),
+                View::Resources => self.resources_ui(ui, &data, root, &mut action),
+                View::SaveBases => self.saved_bases_ui(ui, save, &mut action),
+                View::Sharing => self.sharing_ui(ui, ctx, share, &mut action),
+                View::Blueprints | View::Fuel => {}
+            }
+        });
+        action
+    }
+    fn search(&mut self, ui: &mut egui::Ui, hint: &str) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text(hint)
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(8.);
+    }
+    fn import_hint(
+        ui: &mut egui::Ui,
+        text: &str,
+        section: &'static str,
+        action: &mut Option<Action>,
+    ) {
+        card(ui, |ui| {
+            ui.label(text);
+            if ui.button("Import data").clicked() {
+                *action = Some(Action::Import(section));
+            }
+        });
+    }
+    fn resources_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        data: &Knowledge,
+        root: &Path,
+        action: &mut Option<Action>,
+    ) {
+        if data.guide.schema_version == 0 {
+            Self::import_hint(
+                ui,
+                "Import food and resource rules from your game.",
+                "field-guide",
+                action,
+            );
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (key, name) in [
+                ("supported", "Known methods"),
+                ("", "All"),
+                ("grow", "Growable"),
+                ("regrow", "Regrowing"),
+                ("breeding", "Breeding"),
+                ("creature-produced", "Creature-produced"),
+                ("consumed", "Consumed"),
+                ("unknown", "Unknown"),
+            ] {
+                ui.selectable_value(&mut self.resource_filter, key.into(), name);
+            }
+        });
+        self.search(ui, "Search resources…");
+        let rows: Vec<_> = data
+            .guide
+            .resources
+            .iter()
+            .filter(|r| {
+                (self.resource_filter.is_empty()
+                    || (self.resource_filter == "supported" && r.category != "unknown")
+                    || r.category == self.resource_filter)
+                    && format!("{} {}", r.name, r.rule)
+                        .to_lowercase()
+                        .contains(&self.search.to_lowercase())
+            })
+            .collect();
+        ui.weak(format!("{} records", rows.len()));
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for r in rows {
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        self.item_icon(ui, data, root, &r.tech, &r.category);
+                        ui.strong(&r.name);
+                        badge(
+                            ui,
+                            &pretty(&r.category),
+                            if r.category == "unknown" {
+                                MUTED
+                            } else {
+                                GREEN
+                            },
+                        );
+                        if ui.small_button("Find on map").clicked() {
+                            *action = Some(Action::Map {
+                                tech: Some(r.tech.clone()),
+                                position: None,
+                            });
+                        }
+                    });
+                    ui.label(&r.rule);
+                    if !r.statistics.is_empty() {
+                        egui::CollapsingHeader::new("Details")
+                            .id_salt(("renewal", &r.tech, &r.rule))
+                            .show(ui, |ui| {
+                                egui::Grid::new(("renewal-stats", &r.tech, &r.rule))
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        for (key, value) in &r.statistics {
+                                            let name = match key.as_str() {
+                                                "growth_seconds" => "Growth time".into(),
+                                                "maturity_seconds" => "Time to maturity".into(),
+                                                "interval_seconds"
+                                                | "breeding_interval_seconds" => "Interval".into(),
+                                                "plant_tech" => "Plant grown".into(),
+                                                "output_tech" => "Produces".into(),
+                                                _ => pretty(key),
+                                            };
+                                            ui.weak(name);
+                                            ui.label(if key.ends_with("_seconds") {
+                                                duration(value.as_f64())
+                                            } else {
+                                                match value {
+                                                    Value::Null => "Unknown".into(),
+                                                    Value::Bool(b) => {
+                                                        if *b { "Yes" } else { "No" }.into()
+                                                    }
+                                                    Value::String(s) => pretty(s),
+                                                    _ => value.to_string(),
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    }
+                });
+            }
+        });
+    }
+    fn saved_bases_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        save: Option<&Value>,
+        action: &mut Option<Action>,
+    ) {
+        let Some(save) = save else {
+            ui.weak("Load a save in Saves to bring your bases into the planner.");
+            return;
+        };
+        let Some(bases) = save["base_plans"].as_array() else {
+            ui.weak("Refresh your save to read its base designs.");
+            return;
+        };
+        if bases.is_empty() {
+            ui.weak("No player-built bases were found in this save.");
+            return;
+        }
+        self.base_index = self.base_index.min(bases.len() - 1);
+        egui::ComboBox::from_id_salt("saved-base-choice")
+            .selected_text(label(&bases[self.base_index], "name"))
+            .show_ui(ui, |ui| {
+                for (i, b) in bases.iter().enumerate() {
+                    ui.selectable_value(&mut self.base_index, i, label(b, "name"));
+                }
+            });
+        let base = &bases[self.base_index];
+        let plan = &base["plan"];
+        let rooms = plan["placements"].as_array().map(Vec::len).unwrap_or(0);
+        let pieces = plan["attachments"].as_array().map(Vec::len).unwrap_or(0);
+        metrics(
+            ui,
+            &[
+                ("Base pieces", rooms.to_string()),
+                ("Interiors", pieces.to_string()),
+                (
+                    "Depth",
+                    format!("{:.0} m", plan["depth"].as_f64().unwrap_or(0.)),
+                ),
+            ],
+        );
+        sharing::base_diagram(ui, plan);
+        if let Some(warnings) = base["warnings"].as_array() {
+            for warning in warnings {
+                if let Some(s) = warning.as_str() {
+                    ui.colored_label(GOLD, s);
+                }
+            }
+        }
+        ui.add_enabled_ui(rooms > 0, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Add to current plan").clicked() {
+                    *action = Some(Action::Base {
+                        plan: plan.clone(),
+                        replace: false,
+                    });
+                }
+                if ui.button("Replace current plan").clicked() {
+                    *action = Some(Action::Base {
+                        plan: plan.clone(),
+                        replace: true,
+                    });
+                }
+            });
+        });
+    }
+}
+fn card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(6, 35, 48))
+        .stroke(Stroke::new(1_f32, Color32::from_rgb(32, 65, 79)))
+        .corner_radius(6.)
+        .inner_margin(12.)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
+    ui.add_space(8.);
+}
+fn metrics(ui: &mut egui::Ui, values: &[(&str, String)]) {
+    ui.columns(values.len(), |cols| {
+        for (col, (name, value)) in cols.iter_mut().zip(values) {
+            card(col, |ui| {
+                ui.weak(*name);
+                ui.label(RichText::new(value).size(23.).color(ACCENT));
+            });
+        }
+    });
+}
+fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
+    ui.label(RichText::new(text).small().color(color));
+}
+fn amount(value: Option<f64>, suffix: &str) -> String {
+    value
+        .filter(|v| v.is_finite())
+        .map(|v| format!("{v:.1}{suffix}"))
+        .unwrap_or_else(|| "—".into())
+}
+fn duration(seconds: Option<f64>) -> String {
+    seconds
+        .map(|s| {
+            if s >= 3600. {
+                format!("{:.1} hr", s / 3600.)
+            } else {
+                format!("{:.1} min", s / 60.)
+            }
+        })
+        .unwrap_or_else(|| "—".into())
+}
+
+#[cfg(test)]
+#[path = "companion/tests.rs"]
+mod tests;

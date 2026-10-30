@@ -2,7 +2,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use subnautica_atlas::{Metadata, Placement, classify_layer};
+use atlas_core::{Metadata, Placement, classify_layer};
 
 #[derive(Deserialize)]
 struct Radiation {
@@ -133,10 +133,10 @@ pub struct Overlays {
 impl Overlays {
     pub fn new(ctx: &egui::Context, meta: &Metadata, batches: &BTreeMap<[i32; 3], String>) -> Self {
         let mut sites: Sites =
-            serde_json::from_str(subnautica_atlas::assets::text("overlay-sites.json"))
+            serde_json::from_str(atlas_core::assets::text("overlay-sites.json"))
                 .expect("Authored overlay sites");
         let features: WorldFeatures =
-            subnautica_atlas::assets::optional_bytes("world-features.json")
+            atlas_core::assets::optional_bytes("world-features.json")
                 .and_then(|bytes| serde_json::from_slice(bytes).ok())
                 .unwrap_or_default();
         let arch_layers = features
@@ -209,14 +209,14 @@ impl Overlays {
             .map(|s| classify_layer(meta, batches, s.position_xyz, None))
             .collect();
         let hazards: Hazards =
-            serde_json::from_str(subnautica_atlas::assets::text("aurora-hazards.json"))
+            serde_json::from_str(atlas_core::assets::text("aurora-hazards.json"))
                 .expect("Game hazard zones");
-        let routes = serde_json::from_str(subnautica_atlas::assets::text("sea-treader-paths.json"))
+        let routes = serde_json::from_str(atlas_core::assets::text("sea-treader-paths.json"))
             .expect("Game Sea Treader paths");
         let build_map: BuildMap =
-            serde_json::from_str(subnautica_atlas::assets::text("mvb-placement.json"))
+            serde_json::from_str(atlas_core::assets::text("mvb-placement.json"))
                 .expect("Game construction mask");
-        let mask = subnautica_atlas::assets::bytes("mvb-placement-mask.bin");
+        let mask = atlas_core::assets::bytes("mvb-placement-mask.bin");
         assert_eq!(mask.len(), build_map.width * build_map.height);
         assert_eq!(build_map.mask_orientation, "row0-maxZ");
         let pixels = mask
@@ -371,7 +371,7 @@ impl Overlays {
             }
         }
         if self.build_area && layer == 1 {
-            let mask = subnautica_atlas::assets::bytes("mvb-placement-mask.bin");
+            let mask = atlas_core::assets::bytes("mvb-placement-mask.bin");
             let m = &self.build_map;
             // Trace the actual exclusion-mask boundary on the water plane.
             for z in 0..m.height {
@@ -724,12 +724,12 @@ mod tests {
     use super::*;
     #[test]
     fn new_features_are_opt_in_and_old_cache_still_opens() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let ctx = egui::Context::default();
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let overlays = Overlays::new(&ctx, &meta, &BTreeMap::new());
         assert!(!overlays.arches && !overlays.brine);
         assert!(overlays.none_selected());
@@ -743,12 +743,12 @@ mod tests {
     }
     #[test]
     fn enabled_overlays_render_finite_geometry() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let ctx = egui::Context::default();
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let mut overlays = Overlays::new(&ctx, &meta, &BTreeMap::new());
         overlays.radiation = true;
         overlays.explosion = true;
@@ -798,13 +798,13 @@ mod tests {
     }
     #[test]
     fn promoted_pda_visits_sync_with_object_placements_and_keep_old_checks() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let objects =
-            subnautica_atlas::placements(subnautica_atlas::assets::bytes("objects.bin")).unwrap();
+            atlas_core::placements(atlas_core::assets::bytes("objects.bin")).unwrap();
         let mut overlays = Overlays::new(&egui::Context::default(), &meta, &BTreeMap::new());
         let site = overlays
             .sites
@@ -825,11 +825,11 @@ mod tests {
     }
     #[test]
     fn source_overlays_load_without_default_selection() {
-        if !subnautica_atlas::assets::test_ready() {
+        if !atlas_core::assets::test_ready() {
             return;
         }
         let meta: Metadata =
-            serde_json::from_str(subnautica_atlas::assets::text("metadata.json")).unwrap();
+            serde_json::from_str(atlas_core::assets::text("metadata.json")).unwrap();
         let overlays = Overlays::new(&egui::Context::default(), &meta, &BTreeMap::new());
         assert!(overlays.none_selected());
         assert_eq!(overlays.routes.paths.len(), 2);

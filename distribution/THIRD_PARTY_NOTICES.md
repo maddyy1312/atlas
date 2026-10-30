@@ -1,6 +1,6 @@
 # Third-party software and game content
 
-Atlas is an unofficial companion to Subnautica, owned by Unknown Worlds Entertainment. No game files, extracted datasets, terrain, models, textures, dialogue, music, audio libraries, decompiled game source or player saves are included. Users supply their own installation. Imported content stays in the user's chosen local folder and must not be redistributed with Atlas.
+Atlas is an unofficial companion to Subnautica, owned by Unknown Worlds Entertainment. No game files, extracted datasets, terrain, models, textures, dialogue, music, audio libraries, decompiled game source or player saves are included. Users supply their own installation. Imported content stays in the user's chosen local folder. Atlas's MIT license grants no permission to redistribute that content; applicable game/store terms and law still govern it.
 
 ## Software included in release downloads
 
@@ -21,3 +21,13 @@ These components are not included in the application ZIP. Their original license
 - **Python import dependencies:** NumPy 2.2.6 (BSD-3-Clause), Shapely 2.1.2 (BSD-3-Clause, with GEOS under LGPL-2.1), and Pillow 11.3.0 (HPND and bundled-library licenses). Installed packages retain their upstream license metadata. https://numpy.org/ https://shapely.readthedocs.io/ https://python-pillow.org/
 
 Pinned download versions and hashes are recorded in `distribution/tool-catalog.json`. Atlas downloads software tools, not game content. Game audio is read using the FMOD library from the selected local installation; FMOD and game sounds are not redistributed.
+
+
+## Atlas license
+
+Atlas's own code is MIT licensed; LICENSE is included in the application resources.
+That license does not relicense third-party components or any game-derived data.
+MIT does not require publishing Atlas source when distributing its binaries.
+Component-specific obligations, including the bundled MPL source above, remain.
+Import dependencies are installed from version-pinned, SHA-256-allowlisted wheels
+using distribution/python-requirements.lock; setup does not resolve unpinned packages.

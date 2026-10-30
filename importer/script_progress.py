@@ -22,6 +22,7 @@ def plan(args):
    elif key in ('sea-treader','vehicle-bay'):result+=['extract_routes_placement.py']
    elif key in ('world','sites','item-data'):result+=WORLD
    elif key not in ('aurora-models','base-models','object-models'):result+=WORLD+terrain(source)+['extract_startmask.py','extract_aurora_shape.py','extract_aurora_hazards.py','extract_routes_placement.py','extract_world_features.py']
+  if 'planning' in ids:result+=['extract_planning.py']
   if 'base-planner' in ids:result+=['extract_base_planner.py']
   if 'aurora-models' in ids:result+=['extract_aurora_models.py']
   for media in ('base-models','object-models'):
@@ -33,6 +34,7 @@ def plan(args):
   if 'event-entries' in ids:result+=['extract_events.py']
   if 'audio' in ids:result+=['extract_event_audio.py']
   if 'encyclopedia-details' in ids:result+=['extract_encyclopedia_prefabs.py','extract_encyclopedia_details.py']
+  if 'field-guide' in ids:result+=['extract_field_guide.py']
   return result
  if getattr(args,'setup_maps',None) is not None:
   from map_profiles import OPTIONS
@@ -41,36 +43,70 @@ def plan(args):
   result=addon('map',maps[0]['source'],maps[0]['id'] not in textured) if maps else []
   for option in maps[1:]:result+=terrain(option['source'])+(['extract_terrain_colours.py'] if option['id'] in textured else [])
   extra=set(args.setup_sections.split(','))
+  if 'field-guide' in extra:extra.update(('encyclopedia','planning'))
   for key in ('encyclopedia','crafting','aurora-models','base-models','object-models'):
    if key in extra:result+=addon(key)
   if 'events' in extra or {'event-entries','audio'}<=extra:result+=addon('events')
   elif 'event-entries' in extra:result+=addon('event-entries')
   elif 'audio' in extra:result+=addon('audio')
+  if 'planning' in extra:result+=addon('planning')
+  if 'field-guide' in extra:result+=addon('field-guide')
   return result
  if getattr(args,'map_profile',None):
   from map_profiles import BY_ID
   options=list(BY_ID.values()) if args.map_profile=='all' else [BY_ID[args.map_profile]]
   return [script for option in options for script in ((terrain(option['source']) if args.profile_part!='textures' else [])+(['extract_terrain_colours.py'] if args.profile_part!='mesh' else []))]
  key=getattr(args,'section',None) or ('encyclopedia' if getattr(args,'encyclopedia_only',False) else 'crafting' if getattr(args,'crafting_only',False) else 'events' if getattr(args,'events_only',False) else None)
- if key:return addon(key)
- return addon('map')+addon('encyclopedia')+addon('crafting')+addon('events')
+ if key:
+  result=[]
+  if key=='field-guide':
+   from pathlib import Path
+   root=Path(getattr(args,'output',None) or '.')
+   if not (root/'encyclopedia-prefab-data.json').is_file():result+=addon('encyclopedia')
+   if not (root/'planning.json').is_file():result+=addon('planning')
+  return result+addon(key)
+ return addon('map')+addon('encyclopedia')+addon('crafting')+addon('events')+addon('planning')+['extract_field_guide.py']
 
 class ScriptProgress:
+ """Measured work, with explicit room for preparation and final publication.
+
+ Scripts own 80% of the import. Within a script, preparation is 15%, reported
+ work is 70%, and output writing is 15%. Publication owns the remaining 20%;
+ a completed extraction must never imply a completed import. Time alone never
+ advances the bar. Unknown work stays stationary, with a refreshed ETA.
+ """
  def __init__(self,names,emit):
-  self.names=list(names);self.finished=[False]*len(self.names);self.current=None;self.fraction=0.;self.started=time.monotonic();self.emit=emit;self.report()
+  self.names=list(names);self.finished=[False]*len(self.names);self.current=None
+  self.fraction=0.;self.prepared={};self.final_fraction=0.;self.final_active=False;self.action_fraction=0.;self.started=time.monotonic();self.emit=emit;self.report()
  def report(self):
-  done=sum(self.finished);total=len(self.names);fraction=(done+self.fraction)/max(1,total)
-  remaining=(time.monotonic()-self.started)*(1-fraction)/fraction if fraction>0 else None
-  self.emit(event='script-progress',script_index=min(done+1,total),script_completed=done,script_total=total,script_progress=min(.99,fraction),script_name=self.names[self.current] if self.current is not None else 'Preparing next script',remaining_seconds=remaining)
+  done=sum(self.finished);total=len(self.names)
+  pending=next((i for i,v in enumerate(self.finished) if not v),None)
+  partial=self.fraction if self.current is not None else self.prepared.get(pending,0.)
+  fraction=.8*(done+partial)/total if total else .8*self.action_fraction
+  if done==total and (total or self.final_active):fraction=.8+.2*self.final_fraction
+  remaining=(time.monotonic()-self.started)*(1-fraction)/fraction if 0<fraction<1 else None
+  self.emit(event='script-progress',script_progress=fraction,script_name=self.names[self.current] if self.current is not None else 'Preparing / finalising data',remaining_seconds=remaining)
  def start(self,name):
   self.current=next((i for i,n in enumerate(self.names) if n==name and not self.finished[i]),None)
   if self.current is None:self.names.append(name);self.finished.append(False);self.current=len(self.names)-1
-  self.fraction=0.;self.report()
- def update(self,fraction):
-  if self.current is not None and fraction is not None:self.fraction=max(self.fraction,min(.99,fraction));self.report()
+  self.fraction=self.prepared.get(self.current,0.);self.report()
+ def update(self,fraction,*,absolute=False):
+  if self.current is not None and fraction is not None:
+   value=max(0.,min(1.,fraction))
+   self.fraction=max(self.fraction,min(.98,value if absolute else .15+.7*value));self.report()
+ def action(self,fraction):
+  if fraction is None:return
+  if self.current is not None:return
+  pending=next((i for i,v in enumerate(self.finished) if not v),None)
+  if pending is None and not self.names:self.action_fraction=max(self.action_fraction,max(0.,min(1.,fraction)))
+  if pending is not None:self.prepared[pending]=max(self.prepared.get(pending,0.),.15*max(0.,min(1.,fraction)))
+  self.report()
+ def finalise(self,fraction):
+  if all(self.finished):self.final_active=True;self.final_fraction=max(self.final_fraction,min(.97,max(0.,fraction)))
+  self.report()
  def finish(self,name=None):
   index=self.current if name is None else next((i for i,n in enumerate(self.names) if n==name and not self.finished[i]),None)
   if index is not None:self.finished[index]=True
   self.current=None;self.fraction=0.;self.report()
  def complete(self):
-  self.emit(event='script-progress',script_index=len(self.names),script_completed=len(self.names),script_total=len(self.names),script_progress=1.,script_name='Import complete',remaining_seconds=0)
+  self.emit(event='script-progress',script_progress=1.,script_name='Import complete',remaining_seconds=0)

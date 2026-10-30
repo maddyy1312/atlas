@@ -13,9 +13,9 @@ use std::{
     thread,
 };
 
-// Keep the private storage path stable when the visible application name changes.
+// Application identity is independent of the supported game.
 pub fn app_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("ATLAS_DISTRIBUTION_HOME") {
+    if let Some(path) = std::env::var_os("ATLAS_HOME").or_else(|| std::env::var_os("ATLAS_DISTRIBUTION_HOME")) {
         return path.into();
     }
     #[cfg(target_os = "windows")]
@@ -37,7 +37,40 @@ pub fn app_dir() -> PathBuf {
                 .unwrap_or_else(std::env::temp_dir)
                 .join(".local/share")
         });
-    base.join("Subnautica Atlas Distribution")
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| {
+        #[cfg(not(test))]
+        return migrate_home(&base);
+        #[cfg(test)]
+        base.join("Atlas")
+    }).clone()
+}
+
+/// Rename only an unambiguous previous home. Never merge or overwrite an Atlas
+/// folder; if migration fails, retain access to the old data instead of losing it.
+fn migrate_home(base: &Path) -> PathBuf {
+    let current = base.join("Atlas");
+    let legacy = base.join("Subnautica Atlas Distribution");
+    if !current.exists() && legacy.is_dir() && !legacy.is_symlink()
+        && std::fs::rename(&legacy, &current).is_err()
+    {
+        return legacy;
+    }
+    current
+}
+
+/// Stored paths may still name the old home after the atomic directory rename.
+/// Custom external data folders and existing paths are left untouched.
+pub fn relocated_path(path: PathBuf) -> PathBuf {
+    if path.exists() { return path; }
+    let home = app_dir();
+    if let Some(base) = home.parent()
+        && let Ok(relative) = path.strip_prefix(base.join("Subnautica Atlas Distribution"))
+    {
+        let relocated = home.join(relative);
+        if relocated.exists() { return relocated; }
+    }
+    path
 }
 pub fn resources() -> PathBuf {
     if let Some(path) = std::env::var_os("ATLAS_DISTRIBUTION_RESOURCES") {
@@ -254,6 +287,8 @@ impl Setup {
             setup_sections: [
                 "encyclopedia".into(),
                 "crafting".into(),
+                "planning".into(),
+                "field-guide".into(),
                 "event-entries".into(),
             ]
             .into_iter()
@@ -557,10 +592,6 @@ impl Setup {
                         .desired_width(180.)
                         .show_percentage(),
                 );
-                ui.label(format!(
-                    "Script {} / {}",
-                    value["script_index"], value["script_total"]
-                ));
                 if fraction >= 1. {
                     ui.weak("Complete");
                 } else if let Some(seconds) = value["remaining_seconds"]
@@ -676,10 +707,10 @@ impl Setup {
                         }
                         ui.separator(); ui.strong("Other data");
                         for (key, label) in [("encyclopedia", "Encyclopedia entries, images, models and textures"),
-                            ("crafting", "Crafting recipes and icons"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music (requires the complete installed game)")] {
+                            ("crafting", "Crafting recipes and icons"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music (requires the complete installed game)")] {
                             let mut selected = self.setup_sections.contains(key);
                             if ui.checkbox(&mut selected, label).changed() {
-                                if selected { self.setup_sections.insert(key.into()); if key == "audio" { self.setup_sections.insert("event-entries".into()); } } else { self.setup_sections.remove(key); if key == "event-entries" { self.setup_sections.remove("audio"); } }
+                                if selected { self.setup_sections.insert(key.into());if key=="field-guide"{self.setup_sections.insert("encyclopedia".into());self.setup_sections.insert("planning".into());} if key == "audio" { self.setup_sections.insert("event-entries".into()); } } else { self.setup_sections.remove(key);if matches!(key,"encyclopedia"|"planning"){self.setup_sections.remove("field-guide");} if key == "event-entries" { self.setup_sections.remove("audio"); } }
                             }
                         }
                         ui.separator();
@@ -735,7 +766,7 @@ impl Setup {
                             ui.label(format!("Current step: {}",crate::estimates::remaining(started, self.progress)));
                             ui.add(egui::ProgressBar::new(self.progress).show_percentage());
                         } else {
-                            ui.add(egui::ProgressBar::new(0.).animate(true).text("Working…"));
+                            ui.add(egui::ProgressBar::new(0.).text("Working…"));
                         }
                     }
                     if let Some(message) = self.logs.back() { ui.label(message); }
@@ -846,7 +877,7 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
     if let ImportMode::Profile(request) = &options.mode
         && request.action == "delete"
     {
-        let mut command = Command::new(&options.python);
+        let mut command = crate::process::command(&options.python);
         command
             .arg("-u")
             .arg(&importer)
@@ -856,7 +887,7 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
         run_command(&mut command, tx)?;
         return Ok(());
     }
-    let mut command = Command::new(&options.python);
+    let mut command = crate::process::command(&options.python);
     command
         .arg("-u")
         .arg(bootstrap)
@@ -897,7 +928,7 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
         .get("python")
         .and_then(|v| v.as_str())
         .unwrap_or(&options.python);
-    let mut command = Command::new(python);
+    let mut command = crate::process::command(python);
     command
         .arg("-u")
         .arg(importer)
@@ -978,7 +1009,7 @@ pub fn pick_data_folder() -> Option<String> {
 }
 fn pick_directory(purpose: u8) -> Option<String> {
     #[cfg(target_os = "macos")]
-    let result = Command::new("osascript")
+    let result = crate::process::command("osascript")
         .args([
             "-e",
             if purpose == 2 {
@@ -991,9 +1022,9 @@ fn pick_directory(purpose: u8) -> Option<String> {
         ])
         .output();
     #[cfg(target_os="windows")]
-    let result=Command::new("powershell.exe").args(["-NoProfile","-STA","-Command", if purpose == 2 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select Atlas game data storage folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else if purpose == 1 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
+    let result=crate::process::command("powershell.exe").args(["-NoProfile","-STA","-Command", if purpose == 2 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select Atlas game data storage folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else if purpose == 1 { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = Command::new("zenity")
+    let result = crate::process::command("zenity")
         .args([
             "--file-selection",
             "--directory",
@@ -1007,7 +1038,7 @@ fn pick_directory(purpose: u8) -> Option<String> {
         ])
         .output()
         .or_else(|_| {
-            Command::new("kdialog")
+            crate::process::command("kdialog")
                 .args(["--getexistingdirectory", "."])
                 .output()
         });
@@ -1150,7 +1181,7 @@ mod tests {
         let setup = Setup::profile_import(request.clone());
         assert!(!setup.changes_map());
         assert_eq!(setup.changed_profile().as_deref(), Some("full-quarter"));
-        let mut command = Command::new("python");
+        let mut command = crate::process::command("python");
         profile_arguments(&mut command, &request);
         let args: Vec<_> = command
             .get_args()
@@ -1212,7 +1243,7 @@ mod tests {
         assert!(
             app_dir()
                 .to_string_lossy()
-                .contains("Subnautica Atlas Distribution")
+                .ends_with("Atlas")
                 || std::env::var_os("ATLAS_DISTRIBUTION_HOME").is_some()
         );
     }
@@ -1257,7 +1288,7 @@ mod progress_tests {
     #[cfg(unix)]
     fn importer_script_event_updates_overall_bar_without_logging_json() {
         let (tx, rx) = mpsc::channel();
-        let mut command = Command::new("python3");
+        let mut command = crate::process::command("python3");
         command.args(["-c", r#"import json
 print(json.dumps({"event":"script-progress","script_index":2,"script_completed":1,"script_total":3,"script_progress":0.38446601941747577,"script_name":"extract_encyclopedia_prefabs.py","remaining_seconds":38.745381635664884}))
 print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15}))
@@ -1267,5 +1298,26 @@ print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15
         assert!(messages.iter().any(|m| matches!(m, Message::Scripts(v) if v["script_index"] == 2 && v["script_total"] == 3)));
         assert!(messages.iter().any(|m| matches!(m, Message::Progress(v) if (*v-0.15).abs()<0.001)));
         assert!(!messages.iter().any(|m| matches!(m, Message::Log(line) if line.contains("script-progress"))));
+    }
+}
+
+#[cfg(test)]
+mod home_migration_tests {
+    use super::*;
+    #[test]
+    fn legacy_home_moves_without_merging_existing_data() {
+        let base=std::env::temp_dir().join(format!("atlas-home-migration-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&base);
+        let legacy=base.join("Subnautica Atlas Distribution");
+        std::fs::create_dir_all(legacy.join("data")).unwrap();
+        std::fs::write(legacy.join("data/retained"),b"original").unwrap();
+        let home=migrate_home(&base);
+        assert_eq!(home,base.join("Atlas"));
+        assert_eq!(std::fs::read(home.join("data/retained")).unwrap(),b"original");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(legacy.join("untouched"),b"legacy").unwrap();
+        assert_eq!(migrate_home(&base),home);
+        assert!(legacy.join("untouched").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

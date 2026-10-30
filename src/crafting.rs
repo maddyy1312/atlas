@@ -45,6 +45,13 @@ fn category_path(item: &Item) -> Vec<&str> {
     }
 }
 pub struct Crafting {
+    pub snapshot: Option<std::sync::Arc<serde_json::Value>>,
+    use_inventory: bool,
+    player_stock: bool,
+    storage_stock: bool,
+    stock_key: (usize,bool,bool),
+    stock: std::collections::BTreeMap<String,u64>,
+    stock_locations: std::collections::BTreeMap<String,std::collections::BTreeMap<String,u64>>,
     data_dir: PathBuf,
     state_file: PathBuf,
     error: Option<String>,
@@ -59,6 +66,15 @@ pub struct Crafting {
     icons: std::collections::BTreeMap<String, Option<egui::TextureHandle>>,
 }
 impl Crafting {
+    /// Resolve crafted food/equipment to gatherable ingredient TechTypes for map links.
+    pub fn map_ingredients(&self,tech:&str)->std::collections::BTreeSet<String>{
+        fn walk(c:&Catalog,id:&str,seen:&mut std::collections::BTreeSet<String>,out:&mut std::collections::BTreeSet<String>){
+            if !seen.insert(id.into())||seen.len()>10000{return}let Some(item)=c.items.get(id)else{return};
+            if item.ingredients.is_empty(){if !item.tech_type.is_empty(){out.insert(item.tech_type.clone());}}
+            else{for ingredient in &item.ingredients{walk(c,&ingredient.item,seen,out)}}
+        }
+        let mut out=std::collections::BTreeSet::new();for item in self.catalog.items.values().filter(|i|i.tech_type==tech&&!i.legacy){walk(&self.catalog,&item.id,&mut Default::default(),&mut out)}out
+    }
     pub fn new(data_dir: PathBuf, state_dir: PathBuf) -> Self {
         let state_file = state_dir.join("crafting.json");
         let plan = std::fs::read(&state_file)
@@ -66,6 +82,8 @@ impl Crafting {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut app = Self {
+            snapshot: None,use_inventory:false,player_stock:true,storage_stock:true,
+            stock_key:(0,false,false),stock:Default::default(),stock_locations:Default::default(),
             data_dir,
             state_file,
             error: None,
@@ -84,8 +102,13 @@ impl Crafting {
         app.reload();
         app
     }
+    #[cfg(all(debug_assertions,feature="game-data-tests"))]
+    pub fn review_select(&mut self, tech:&str) {
+        if let Some(item)=self.catalog.items.values().find(|i|i.tech_type==tech&&!i.legacy) {self.plan.selected.entry(item.id.clone()).or_insert(1);}
+    }
     pub fn reload(&mut self) {
         self.icons.clear();
+        self.stock_key=(0,false,false);
         match std::fs::read_to_string(self.data_dir.join("recipes.json"))
             .map_err(|e| e.to_string())
             .and_then(|s| Catalog::parse(&s))
@@ -199,23 +222,26 @@ impl Crafting {
     fn check_item(&mut self, ui: &mut egui::Ui, id: &str, label: &str) {
         let mut checked = self.catalog.checked_items(&self.plan).contains(id);
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut checked, label).changed() {
+            let text=RichText::new(label).color(if checked {MUTED} else {ui.visuals().text_color()});
+            let text=if checked {text.strikethrough()} else {text};
+            if ui.checkbox(&mut checked, text).on_hover_text("Completing an item also completes its ingredients.").changed() {
                 self.catalog.set_checked(&mut self.plan, id, checked);
             }
         });
     }
 
-    fn tree(&mut self, ui: &mut egui::Ui, node: &Node, path: String) {
+    fn tree(&mut self, ui: &mut egui::Ui, node: &Node, path: String, root: bool) {
         let item = self.catalog.items[&node.id].clone();
         if node.children.is_empty() {
             ui.horizontal(|ui| {
+                if root { self.icon(ui, item.icon.as_deref(), 36.); }
                 self.check_item(ui, &node.id, &item.name);
                 ui.label(
                     RichText::new(format!("× {}", node.quantity))
                         .color(CYAN)
                         .strong(),
                 );
-                ui.label(RichText::new("RAW").small().color(MUTED));
+                crate::ui_polish::badge(ui, if item.ingredients.is_empty(){"Raw material"}else{"Ready to craft"}, if item.ingredients.is_empty(){CYAN}else{crate::ui_polish::GREEN});
             });
         } else {
             let state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -225,6 +251,7 @@ impl Crafting {
             );
             state
                 .show_header(ui, |ui| {
+                    if root { self.icon(ui, item.icon.as_deref(), 36.); }
                     self.check_item(
                         ui,
                         &node.id,
@@ -255,7 +282,7 @@ impl Crafting {
                         );
                     }
                     for (i, child) in node.children.iter().enumerate() {
-                        self.tree(ui, child, format!("{path}/{i}"));
+                        self.tree(ui, child, format!("{path}/{i}"), false);
                     }
                 });
         }
@@ -279,12 +306,21 @@ impl Crafting {
             return import;
         }
         let mut import_icons = false;
+        let key=(self.snapshot.as_ref().map(|s|std::sync::Arc::as_ptr(s) as usize).unwrap_or(0),self.player_stock,self.storage_stock);
+        if key!=self.stock_key{
+            (self.stock,self.stock_locations)=self.snapshot.as_deref().map(|s|crate::planning::inventory(s,&self.catalog,self.player_stock,self.storage_stock)).unwrap_or_default();self.stock_key=key;
+        }
         egui::SidePanel::left("catalog")
             .default_width(420.0)
             .width_range(300.0..=650.0)
             .resizable(true)
             .show(ctx, |ui| {
                 ui.add_space(14.0);
+                let available=self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
+                ui.add_enabled(available,egui::Checkbox::new(&mut self.use_inventory,"Use inventory from selected save"));
+                if self.use_inventory&&available{ui.horizontal(|ui|{ui.checkbox(&mut self.player_stock,"Player");ui.checkbox(&mut self.storage_stock,"Storage / vehicles");});}
+                if self.snapshot.is_some()&&!available{ui.weak("Refresh the selected save to read crafting stock.");}
+                if self.snapshot.as_ref().is_some_and(|s|s["coverage"]["partial"]==true){ui.weak("Save coverage is partial; some supplies may not be available in this snapshot.");}
                 if !self.catalog.items.values().any(|item| item.icon.is_some()) {
                     import_icons = ui.button("Import item icons").clicked();
                 }
@@ -360,15 +396,30 @@ impl Crafting {
             });
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(14.0);
-            let nodes: Vec<_> = self.plan.selected.iter().filter_map(|(id,q)| self.catalog.expand(id,*q).ok()).collect();
-            ui.label(RichText::new(format!("{} selected items · {} total requested", nodes.len(), nodes.iter().map(|n| n.quantity).sum::<u64>())).color(MUTED));
+            let use_stock=self.use_inventory&&self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
+            let nodes: Vec<_> = if use_stock{
+                match self.catalog.with_inventory(&self.plan,&self.stock){Ok(nodes)=>nodes,Err(error)=>{ui.colored_label(Color32::LIGHT_RED,error);vec![]}}
+            }else{self.plan.selected.iter().filter_map(|(id,q)| self.catalog.expand(id,*q).ok()).collect()};
+            if use_stock{
+                ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
+                ui.collapsing("Available supplies and storage locations",|ui|{
+                    for (id,locations) in &self.stock_locations{if let Some(item)=self.catalog.items.get(id){ui.collapsing(format!("{} × {}",item.name,self.stock[id]),|ui|{
+                        for (owner,count) in locations{
+                            let marker=self.snapshot.as_ref().and_then(|s|s["map_objects"].as_array()).and_then(|v|v.iter().find(|v|v["id"]==owner.as_str()));
+                            let location=marker.map(|v|format!("{} · {}",v["name"].as_str().unwrap_or(owner),v["position"])).unwrap_or_else(||owner.clone());
+                            ui.label(format!("{location} × {count}"));
+                        }
+                    });}}
+                });
+            }
+            ui.label(RichText::new(format!("{} selected items · {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())).color(MUTED));
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });
             ui.separator();
             egui::ScrollArea::vertical().id_salt("crafting-plan").show(ui, |ui| {
-                if nodes.is_empty() { ui.label("Choose items on the left to see their ingredients and raw materials."); }
+                if nodes.is_empty() { ui.label(if use_stock&&!self.plan.selected.is_empty(){"Selected items are already available in the selected inventories."}else{"Choose items on the left to see their ingredients and raw materials."}); }
                 else if self.totals {
                     ui.label(RichText::new("Checking an item completes its ingredients in both views.").color(MUTED));
-                    let levels = Catalog::levels(&nodes);
+                    let levels = self.catalog.remaining_levels(&nodes);
                     let highest_step = levels.keys().next_back().copied().unwrap_or(0);
                     for (step, entries) in levels.into_iter().rev() {
                         let indent = (highest_step - step) as f32 * 24.0;
@@ -383,9 +434,8 @@ impl Crafting {
                     }
                     if ui.button("Clear checklist").clicked() { self.plan.gathered.clear(); }
                 } else {
-                    ui.label(RichText::new("Checking an item completes its ingredients in both views. Click an arrow to collapse a branch.").small().color(MUTED));
                     for node in &nodes {
-                        egui::Frame::new().fill(Color32::from_rgb(14, 37, 53)).inner_margin(14.0).corner_radius(8).show(ui, |ui| { ui.set_min_width(ui.available_width()); self.tree(ui, node, node.id.clone()); });
+                        crate::ui_polish::card(ui, |ui| { self.tree(ui, node, node.id.clone(), true); });
                     }
                 }
             });
@@ -434,6 +484,16 @@ mod tests {
         assert_eq!(app.plan.selected["titanium"], 5);
     }
     #[test]
+    fn hierarchy_icons_are_root_only_and_respect_show_icons() {
+        let root=std::env::temp_dir().join(format!("atlas-root-icons-{}",std::process::id()));std::fs::create_dir_all(&root).unwrap();
+        let icon=|letter:char|format!("crafting-icons/{}.png",letter.to_string().repeat(64));
+        std::fs::write(root.join("recipes.json"),serde_json::json!([{"id":"raw","tech_type":"Raw","name":"Raw","category":"Materials","icon":icon('a')},{"id":"made","tech_type":"Made","name":"Made","category":"Tools","icon":icon('b'),"ingredients":[{"item":"raw","quantity":1}]}]).to_string()).unwrap();
+        let mut app=Crafting::new(root.clone(),root.join("state"));app.plan.selected.insert("made".into(),1);let node=app.catalog.expand("made",1).unwrap();
+        let ctx=egui::Context::default();let _=ctx.run(Default::default(),|ctx| {egui::CentralPanel::default().show(ctx,|ui|app.tree(ui,&node,"made".into(),true));});
+        assert!(app.icons.contains_key(&icon('b')));assert!(!app.icons.contains_key(&icon('a')));
+        app.icons.clear();app.show_icons=false;let _=ctx.run(Default::default(),|ctx|{egui::CentralPanel::default().show(ctx,|ui|app.tree(ui,&node,"made".into(),true));});assert!(app.icons.is_empty());std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn plan_rows_do_not_request_icons_but_selector_rows_do() {
         let root =
             std::env::temp_dir().join(format!("atlas-icon-placement-{}", std::process::id()));
@@ -464,6 +524,7 @@ mod tests {
         let item = |category: &str, id: &str| Item {
             id: id.into(),
             name: "Synthetic item".into(),
+            tech_type:String::new(),
             category: category.into(),
             icon: None,
             output: 1,

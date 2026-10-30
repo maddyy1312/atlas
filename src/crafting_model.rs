@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Item {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub tech_type: String,
     pub category: String,
     #[serde(default)]
     pub icon: Option<String>,
@@ -127,6 +129,32 @@ impl Catalog {
             children,
         })
     }
+    /// Allocate actual owned items once across the complete plan. Finished
+    /// intermediates replace their ingredients; spare batch output is reused.
+    pub fn with_inventory(&self,plan:&Plan,stock:&BTreeMap<String,u64>)->Result<Vec<Node>,String>{
+        fn walk(catalog:&Catalog,id:&str,wanted:u64,stock:&mut BTreeMap<String,u64>,path:&mut BTreeSet<String>)->Result<Option<Node>,String>{
+            let have=stock.entry(id.into()).or_default();
+            let used=wanted.min(*have);*have-=used;let quantity=wanted-used;
+            if quantity==0{return Ok(None)}
+            if !path.insert(id.into()){return Err(format!("Recipe cycle at {id}"))}
+            let item=catalog.items.get(id).ok_or_else(||format!("Unknown ingredient {id}"))?;
+            let batches=quantity.div_ceil(item.output);let mut children=vec![];
+            for ingredient in &item.ingredients{
+                let count=batches.checked_mul(ingredient.quantity).ok_or("Quantity overflow")?;
+                if let Some(node)=walk(catalog,&ingredient.item,count,stock,path)?{children.push(node)}
+            }
+            if !item.ingredients.is_empty(){
+                let spare=batches.checked_mul(item.output).ok_or("Quantity overflow")?-quantity;
+                let owned=stock.entry(id.into()).or_default();*owned=owned.checked_add(spare).ok_or("Quantity overflow")?;
+                for linked in &item.linked_items{let owned=stock.entry(linked.clone()).or_default();*owned=owned.checked_add(batches).ok_or("Quantity overflow")?;}
+            }
+            path.remove(id);
+            Ok(Some(Node{id:id.into(),quantity,batches,children}))
+        }
+        let mut stock=stock.clone();let mut result=vec![];
+        for (id,count) in &plan.selected{if let Some(node)=walk(self,id,*count,&mut stock,&mut BTreeSet::new())?{result.push(node)}}
+        Ok(result)
+    }
     /// Groups all required items by their longest recipe path from a raw material.
     pub fn levels(nodes: &[Node]) -> BTreeMap<usize, BTreeMap<String, u64>> {
         fn visit(node: &Node, levels: &mut BTreeMap<usize, BTreeMap<String, u64>>) -> usize {
@@ -148,6 +176,13 @@ impl Catalog {
             visit(node, &mut levels);
         }
         levels
+    }
+    pub fn remaining_levels(&self,nodes:&[Node])->BTreeMap<usize,BTreeMap<String,u64>>{
+        fn visit(catalog:&Catalog,node:&Node,out:&mut BTreeMap<usize,BTreeMap<String,u64>>)->usize{
+            let step=if catalog.items[&node.id].ingredients.is_empty(){0}else{node.children.iter().map(|c|visit(catalog,c,out)).max().unwrap_or(0)+1};
+            *out.entry(step).or_default().entry(node.id.clone()).or_default()+=node.quantity;step
+        }
+        let mut out=BTreeMap::new();for node in nodes{visit(self,node,&mut out);}out
     }
     #[cfg(test)]
     pub fn totals(nodes: &[Node]) -> BTreeMap<String, u64> {
@@ -194,6 +229,18 @@ mod tests {
         assert_eq!(levels[&2]["part"], 2);
         assert_eq!(levels[&1]["alloy"], 11);
         assert_eq!(levels[&0]["salvage"], 4);
+    }
+    #[test]
+    fn owned_intermediates_and_shared_stock_are_allocated_once() {
+        let c=catalog();let mut p=Plan::default();p.selected.insert("part".into(),2);
+        let nodes=c.with_inventory(&p,&BTreeMap::from([("alloy".into(),6),("ore".into(),3)])).unwrap();
+        let totals=Catalog::totals(&nodes);
+        assert_eq!(nodes[0].children[0].quantity,4);assert_eq!(totals["salvage"],1);assert_eq!(totals["ore"],1);
+        p.selected.insert("alloy".into(),1);
+        let nodes=c.with_inventory(&p,&BTreeMap::from([("salvage".into(),1)])).unwrap();
+        // Batch surplus from the first selected output is reused by the next.
+        assert_eq!(Catalog::totals(&nodes)["salvage"],2);
+        assert!(c.with_inventory(&p,&BTreeMap::from([("alloy".into(),1),("part".into(),2)])).unwrap().is_empty());
     }
     #[test]
     fn both_checklists_share_cascading_completion() {

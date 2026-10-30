@@ -34,7 +34,7 @@ def main():
     with zipfile.ZipFile(archive) as z:
         if set(z.namelist()) != allowed:
             raise RuntimeError('Unexpected file in TerrainProbe helper archive')
-        z.extractall(terrain)
+    unpack(archive, terrain, Reporter())
     assetstudio = tools / 'assetstudio'
     upstream = download(CATALOG['assetstudio'], tools / 'downloads', Reporter())
     unpack(upstream, assetstudio, Reporter())

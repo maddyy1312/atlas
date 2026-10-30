@@ -355,6 +355,30 @@ def inventory_ownership(objects, kinds, labels):
     return contents, stored
 
 
+def inventory_ledger(objects,kinds,labels,player_groups):
+    """One row per owned pickupable, never the aggregate vehicle+locker lists.
+
+    Only the nearest actual container owns a world item. Unopened time capsules,
+    loose world loot, equipment and queued items are not available crafting stock.
+    """
+    result=[];seen=set()
+    def add(obj,owner,scope):
+        uid=obj.get('id')
+        if not uid or uid in seen or 'Pickupable' not in obj['components']:return
+        seen.add(uid);label=labels.get(obj['class_id'],{})
+        result.append(dict(id=uid,owner=owner,scope=scope,tech=label.get('tech',''),name=label.get('name',obj['class_id']),quantity=1))
+    for obj in player_groups:add(obj,'Player','player')
+    for obj in objects.values():
+        current=obj['parent'];visited=set()
+        while current and current in objects and current not in visited and len(visited)<256:
+            visited.add(current);kind=kinds.get(current,'')
+            if kind=='Time capsule':break
+            if kind in ('Storage','Vehicle','Lifepod'):
+                add(obj,current,'storage');break
+            current=objects[current]['parent']
+    return result
+
+
 def read_save(folder, data_dir=None):
     """Build the UI snapshot from a slot without changing any file in it.
 
@@ -423,13 +447,25 @@ def read_save(folder, data_dir=None):
               'completed_goals': [], 'pending_radio': [], 'scheduled': [],
               'locations': [], 'condition': {}, 'map_objects': [], 'slots': [],
               'coverage': coverage, 'inventories': {}}
-    inventory = components.get('Inventory', {})
+    inventory = components.get('Inventory', {});player_items=[]
     for key, label in ((2, 'Player'), (4, 'Equipment'), (7, 'Pending')):
         raw_inventory = one(inventory, key, b'')
         if raw_inventory:
             children = tree(raw_inventory)
+            if label=='Player':player_items=children
             result['inventories'][label] = [labels.get(obj['class_id'], {}).get('name', obj['class_id'] or 'Unknown item')
                                             for obj in children if 'Pickupable' in obj['components']]
+    result['inventory_items']=inventory_ledger(object_index,kinds,labels,player_items)
+    # The app embeds this helper before the reader; standalone use imports it.
+    # A standalone isolated reader without tools still produces a usable snapshot.
+    base_decoder=globals().get('extract_base_plans')
+    if base_decoder is None:
+        try:
+            from save_base_plans import extract_base_plans as base_decoder
+        except ModuleNotFoundError:
+            base_decoder=None
+    result['base_plans']=base_decoder(object_index,labels) if base_decoder else []
+    result['base_plans_available']=base_decoder is not None
     for component, condition_fields in [('LiveMixin', {1: 'Health'}), ('Survival', {2: 'Food', 3: 'Water'}), ('Oxygen', {1: 'Oxygen'})]:
         for key, label in condition_fields.items():
             if key in components.get(component, {}):

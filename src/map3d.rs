@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{Atlas, Pick, color, kind_color, saved_position};
-use subnautica_atlas::*;
+use atlas_core::*;
 
 use crate::terrain_colours;
 mod export;

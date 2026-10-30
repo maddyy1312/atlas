@@ -16,7 +16,7 @@ fn configured(home: &Path) -> PathBuf {
     std::fs::read(home.join("storage.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
-        .map(|c| c.data_directory)
+        .map(|c| crate::setup::relocated_path(c.data_directory))
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join("data"))
 }

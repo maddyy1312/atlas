@@ -2,7 +2,19 @@
 //!
 //! Screen-specific rendering lives in sibling modules. This module owns cross-tab
 //! navigation and passes shared state (such as a save snapshot) to those screens.
+// Use the GUI subsystem in packaged Windows builds; diagnostics remain in
+// Atlas logs rather than a separate console window.
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
+mod resource_estimates;
+mod process;
+mod planning;
+mod companion;
+mod companion_data;
+mod companion_model;
+mod plan_dialog;
 mod audio;
+mod ui_polish;
 mod aurora;
 mod base_planner;
 mod base_planner_collision;
@@ -29,7 +41,7 @@ mod structures;
 mod terrain_colours;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
-use subnautica_atlas::*;
+use atlas_core::*;
 const GOLD: Color32 = Color32::from_rgb(255, 193, 87);
 #[derive(Clone, Copy)]
 enum Pick {
@@ -48,6 +60,9 @@ struct CustomPin {
 }
 // Map state owns precomputed visibility/name indexes; avoid rescanning save records during each frame.
 struct Atlas {
+    planning: planning::MapTools,
+    placing_site:bool,
+    picked_site:Option<[f32;3]>,
     loaded_search: String,
     marker_scale: f32,
     names: identifiers::Names,
@@ -438,6 +453,8 @@ impl Atlas {
         let mut overlays = overlays::Overlays::new(ctx, &meta, &batches);
         overlays.link_placements(&meta, &objects, &mut visited);
         Self {
+            planning: Default::default(),
+            placing_site:false,picked_site:None,
             names: identifiers::Names::load(),
             save: None,
             loaded_search: String::new(),
@@ -1258,7 +1275,7 @@ impl Atlas {
             let site = &self.overlays.sites[i];
             ui.heading(self.site_name(site));
             let [x, y, z] = site.position_xyz;
-            ui.label(format!("X {x:.1}   Y {y:.1}   Z {z:.1}"));
+            crate::ui_polish::coordinates(ui,[x,y,z]);
             let key = site.visit_key();
             let mut seen = self.visited.contains(&key);
             if ui.checkbox(&mut seen, "Visited / collected").changed() {
@@ -1312,12 +1329,7 @@ impl Atlas {
                 ui.label(object["category"].as_str().unwrap_or("Saved object"));
             }
             let p = &object["position"];
-            ui.label(format!(
-                "X {:.1} · Y {:.1} · Z {:.1}",
-                p[0].as_f64().unwrap_or_default(),
-                p[1].as_f64().unwrap_or_default(),
-                p[2].as_f64().unwrap_or_default()
-            ));
+            crate::ui_polish::coordinates(ui,[p[0].as_f64().unwrap_or_default() as f32,p[1].as_f64().unwrap_or_default() as f32,p[2].as_f64().unwrap_or_default() as f32]);
             if object["category"].as_str() == Some("Player") {
                 if let Some(condition) = save["condition"].as_object() {
                     ui.strong("Condition");
@@ -1390,7 +1402,7 @@ impl Atlas {
             Pick::Object(i) => {
                 let p = self.objects[i];
                 ui.heading(self.names.label(&self.meta.types[p.entity]));
-                ui.label("Fixed placement");
+                crate::ui_polish::badge(ui,"Placed object",crate::ui_polish::MUTED);
                 if self.names.show_paths {
                     ui.label(
                         egui::RichText::new(&self.meta.types[p.entity].prefab)
@@ -1424,11 +1436,7 @@ impl Atlas {
                 (s.position, s.source, format!("slot:{i}"))
             }
         };
-        ui.label(format!(
-            "X {:.1}   Y {:.1}   Z {:.1}",
-            pos[0], pos[1], pos[2]
-        ));
-        ui.label(format!("Depth {:.1} m", (-pos[1]).max(0.0)));
+        crate::ui_polish::coordinates(ui,pos);
         let mut seen = self.visited.contains(&key);
         if ui.checkbox(&mut seen, "Visited / collected").changed() {
             if seen {
@@ -1537,8 +1545,11 @@ impl Atlas {
         }
         egui::TopBottomPanel::top("panel_toggles").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
+                ui.add_space(4.);
                 ui.toggle_value(&mut self.left_open, "Explore panel");
                 ui.toggle_value(&mut self.right_open, "Information panel");
+                if self.placing_site{ui.colored_label(GOLD,"Choose a base site on the map");if ui.button("Cancel").clicked(){self.placing_site=false;}}
                 if ui.button("Fit map").clicked() {
                     self.center = [0.0, 0.0];
                     self.zoom = 1.0;
@@ -1683,6 +1694,7 @@ impl Atlas {
                                 if view_changed {
                                     self.reset_map_selection();
                                 }
+                                if view.is_none(){self.planning.controls(ui,&self.meta);}
                                 ui.collapsing("Options", |ui| {
                                     ui.checkbox(&mut self.depth_view, "Terrain Depth");
                                     ui.checkbox(&mut self.biome_map, "Biome Map");
@@ -1900,15 +1912,18 @@ impl Atlas {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::CollapsingHeader::new("Biome")
                         .default_open(true)
-                        .show(ui, |ui| self.biome_panel(ui));
+                        .show(ui, |ui| crate::ui_polish::card(ui, |ui| self.biome_panel(ui)));
                     ui.separator();
                     egui::CollapsingHeader::new("Object Data")
                         .default_open(true)
                         .show(ui, |ui| {
-                            self.details(ui);
-                            if self.pick.is_some() || self.inspect_entity.is_some() {
-                                self.tech_panel(ui);
-                            }
+                            crate::ui_polish::card(ui, |ui| {
+                                self.details(ui);
+                                if self.pick.is_some() || self.inspect_entity.is_some() {
+                                    ui.separator();
+                                    self.tech_panel(ui);
+                                }
+                            });
                         });
                     ui.separator();
                     ui.collapsing("Marker colors", |ui| {
@@ -2072,6 +2087,7 @@ impl Atlas {
                         Color32::WHITE,
                     );
                 }
+                self.planning.paint(ctx,&painter,screen,scale,&self.meta,&self.maps[self.layer],self.layer,&self.objects,&self.slots);
                 self.overlays.marker_scale = self.marker_scale;
                 self.overlays.paint(&painter, screen, scale, self.layer);
                 if self.aurora_visible && self.layer <= 1 {
@@ -2393,7 +2409,19 @@ impl Atlas {
                         }
                     });
                 }
-                if response.clicked() && self.placing_pin {
+                if response.clicked() && self.placing_site {
+                    if let Some(mouse)=mouse{
+                        let xz=unproject([(mouse-mid).x,(mouse-mid).y],self.center,scale);
+                        let y=map_index(&self.meta,xz[0],xz[1]).and_then(|i|self.maps[self.layer].heights.get(i)).copied().filter(|v|v.is_finite()).unwrap_or(0.);
+                        self.picked_site=Some([xz[0],y,xz[1]]);self.placing_site=false;
+                    }
+                } else if response.clicked() && self.planning.placing {
+                    if let Some(mouse)=mouse{
+                        let xz=unproject([(mouse-mid).x,(mouse-mid).y],self.center,scale);
+                        let height=map_index(&self.meta,xz[0],xz[1]).and_then(|i|self.maps[self.layer].heights.get(i)).copied().filter(|h|h.is_finite()).unwrap_or(0.);
+                        self.planning.add([xz[0],height,xz[1]]);
+                    }
+                } else if response.clicked() && self.placing_pin {
                     if let Some(mouse) = mouse {
                         let position =
                             unproject([(mouse - mid).x, (mouse - mid).y], self.center, scale);
@@ -2493,22 +2521,16 @@ impl Atlas {
                             .unwrap_or([0.0; 3]),
                     };
                     let point = screen(p[0], p[2]);
-                    painter.line_segment(
-                        [point - Vec2::new(5.0, 0.0), point + Vec2::new(5.0, 0.0)],
-                        Stroke::new(1.0_f32, Color32::WHITE),
-                    );
-                    painter.line_segment(
-                        [point - Vec2::new(0.0, 5.0), point + Vec2::new(0.0, 5.0)],
-                        Stroke::new(1.0_f32, Color32::WHITE),
-                    );
+                    let radius=6.+2.*self.marker_scale;
+                    painter.circle_stroke(point,radius,Stroke::new(4_f32,Color32::from_rgba_unmultiplied(0,12,20,220)));
+                    painter.circle_stroke(point,radius,Stroke::new(2_f32,crate::ui_polish::ACCENT));
+                    for dir in [Vec2::X,Vec2::Y] {
+                        let points=[point-dir*4.,point+dir*4.];
+                        painter.line_segment(points,Stroke::new(3_f32,Color32::BLACK));
+                        painter.line_segment(points,Stroke::new(1_f32,Color32::WHITE));
+                    }
                 }
-                painter.text(
-                    rect.left_top() + Vec2::new(14.0, 14.0),
-                    egui::Align2::LEFT_TOP,
-                    "+Z / NORTH",
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    Color32::WHITE,
-                );
+                crate::ui_polish::map_caption(&painter,rect.left_top()+Vec2::new(14.,14.),egui::Align2::LEFT_TOP,"+Z / NORTH",egui::TextStyle::Body.resolve(ui.style()));
                 let bar = 100.0 * scale;
                 if bar < rect.width() * 0.8 {
                     let a = rect.left_bottom() + Vec2::new(16.0, -25.0);
@@ -2516,13 +2538,7 @@ impl Atlas {
                         [a, a + Vec2::new(bar, 0.0)],
                         Stroke::new(2.0_f32, Color32::WHITE),
                     );
-                    painter.text(
-                        a + Vec2::new(0.0, -5.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        "100 m",
-                        egui::TextStyle::Small.resolve(ui.style()),
-                        Color32::WHITE,
-                    );
+                    crate::ui_polish::map_caption(&painter,a+Vec2::new(0.,-5.),egui::Align2::LEFT_BOTTOM,"100 m",egui::TextStyle::Small.resolve(ui.style()));
                 }
                 let coords =
                     mouse.map(|m| unproject([(m - mid).x, (m - mid).y], self.center, scale));
@@ -2559,7 +2575,7 @@ impl Atlas {
                             egui::Label::new(
                                 egui::RichText::new(format!("{}{}", self.status, depth_label))
                                     .small()
-                                    .weak(),
+                                    .color(crate::ui_polish::MUTED),
                             )
                             .truncate(),
                         );
@@ -2586,6 +2602,7 @@ impl Atlas {
 /// The selected top-level view. Keep screen state in its owning module when switching tabs.
 enum AppScreen {
     BasePlanning,
+    PlanningTools,
     Map,
     Map3d,
     Encyclopedia,
@@ -2610,6 +2627,8 @@ struct DistributionApp {
     map3d: map3d::Viewer,
     encyclopedia: encyclopedia::Encyclopedia,
     crafting: crafting::Crafting,
+    planning_tools: planning::Tools,
+    companion:companion::Dashboard,
     base_planner: base_planner::Planner,
     events: events::Events,
     text_size: f32,
@@ -2628,6 +2647,68 @@ struct DistributionApp {
     storage: storage::Settings,
 }
 impl DistributionApp {
+    fn companion_action(&mut self, action: companion::Action) {
+        match action {
+            companion::Action::Import(section) => {
+                self.open_setup(setup::Setup::section_import(section.into()))
+            }
+            companion::Action::PickSite => {
+                if let Some(atlas) = &mut self.atlas {
+                    atlas.placing_site = true;atlas.planning.placing=false;atlas.placing_pin=false;
+                    self.screen = AppScreen::Map;
+                } else {
+                    self.open_setup(setup::Setup::section_import("map".into()));
+                }
+            }
+            companion::Action::Map { tech, position } => {
+                if let Some(atlas) = &mut self.atlas {
+                    if let Some(p) = position {
+                        atlas.center = [p[0], p[2]];
+                        atlas.goto_marker = Some([p[0], p[2]]);atlas.zoom=5.;
+                        if let Some(index) = map_index(&atlas.meta, p[0], p[2]) {
+                            if let Some((layer, _)) = atlas
+                                .maps
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| *i > 0 && *i < 6)
+                                .filter_map(|(i, m)| {
+                                    let h = *m.heights.get(index)?;
+                                    h.is_finite().then_some((i, (h - p[1]).abs()))
+                                })
+                                .min_by(|a, b| a.1.total_cmp(&b.1))
+                            {
+                                atlas.layer = layer;
+                                atlas.small_caves = false;
+                                atlas.biome_step = layer.saturating_sub(1);
+                                atlas.reset_map_selection();
+                            }
+                        }
+                    }
+                    if let Some(tech)=tech{
+                        let mut available=atlas.object_counts.iter().enumerate().filter(|(_,n)|**n>0).map(|(i,_)|i).collect::<BTreeSet<_>>();
+                        for((biome,mask),count)in &atlas.global_slot_counts{if *count==0{continue}if let Some(entries)=atlas.meta.candidates.get(&biome.to_string()){for c in entries{if c.weight>0.&&1u32.checked_shl(c.slot).is_some_and(|m|mask&m!=0){available.insert(c.entity);}}}}
+                        let mut targets=BTreeSet::from([tech.clone()]);
+                        let select=|targets:&BTreeSet<String>|atlas.meta.types.iter().enumerate().filter(|(i,e)|available.contains(i)&&targets.contains(&e.tech)).map(|(i,_)|i).collect::<BTreeSet<_>>();
+                        let mut selected=select(&targets);
+                        if selected.is_empty(){targets=self.crafting.map_ingredients(&tech);selected=select(&targets);}
+                        if selected.is_empty(){self.companion.report("No imported world locations were found for this item or its ingredients.".into());return}
+                        atlas.selected=selected;atlas.filters.selected.clear();atlas.search.clear();atlas.placed=true;atlas.spawn=true;atlas.only_current_layer=false;atlas.dirty=true;
+                        if position.is_none(){atlas.center=[0.,0.];atlas.zoom=1.;}
+                    }
+                    self.screen = AppScreen::Map;
+                } else {
+                    self.open_setup(setup::Setup::section_import("map".into()));
+                }
+            }
+            companion::Action::Base { plan, replace } => {
+                match self.base_planner.load_shared(plan, replace) {
+                    Ok(()) => self.screen = AppScreen::BasePlanning,
+                    Err(e) => self.companion.report(e),
+                }
+            }
+
+        }
+    }
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let preferences = std::fs::read(setup::app_dir().join("preferences.json"))
@@ -2690,6 +2771,8 @@ impl DistributionApp {
             map3d: map3d::Viewer::new(selected_root),
             encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
             crafting: crafting::Crafting::new(data.clone(), setup::app_dir()),
+            planning_tools: Default::default(),
+            companion:Default::default(),
             base_planner: base_planner::Planner::new(data.clone(), setup::app_dir()),
             events: events::Events::new(data),
             text_size,
@@ -2904,7 +2987,9 @@ impl DistributionApp {
         let mut selected = self.selected_map_profile.clone();
         egui::TopBottomPanel::top("map_import_selector").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Map import");
+                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
+                ui.add_space(4.);
+                ui.weak("Map import");
                 let choices: Vec<_> = map_imports::available(&storage::data_dir())
                     .into_iter()
                     .filter(|s| s.id != "legacy")
@@ -2943,7 +3028,7 @@ impl DistributionApp {
     fn restart(&mut self, ctx: &egui::Context) {
         // Persist state before the replacement process reads it.
         eframe::App::on_exit(self, None);
-        match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn()) {
+        match std::env::current_exe().and_then(|exe| crate::process::command(exe).spawn()) {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(error) => self.map_error = Some(format!("Cannot restart Atlas: {error}")),
         }
@@ -2982,6 +3067,12 @@ impl DistributionApp {
             ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
             ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
             ui.add_space(16.0);
+            egui::CollapsingHeader::new("About and licenses").show(ui, |ui| {
+                ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
+                ui.label("Independent, unofficial software. Not affiliated with or endorsed by Unknown Worlds Entertainment, KRAFTON, or any game store.");
+                ui.label("No game content is bundled. Imported and exported game content is not covered by Atlas's license. Owning the game and importing locally do not themselves authorize extraction, reverse engineering, or redistribution. Use these features only where permitted by your applicable terms and law.");
+                ui.label("Provided without warranty. See LICENSE, DISCLAIMER.md and THIRD-PARTY in the application resources.");
+            });
             egui::CollapsingHeader::new("Unfinished")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -3002,6 +3093,7 @@ impl DistributionApp {
             .clicked()
         {
             self.show_setup = false;
+            if self.screen!=AppScreen::Map{if let Some(atlas)=&mut self.atlas{atlas.placing_site=false;}}
         }
     }
     fn tabs(&mut self, ctx: &egui::Context) {
@@ -3036,11 +3128,13 @@ impl DistributionApp {
                         self.navigation_tab(ui, AppScreen::Encyclopedia, "Encyclopedia");
                         self.navigation_tab(ui, AppScreen::Crafting, "Crafting");
                         self.navigation_tab(ui, AppScreen::BasePlanning, "Base Planning");
+                        self.navigation_tab(ui, AppScreen::PlanningTools, "Tools");
                         self.navigation_tab(ui, AppScreen::Events, "Events");
                     });
                 });
             });
         });
+        if previous == AppScreen::Encyclopedia && self.screen != previous {self.encyclopedia.stop_audio();}
         if previous == AppScreen::Events && self.screen != previous {
             self.events.stop_audio();
         }
@@ -3048,6 +3142,22 @@ impl DistributionApp {
 }
 impl eframe::App for DistributionApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(all(debug_assertions,feature="game-data-tests"))]
+        if let Some(path)=std::env::var_os("ATLAS_REVIEW_STATE"){
+            if let Ok(bytes)=std::fs::read(path){if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&bytes){
+                self.show_setup=false;
+                let id=value["entry"].as_str().unwrap_or("");
+                match value["screen"].as_str().unwrap_or("tools") {
+                    "encyclopedia"=>{self.screen=AppScreen::Encyclopedia;self.encyclopedia.review_select(id);},
+                    "events"=>{self.screen=AppScreen::Events;self.events.review_select(id);},
+                    "crafting"=>{self.screen=AppScreen::Crafting;self.crafting.review_select(id);},
+                    "base"=>{self.screen=AppScreen::BasePlanning;},
+                    "map"=>{self.screen=AppScreen::Map;if let Some(atlas)=&mut self.atlas {if atlas.pick.is_none(){atlas.pick=atlas.objects.iter().position(|o|atlas.meta.types[o.entity].tech==id).map(Pick::Object);}}},
+                    _=>{self.screen=AppScreen::PlanningTools;self.companion.review_state(&value,ctx,self.atlas.as_ref(),self.saves.snapshot.as_deref());}
+                }
+            }}ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+
         if !self.map3d.background_export_ui(ctx)
             && let Some(atlas) = &mut self.atlas
             && self.map3d.export_ui(ctx, frame, atlas)
@@ -3064,6 +3174,7 @@ impl eframe::App for DistributionApp {
             atlas.set_save(self.saves.snapshot.clone());
         }
         self.events.save = self.saves.snapshot.clone();
+        self.crafting.snapshot = self.saves.snapshot.clone();
         if self.screen == AppScreen::Map3d && !self.unfinished.map_3d {
             self.screen = AppScreen::Map;
         }
@@ -3116,6 +3227,9 @@ impl eframe::App for DistributionApp {
         }
         self.encyclopedia.display = self.display;
         self.events.display = self.display;
+        if let Some(position)=self.atlas.as_mut().and_then(|a|a.picked_site.take()){
+            self.companion.add_site(position);self.screen=AppScreen::PlanningTools;
+        }
         match self.screen {
             AppScreen::BasePlanning => {
                 if self.base_planner.ui(ctx, frame) {
@@ -3200,6 +3314,29 @@ impl eframe::App for DistributionApp {
                     self.open_setup(setup::Setup::encyclopedia_import());
                 }
             }
+            AppScreen::PlanningTools => {
+                self.companion.sidebar(ctx);
+                if !matches!(self.companion.view,companion::View::Blueprints|companion::View::Fuel){
+                    let share=(self.companion.view==companion::View::Sharing).then(||companion::ShareInput{
+                        base:self.base_planner.share_plan(),
+                    });
+                    if let Some(action)=self.companion.ui(ctx,&storage::data_dir(),self.saves.snapshot.as_deref(),self.atlas.as_ref(),share){self.companion_action(action);}
+                }else{
+                let base_load=self.base_planner.summary().consumption;
+                if let Some(action)=self.planning_tools.ui(ctx,&storage::data_dir(),self.saves.snapshot.as_deref(),base_load,if self.companion.view==companion::View::Fuel{planning::ToolPage::Fuel}else{planning::ToolPage::Blueprints}){match action{
+                    planning::Action::Import=>self.open_setup(setup::Setup::section_import("planning".into())),
+                    planning::Action::Map(tech)=>{
+                        if let Some(atlas)=&mut self.atlas{
+                            let prefab=tech.strip_prefix("site:").and_then(|id|atlas.overlays.sites.iter().enumerate().find(|(_,site)|site.id==id)).map(|(index,site)|{
+                                atlas.center=[site.position_xyz[0],site.position_xyz[2]];atlas.pick=Some(Pick::Site(index));site.prefab.clone()
+                            });
+                            atlas.selected=atlas.meta.types.iter().enumerate().filter(|(_,e)|prefab.as_ref().map(|p|e.prefab==*p).unwrap_or(e.tech==tech)).map(|(i,_)|i).collect();
+                            atlas.placed=true;atlas.spawn=true;atlas.only_current_layer=false;atlas.dirty=true;self.screen=AppScreen::Map;
+                        }else{self.open_setup(setup::Setup::section_import("map".into()));}
+                    },
+                }}
+            }
+            }
             AppScreen::Crafting => {
                 if self.crafting.ui(ctx) {
                     self.open_setup(setup::Setup::crafting_import());
@@ -3269,17 +3406,24 @@ fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some("--atlas-export-worker") {
         return map3d::run_export_worker(std::env::args_os().nth(2).map(std::path::PathBuf::from));
     }
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1450.0, 930.0])
+        .with_min_inner_size([1050.0, 680.0]);
+    // macOS obtains the Dock icon from CFBundleIconFile (Atlas.icns).
+    // An explicit empty icon suppresses eframe's default-icon fallback while
+    // leaving the native bundle icon untouched (omitting it uses the egui logo).
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
+    #[cfg(not(target_os = "macos"))]
+    let viewport = viewport.with_icon(egui::IconData {
+        rgba: include_bytes!("../assets/atlas-icon.rgba").to_vec(),
+        width: 256,
+        height: 256,
+    });
     eframe::run_native(
         "Atlas",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_icon(egui::IconData {
-                    rgba: include_bytes!("../assets/atlas-icon.rgba").to_vec(),
-                    width: 256,
-                    height: 256,
-                })
-                .with_inner_size([1450.0, 930.0])
-                .with_min_inner_size([1050.0, 680.0]),
+            viewport,
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(DistributionApp::new(cc)))),
@@ -3564,6 +3708,8 @@ mod interface_tests {
             encyclopedia: encyclopedia::Encyclopedia::new(
                 std::env::temp_dir().join("atlas-no-encyclopedia"),
             ),
+            planning_tools: Default::default(),
+            companion:Default::default(),
             crafting: crafting::Crafting::new(
                 std::env::temp_dir().join("atlas-no-crafting"),
                 std::env::temp_dir().join("atlas-crafting-test-state"),
