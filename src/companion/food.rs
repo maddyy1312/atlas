@@ -92,7 +92,7 @@ impl Dashboard {
                                                     food.decay_rate,
                                                     food.decomposes.unwrap_or(true),
                                                     self.age * 60.,
-                                                    data.guide.survival["decay_floor"].as_f64(),
+                                                    data.guide.survival.decay_floor,
                                                 )
                                             };
                                             let f = at_age(food.food);
@@ -261,7 +261,7 @@ impl Dashboard {
                                                     food.decay_rate,
                                                     true,
                                                     seconds,
-                                                    data.guide.survival["decay_floor"].as_f64(),
+                                                    data.guide.survival.decay_floor,
                                                 );
                                                 ui.colored_label(
                                                     if value.is_some_and(|v| v < 0.) {
@@ -293,7 +293,7 @@ impl Dashboard {
         });
     }
     fn meal_summary(&mut self, ui: &mut egui::Ui, data: &Knowledge, save: Option<&Value>) {
-        let floor = data.guide.survival["decay_floor"].as_f64();
+        let floor = data.guide.survival.decay_floor;
         let mut food = 0.;
         let mut water = 0.;
         let mut unknown = false;
@@ -351,14 +351,14 @@ impl Dashboard {
             for (label, rate, packed, starting, color) in [
                 (
                     "Food",
-                    data.guide.survival["food_per_second"].as_f64(),
+                    data.guide.survival.food_per_second,
                     food,
                     self.starting_food,
                     GREEN,
                 ),
                 (
                     "Water",
-                    data.guide.survival["water_per_second"].as_f64(),
+                    data.guide.survival.water_per_second,
                     water,
                     self.starting_water,
                     ACCENT,

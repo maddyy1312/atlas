@@ -10,6 +10,25 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+/// The imported schema permits additional fields; UI consumers use these typed inputs.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct BlueprintRoute {
+    pub kind: String,
+    pub tech: String,
+    pub count: Option<u64>,
+    pub seconds: Option<f64>,
+    pub name: Option<String>,
+    pub id: String,
+    pub requires: Vec<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ScannerRules {
+    pub range: Option<[f64; 3]>,
+    pub interval: Option<[f64; 3]>,
+    pub upgrade_slots: Option<u64>,
+}
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -17,8 +36,8 @@ pub struct Data {
     pub tech_ids: BTreeMap<String, u64>,
     pub names: BTreeMap<String, String>,
     pub default_blueprints: Vec<String>,
-    pub blueprints: BTreeMap<String, Vec<Value>>,
-    pub scanner: Value,
+    pub blueprints: BTreeMap<String, Vec<BlueprintRoute>>,
+    pub scanner: ScannerRules,
     pub fuels: BTreeMap<String, BTreeMap<String, f64>>,
     pub reactor_rates: BTreeMap<String, Option<f64>>,
     pub day: Value,
@@ -91,11 +110,11 @@ impl Data {
             .unwrap_or(0)
     }
     pub fn scan_rules(&self, range: u32, speed: u32) -> Option<(f32, f32)> {
-        let r = self.scanner["range"].as_array()?;
-        let s = self.scanner["interval"].as_array()?;
+        let r = self.scanner.range?;
+        let s = self.scanner.interval?;
         Some((
-            (r[1].as_f64()? + range as f64 * r[2].as_f64()?).min(r[0].as_f64()?) as f32,
-            (s[1].as_f64()? - speed as f64 * s[2].as_f64()?).max(s[0].as_f64()?) as f32,
+            (r[1] + range as f64 * r[2]).min(r[0]) as f32,
+            (s[1] - speed as f64 * s[2]).max(s[0]) as f32,
         ))
     }
     pub fn base_temperature(&self, biome: &str) -> Option<f32> {
@@ -384,9 +403,9 @@ impl Tools {
                 );
                 ui.add_space(10.);
                 if let Some(routes) = routes {
-                    for route in routes.iter().filter(|r| r["kind"] == "scan") {
-                        let source = route["tech"].as_str().unwrap_or("");
-                        let required = route["count"].as_u64().unwrap_or(1).max(1);
+                    for route in routes.iter().filter(|r| r.kind == "scan") {
+                        let source = route.tech.as_str();
+                        let required = route.count.unwrap_or(1).max(1);
                         let done = if known {
                             required
                         } else {
@@ -614,15 +633,15 @@ fn blueprint_ui(
                 ui.weak("Alternative unlock routes:");
             }
             for route in routes {
-                match route["kind"].as_str().unwrap_or("") {
+                match route.kind.as_str() {
                     "scan" => {
-                        let source = route["tech"].as_str().unwrap_or("");
-                        let required = route["count"].as_u64().unwrap_or(1);
+                        let source = route.tech.as_str();
+                        let required = route.count.unwrap_or(1);
                         let done = data.scanned(save, source, tech).min(required);
                         ui.label(format!(
                             "Scan {} · {done}/{required} · {:.1}s per scan",
                             data.name(source),
-                            route["seconds"].as_f64().unwrap_or(0.)
+                            route.seconds.unwrap_or(0.)
                         ));
                         if ui
                             .button(format!("Find {} on map", data.name(source)))
@@ -632,7 +651,7 @@ fn blueprint_ui(
                         }
                     }
                     "analysis" => {
-                        let source = route["tech"].as_str().unwrap_or("");
+                        let source = route.tech.as_str();
                         ui.label(format!("Acquire / analyse {}", data.name(source)));
                         if ui.button(format!("Find {}", data.name(source))).clicked() {
                             *action = Some(Action::Map(source.into()));
@@ -641,35 +660,31 @@ fn blueprint_ui(
                     "location" => {
                         ui.label(format!(
                             "Find data box: {}",
-                            route["name"].as_str().unwrap_or("Data box")
+                            route.name.as_deref().unwrap_or("Data box")
                         ));
                         if ui.button("Show data box on map").clicked() {
                             *action = Some(Action::Map(format!(
                                 "site:{}",
-                                route["id"].as_str().unwrap_or("")
+                                route.id.as_str()
                             )));
                         }
                     }
                     "event" => {
                         ui.label(format!(
                             "Event / radio: {}",
-                            route["name"].as_str().unwrap_or("Unknown")
+                            route.name.as_deref().unwrap_or("Unknown")
                         ));
                         if let Some(s) = save {
                             ui.weak(crate::saves::event_status(
                                 s,
-                                route["id"].as_str().unwrap_or(""),
+                                route.id.as_str(),
                             ));
                         }
                     }
                     "compound" => {
                         ui.label("Unlock all prerequisites:");
-                        if let Some(required) = route["requires"].as_array() {
-                            for entry in required {
-                                if let Some(name) = entry.as_str() {
-                                    blueprint_ui(ui, data, save, name, seen, action);
-                                }
-                            }
+                        for name in &route.requires {
+                            blueprint_ui(ui, data, save, name, seen, action);
                         }
                     }
                     _ => {}
@@ -743,7 +758,7 @@ impl MapTools {
    egui::ComboBox::from_id_salt("scanner-target").selected_text(if self.target.is_empty(){"Select resource / object"}else{data.name(&self.target)}).show_ui(ui,|ui|{
     for tech in meta.types.iter().map(|e|&e.tech).filter(|t|!t.is_empty()).collect::<BTreeSet<_>>(){if ui.selectable_value(&mut self.target,tech.clone(),data.name(tech)).changed(){self.dirty=true;}}
    });
-   let capacity=data.scanner["upgrade_slots"].as_u64().unwrap_or(0).min(100) as u32;
+   let capacity=data.scanner.upgrade_slots.unwrap_or(0).min(100) as u32;
    if capacity==0{ui.weak("Reimport Planning rules to read upgrade capacity.");}
    let mut remove=None;
    for (i,scanner) in self.scanners.iter_mut().enumerate(){ui.push_id(i,|ui|{
@@ -1036,6 +1051,17 @@ impl PowerSimulation {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn typed_imports_preserve_missing_rules_and_unknown_routes() {
+        let data: Data = serde_json::from_value(serde_json::json!({
+            "blueprints": {"Part": [{"kind": "future-route", "future_field": true}]},
+            "scanner": {"range": null}
+        })).unwrap();
+        assert_eq!(data.blueprints["Part"][0].kind, "future-route");
+        assert!(data.blueprints["Part"][0].count.is_none());
+        assert!(data.scan_rules(0, 0).is_none());
+        assert!(serde_json::from_value::<Data>(serde_json::json!({"scanner":{"range":[1,2]}})).is_err());
+    }
     #[test]
     fn unlocks_scan_progress_and_temperature_follow_imported_rules() {
         let data:Data=serde_json::from_value(json!({"tech_ids":{"Part":7,"Fragment":9},"default_blueprints":["Free"],"scanner":{"range":[90,30,20],"interval":[2,12,3]},"temperature":{"biomes":{"cave":11,"cavehot":42},"depth":[{"time":0,"value":0,"inSlope":0,"outSlope":0},{"time":100,"value":10,"inSlope":0,"outSlope":0}]}})).unwrap();

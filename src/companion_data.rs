@@ -36,13 +36,21 @@ pub struct Resource {
     pub rule: String,
     pub statistics: std::collections::BTreeMap<String, Value>,
 }
+/// Missing extracted rates remain unknown rather than becoming zero.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct SurvivalRules {
+    pub food_per_second: Option<f64>,
+    pub water_per_second: Option<f64>,
+    pub decay_floor: Option<f64>,
+}
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Guide {
     pub schema_version: u32,
     pub foods: Vec<Food>,
     pub resources: Vec<Resource>,
-    pub survival: Value,
+    pub survival: SurvivalRules,
     pub coverage: Value,
 }
 #[derive(Default)]
@@ -201,6 +209,13 @@ pub fn pretty(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_survival_rates_remain_unknown() {
+        let guide: Guide = serde_json::from_value(serde_json::json!({"survival":{"decay_floor":-25,"future_rate":1}})).unwrap();
+        assert_eq!(guide.survival.decay_floor, Some(-25.));
+        assert!(guide.survival.food_per_second.is_none());
+        assert!(guide.survival.water_per_second.is_none());
+    }
     #[test]
     fn unavailable_food_fields_are_not_a_broken_document() {
         let guide:Guide=serde_json::from_value(serde_json::json!({"schema_version":1,"foods":[{"tech":"Water","name":"Water","plant_tech":null,"food":0,"water":20,"growth_seconds":null,"harvest_count":null}]})).unwrap();
