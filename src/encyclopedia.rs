@@ -55,6 +55,15 @@ enum Node {
     Entry(usize),
 }
 
+struct SearchText {
+    fields: Vec<String>,
+    unused: bool,
+    reference: bool,
+}
+struct SearchMatches {
+    pda: Vec<bool>,
+    reference: Vec<bool>,
+}
 pub struct Encyclopedia {
     data_dir: PathBuf,
     pub save: Option<std::sync::Arc<serde_json::Value>>,
@@ -68,6 +77,8 @@ pub struct Encyclopedia {
     audio: HashMap<String, Vec<crate::audio::Track>>,
     player: crate::audio::Player,
     last_query: String,
+    search_index: Vec<SearchText>,
+    search_cache: Option<(String, bool, std::sync::Arc<SearchMatches>)>,
     saved_open: Option<HashSet<usize>>,
     error: Option<String>,
     image: Option<(String, Result<egui::TextureHandle, String>)>,
@@ -91,6 +102,8 @@ impl Encyclopedia {
             audio: HashMap::new(),
             player: Default::default(),
             last_query: String::new(),
+            search_index: vec![],
+            search_cache: None,
             saved_open: None,
             error: None,
             image: None,
@@ -119,6 +132,8 @@ impl Encyclopedia {
         self.player.stop();
         self.audio = load_entry_audio(&self.data_dir);
         self.entries.clear();
+        self.search_index.clear();
+        self.search_cache = None;
         self.tree.clear();
         self.selected = None;
         self.image = None;
@@ -142,10 +157,46 @@ impl Encyclopedia {
                 };
                 self.tree = build_tree(&doc.entries);
                 self.entries = doc.entries;
+                self.rebuild_search_index();
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
         }
+    }
+    fn rebuild_search_index(&mut self) {
+        self.search_index = self
+            .entries
+            .iter()
+            .map(|entry| SearchText {
+                fields: search_fields(entry),
+                unused: entry_is_unused(entry),
+                reference: entry.id.starts_with("tech:"),
+            })
+            .collect();
+        self.search_cache = None;
+    }
+    fn search_results(&mut self, query: &str) -> std::sync::Arc<SearchMatches> {
+        if self.search_index.len() != self.entries.len() {
+            self.rebuild_search_index();
+        }
+        if let Some((previous, unused, matches)) = &self.search_cache {
+            if previous == query && *unused == self.show_unused {
+                return matches.clone();
+            }
+        }
+        let mut matches = SearchMatches {
+            pda: Vec::with_capacity(self.entries.len()),
+            reference: Vec::with_capacity(self.entries.len()),
+        };
+        for row in &self.search_index {
+            let visible = (self.show_unused || !row.unused)
+                && (query.is_empty() || row.fields.iter().any(|field| field.contains(query)));
+            matches.pda.push(visible && !row.reference);
+            matches.reference.push(visible && row.reference);
+        }
+        let matches = std::sync::Arc::new(matches);
+        self.search_cache = Some((query.to_owned(), self.show_unused, matches.clone()));
+        matches
     }
     /// Returns true when the user requests extraction from their installation.
     #[cfg(test)]
@@ -194,13 +245,7 @@ impl Encyclopedia {
             self.player.stop();
         }
         let previous_selection = self.selected;
-        let matches: Vec<bool> = self
-            .entries
-            .iter()
-            .map(|entry| {
-                (self.show_unused || !entry_is_unused(entry)) && matches_query(entry, &query)
-            })
-            .collect();
+        let matches = self.search_results(&query);
         egui::SidePanel::left("encyclopedia_sidebar")
             .default_width(310.0)
             .width_range(220.0..=480.0)
@@ -227,16 +272,8 @@ impl Encyclopedia {
                 });
                 ui.checkbox(&mut self.show_unused, "Show unused entries");
                 ui.separator();
-                let pda_matches: Vec<bool> = matches
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| *m && !self.entries[i].id.starts_with("tech:"))
-                    .collect();
-                let reference_matches: Vec<bool> = matches
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| *m && self.entries[i].id.starts_with("tech:"))
-                    .collect();
+                let pda_matches = &matches.pda;
+                let reference_matches = &matches.reference;
                 let max_height = (ui.available_height() * 0.6).max(100.0);
                 egui::CollapsingHeader::new("PDA Entries")
                     .id_salt("encyclopedia_pda_panel")
@@ -618,6 +655,33 @@ fn load_entry_audio(root: &Path) -> HashMap<String, Vec<crate::audio::Track>> {
     result.retain(|_, tracks| !tracks.is_empty());
     result
 }
+fn search_fields(entry: &Entry) -> Vec<String> {
+    let mut fields = vec![
+        entry.title.to_lowercase(),
+        plain_text(&entry.body).to_lowercase(),
+    ];
+    fields.extend(
+        entry
+            .category
+            .iter()
+            .chain(&entry.details.techtypes)
+            .map(|s| s.to_lowercase()),
+    );
+    for item in &entry.details.acquisition {
+        fields.push(item.method.to_lowercase());
+        fields.push(item.description.to_lowercase());
+    }
+    for section in &entry.details.sections {
+        fields.push(section.title.to_lowercase());
+        for row in &section.rows {
+            fields.push(row.label.to_lowercase());
+            fields.push(row.value.to_lowercase());
+        }
+        fields.extend(section.notes.iter().map(|note| note.text.to_lowercase()));
+    }
+    fields
+}
+#[cfg(test)]
 fn matches_query(entry: &Entry, query: &str) -> bool {
     let contains = |value: &str| value.to_lowercase().contains(query);
     query.is_empty()
@@ -1101,6 +1165,55 @@ mod tests {
         }
     }
     #[test]
+    fn imported_search_benchmark_when_requested() {
+        let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(PathBuf::from) else {
+            return;
+        };
+        let mut app = Encyclopedia::new(root);
+        assert!(app.error.is_none());
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(
+                app.entries
+                    .iter()
+                    .filter(|e| matches_query(e, "fish"))
+                    .count(),
+            );
+        }
+        let baseline = start.elapsed().as_secs_f64() * 1e6 / 100.;
+        app.search_results("fish");
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(app.search_results("fish"));
+        }
+        println!(
+            "encyclopedia search: uncached {baseline:.3} us/call; cached {:.3} us/call",
+            start.elapsed().as_secs_f64() * 1e6 / 1000.
+        );
+    }
+    #[test]
+    fn search_index_matches_original_predicates_and_reuses_results() {
+        let mut app = Encyclopedia::new(std::env::temp_dir().join("atlas-no-search-inputs"));
+        app.entries = vec![
+            entry("Fish", &["Life"]),
+            entry("tech:Knife", &["Game reference", "Tools"]),
+            entry("REMOVED", &[]),
+        ];
+        app.rebuild_search_index();
+        for unused in [false, true] {
+            app.show_unused = unused;
+            for query in ["", "fish", "tools", "removed", "absent"] {
+                let a = app.search_results(query);
+                let b = app.search_results(query);
+                assert!(std::sync::Arc::ptr_eq(&a, &b));
+                for (i, e) in app.entries.iter().enumerate() {
+                    let expected = (unused || !entry_is_unused(e)) && matches_query(e, query);
+                    assert_eq!(a.pda[i] || a.reference[i], expected);
+                }
+            }
+        }
+    }
+    #[test]
     fn unused_filter_preserves_real_corruption_text_and_unknown_routes() {
         let mut valid = entry("Valid", &["Technical"]);
         valid.body = "The transmission was corrupted, but some data remains.".into();
@@ -1124,6 +1237,7 @@ mod tests {
         app.error = None;
         app.entries = vec![entry("Normal", &[]), entry("REMOVED", &[])];
         app.tree = build_tree(&app.entries);
+        app.rebuild_search_index();
         render(&mut app, &ctx, vec![]);
         let out = render(&mut app, &ctx, vec![]);
         assert!(labels(&out).iter().any(|(t, _)| t == "Normal"));
@@ -1148,6 +1262,7 @@ mod tests {
         app.error = None;
         app.entries = vec![entry("pda-log", &[])];
         app.tree = build_tree(&app.entries);
+        app.rebuild_search_index();
         app.selected = Some(0);
         let ctx = egui::Context::default();
         let out = render(&mut app, &ctx, vec![]);
@@ -1185,6 +1300,7 @@ mod tests {
             entry("tech:Knife", &["Game reference", "Tools"]),
         ];
         app.tree = build_tree(&app.entries);
+        app.rebuild_search_index();
         render(&mut app, &ctx, vec![]);
         let out = render(&mut app, &ctx, vec![]);
         let text = labels(&out);

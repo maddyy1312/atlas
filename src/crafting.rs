@@ -1,13 +1,14 @@
 //! Crafting screen: item selection, icon caching, and two views of one material plan.
 use crate::crafting_model::{Catalog, Item, Node, Plan};
 use eframe::egui::{self, Color32, RichText};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
+mod cache;
 const CYAN: Color32 = Color32::from_rgb(73, 218, 225);
 const MUTED: Color32 = Color32::from_rgb(143, 172, 192);
 #[derive(Default)]
 struct CategoryNode {
     children: std::collections::BTreeMap<String, CategoryNode>,
-    items: Vec<Item>,
+    items: Vec<Arc<Item>>,
 }
 // Preserve the imported game menu hierarchy rather than deriving categories from item names.
 fn category_path(item: &Item) -> Vec<&str> {
@@ -50,6 +51,11 @@ pub struct Crafting {
     player_stock: bool,
     storage_stock: bool,
     stock_key: (usize, bool, bool),
+    stock_source: Option<Arc<serde_json::Value>>,
+    stock_revision: u64,
+    browse: cache::BrowseIndex,
+    calculation: cache::CalculationCache,
+    checklist: cache::ChecklistCache,
     stock: std::collections::BTreeMap<String, u64>,
     stock_locations: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
     data_dir: PathBuf,
@@ -111,6 +117,11 @@ impl Crafting {
             player_stock: true,
             storage_stock: true,
             stock_key: (0, false, false),
+            stock_source: None,
+            stock_revision: 0,
+            browse: Default::default(),
+            calculation: Default::default(),
+            checklist: Default::default(),
             stock: Default::default(),
             stock_locations: Default::default(),
             data_dir,
@@ -145,11 +156,15 @@ impl Crafting {
     pub fn reload(&mut self) {
         self.icons.clear();
         self.stock_key = (0, false, false);
+        self.stock_source = None;
+        self.calculation = Default::default();
+        self.checklist = Default::default();
         match std::fs::read_to_string(self.data_dir.join("recipes.json"))
             .map_err(|e| e.to_string())
             .and_then(|s| Catalog::parse(&s))
         {
             Ok(catalog) => {
+                self.browse = cache::BrowseIndex::new(&catalog);
                 self.catalog = catalog;
                 self.error = None;
                 self.plan.selected.retain(|id, quantity| {
@@ -248,7 +263,7 @@ impl Crafting {
         }
     }
     fn check_item(&mut self, ui: &mut egui::Ui, id: &str, label: &str) {
-        let mut checked = self.catalog.checked_items(&self.plan).contains(id);
+        let mut checked = self.checklist.checked.contains(id);
         ui.horizontal(|ui| {
             let text = RichText::new(label).color(if checked {
                 MUTED
@@ -262,12 +277,13 @@ impl Crafting {
                 .changed()
             {
                 self.catalog.set_checked(&mut self.plan, id, checked);
+                self.checklist.refresh(&self.catalog, &self.plan);
             }
         });
     }
 
     fn tree(&mut self, ui: &mut egui::Ui, node: &Node, path: String, root: bool) {
-        let item = self.catalog.items[&node.id].clone();
+        let item = self.browse.by_id[&node.id].clone();
         if node.children.is_empty() {
             ui.horizontal(|ui| {
                 if root {
@@ -357,6 +373,7 @@ impl Crafting {
             });
             return import;
         }
+        self.checklist.refresh(&self.catalog, &self.plan);
         let mut import_icons = false;
         let key = (
             self.snapshot
@@ -379,6 +396,8 @@ impl Crafting {
                     )
                 })
                 .unwrap_or_default();
+            self.stock_source = self.snapshot.clone();
+            self.stock_revision = self.stock_revision.wrapping_add(1);
             self.stock_key = key;
         }
         egui::SidePanel::left("catalog")
@@ -416,23 +435,8 @@ impl Crafting {
                 ui.checkbox(&mut self.selected_only, "Show selected only");
                 ui.checkbox(&mut self.show_legacy, "Show legacy recipes");
                 let query = self.search.to_lowercase();
-                let mut items: Vec<_> = self
-                    .catalog
-                    .items
-                    .values()
-                    .filter(|i| {
-                        (!i.legacy
-                            || self.show_legacy
-                            || self.plan.selected.get(&i.id).copied().unwrap_or(0) > 0)
-                            && (i.name.to_lowercase().contains(&query)
-                                || i.category.to_lowercase().contains(&query)
-                                || category_path(i).join(" ").to_lowercase().contains(&query))
-                            && (!self.selected_only
-                                || self.plan.selected.get(&i.id).copied().unwrap_or(0) > 0)
-                    })
-                    .cloned()
-                    .collect();
-                items.sort_by(|a, b| a.name.cmp(&b.name));
+                let browse=self.browse.filter(&self.plan,query.clone(),self.show_legacy,self.selected_only);
+                let items=&browse.items;
                 ui.label(
                     RichText::new(format!(
                         "{} items   ·   Set quantity to add to your plan",
@@ -449,15 +453,7 @@ impl Crafting {
                             ui.label("No matching items.");
                         }
                         if self.categories {
-                            let mut tree = CategoryNode::default();
-                            for item in items {
-                                let mut branch = &mut tree;
-                                for part in category_path(&item) {
-                                    branch = branch.children.entry(part.into()).or_default();
-                                }
-                                branch.items.push(item);
-                            }
-                            self.category_tree(ui, &tree, "categories", !query.is_empty());
+                            self.category_tree(ui,&browse.tree,"categories",!query.is_empty());
                         } else {
                             for item in items {
                                 self.item_row(ui, &item);
@@ -468,9 +464,11 @@ impl Crafting {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(14.0);
             let use_stock=self.use_inventory&&self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
-            let nodes: Vec<_> = if use_stock{
-                match self.catalog.with_inventory(&self.plan,&self.stock){Ok(nodes)=>nodes,Err(error)=>{ui.colored_label(Color32::LIGHT_RED,error);vec![]}}
-            }else{match self.catalog.with_inventory(&self.plan, &std::collections::BTreeMap::new()) { Ok(nodes) => nodes, Err(error) => { ui.colored_label(Color32::LIGHT_RED, error); vec![] } }};
+            self.checklist.refresh(&self.catalog,&self.plan);
+            let calculation=match self.calculation.get(&self.catalog,&self.plan,&self.stock,self.stock_revision,use_stock) {
+                Ok(value)=>value,Err(error)=>{ui.colored_label(Color32::LIGHT_RED,error);return;}
+            };
+            let nodes=&calculation.nodes;
             if use_stock{
                 ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
                 ui.collapsing("Available supplies and storage locations",|ui|{
@@ -490,12 +488,12 @@ impl Crafting {
                 if nodes.is_empty() { ui.label(if use_stock&&!self.plan.selected.is_empty(){"Selected items are already available in the selected inventories."}else{"Choose items on the left to see their ingredients and raw materials."}); }
                 else if self.totals {
                     ui.label(RichText::new("Checking an item completes its ingredients in both views.").color(MUTED));
-                    let levels = self.catalog.remaining_levels(&nodes);
+                    let levels = &calculation.levels;
                     let highest_step = levels.keys().next_back().copied().unwrap_or(0);
-                    for (step, entries) in levels.into_iter().rev() {
+                    for (step, entries) in levels.iter().rev() {
                         let indent = (highest_step - step) as f32 * 24.0;
                         for (id, quantity) in entries {
-                            let name = self.catalog.items[&id].name.clone();
+                            let name = self.catalog.items[id].name.clone();
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 if indent > 0.0 { ui.add_space(indent); }
@@ -503,9 +501,9 @@ impl Crafting {
                             });
                         }
                     }
-                    if ui.button("Clear checklist").clicked() { self.plan.gathered.clear(); }
+                    if ui.button("Clear checklist").clicked() { self.plan.gathered.clear(); self.checklist.refresh(&self.catalog,&self.plan); }
                 } else {
-                    for node in &nodes {
+                    for node in nodes {
                         crate::ui_polish::card(ui, |ui| { self.tree(ui, node, node.id.clone(), true); });
                     }
                 }
