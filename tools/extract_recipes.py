@@ -67,6 +67,7 @@ def extract(tech_data, enum_path, craft_data, language):
                            output=recipe['output'] if recipe else 1,
                            ingredients=[dict(item=ident(child), quantity=amount) for child, amount in recipe['ingredients']] if recipe else [],
                            linked_items=[lang.get(child, child) for child in recipe['linked']] if recipe else [],
+                           linked_item_ids=[ident(child) for child in recipe['linked']] if recipe else [],
                            legacy=bool(recipe and (name not in categories or name in blacklist))))
     counts = Counter(item['name'].casefold() for item in result)
     # Keep meaningful current variants, but disambiguate duplicate deprecated forms.

@@ -128,15 +128,7 @@ impl Crafting {
         }
     }
     pub fn save(&self) {
-        if let Some(parent) = self.state_file.parent()
-            && let Ok(bytes) = serde_json::to_vec_pretty(&self.plan)
-            && std::fs::create_dir_all(parent).is_ok()
-        {
-            let temporary = self.state_file.with_extension("json.tmp");
-            if std::fs::write(&temporary, bytes).is_ok() {
-                let _ = std::fs::rename(temporary, &self.state_file);
-            }
-        }
+        crate::persistence::save(&self.state_file, &self.plan);
     }
     fn icon(&mut self, ui: &mut egui::Ui, name: Option<&str>, size: f32) {
         if !self.show_icons {
@@ -399,7 +391,7 @@ impl Crafting {
             let use_stock=self.use_inventory&&self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
             let nodes: Vec<_> = if use_stock{
                 match self.catalog.with_inventory(&self.plan,&self.stock){Ok(nodes)=>nodes,Err(error)=>{ui.colored_label(Color32::LIGHT_RED,error);vec![]}}
-            }else{self.plan.selected.iter().filter_map(|(id,q)| self.catalog.expand(id,*q).ok()).collect()};
+            }else{match self.catalog.with_inventory(&self.plan, &std::collections::BTreeMap::new()) { Ok(nodes) => nodes, Err(error) => { ui.colored_label(Color32::LIGHT_RED, error); vec![] } }};
             if use_stock{
                 ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
                 ui.collapsing("Available supplies and storage locations",|ui|{
@@ -530,6 +522,7 @@ mod tests {
             output: 1,
             ingredients: vec![],
             linked_items: vec![],
+            linked_item_ids: vec![],
             legacy: false,
         };
         assert_eq!(

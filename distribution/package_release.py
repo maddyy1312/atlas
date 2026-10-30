@@ -33,7 +33,7 @@ DATA_FILES = {
  'small-cave-surface-groups.bin','small-cave-surface-ceilings.bin',
 }
 BINARY_SENTINELS = [b'"slot_biomes": {', b'"candidates": {', b'"original_name": "Rudimentary Tablet"', b'CellsCache/baked-batch-cells-11-13-14.bin']
-EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models','base-planner-models','.release-tools'}
+EXCLUDE_PARTS = {'__pycache__','.git','obj','bin','published','outputs','artefacts','work','evidence','data','target','.venv','encyclopedia-textures','encyclopedia-models','encyclopedia-images','crafting-icons','event-audio','mesh3d','terrain-colours','map-imports','map-import-work','aurora-models','base-models','object-models','base-planner-models','.release-tools'}
 
 def audit_tree(root, executable=None):
     errors=[]; files=[]

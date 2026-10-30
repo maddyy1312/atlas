@@ -8,6 +8,7 @@
 
 mod resource_estimates;
 mod process;
+mod persistence;
 mod planning;
 mod companion;
 mod companion_data;
@@ -1487,19 +1488,8 @@ impl Atlas {
 impl eframe::App for Atlas {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         if let Some(path) = state_path() {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(bytes) = serde_json::to_vec_pretty(&self.pins) {
-                let _ = std::fs::write(path.with_file_name("markers.json"), bytes);
-            }
-        }
-        if let Some(path) = state_path()
-            && let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-            && let Ok(bytes) = serde_json::to_vec(&self.visited)
-        {
-            let _ = std::fs::write(path, bytes);
+            persistence::save(&path.with_file_name("markers.json"), &self.pins);
+            persistence::save(&path, &self.visited);
         }
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -3362,12 +3352,8 @@ impl eframe::App for DistributionApp {
             setup.cancel();
         }
         self.crafting.save();
-        let _ = std::fs::create_dir_all(setup::app_dir());
-        if let Ok(bytes) = serde_json::to_vec_pretty(
-            &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
-        ) {
-            let _ = std::fs::write(setup::app_dir().join("preferences.json"), bytes);
-        }
+        persistence::save(&setup::app_dir().join("preferences.json"), &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}));
+        persistence::report_errors();
     }
 }
 // Centralize font sizes and secondary text contrast so tabs share the same preferences.

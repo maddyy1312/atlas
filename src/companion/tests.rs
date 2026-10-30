@@ -53,6 +53,7 @@ fn frame(
                 egui::vec2(1400., 950.),
             )),
             events,
+            time: Some(ctx.input(|i| i.time) + 1.0 / 60.0),
             ..Default::default()
         },
         |ctx| {

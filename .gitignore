@@ -79,3 +79,6 @@ Thumbs.db
 # Locally imported base-planner game data
 /base-planner.json
 /base-planner-models/
+
+# Local application packages
+/artefacts/

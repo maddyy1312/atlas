@@ -19,6 +19,7 @@ pub struct Saves {
     error: Option<String>,
     receiver: Option<mpsc::Receiver<Result<Value, String>>>,
     loaded: Option<SystemTime>,
+    picker: Option<mpsc::Receiver<Option<String>>>,
 }
 impl Saves {
     /// Start a single background read. The Python source is embedded in the app binary,
@@ -112,14 +113,24 @@ impl Saves {
     }
     /// Draw save selection and progress. Object locations and condition live on the map.
     pub fn ui(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.picker {
+            match rx.try_recv() {
+                Ok(path) => { self.picker = None; if let Some(path) = path { self.folder = path; self.read(ctx); } }
+                Err(mpsc::TryRecvError::Disconnected) => { self.picker = None; self.error = Some("Save folder picker stopped.".into()); }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            }
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Save game");
             ui.label("Select a slot folder containing gameinfo.json. Saves are read-only; refresh after saving in-game.");
-            ui.add_enabled_ui(self.receiver.is_none(), |ui| {
+            ui.add_enabled_ui(self.receiver.is_none() && self.picker.is_none(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.text_edit_singleline(&mut self.folder);
-                    if ui.button("Choose save…").clicked()
-                        && let Some(folder) = crate::setup::pick_save_folder() { self.folder = folder; self.read(ctx); }
+                    if ui.button("Choose save…").clicked() {
+                        let (tx, rx) = mpsc::channel(); self.picker = Some(rx);
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || { let _ = tx.send(crate::setup::pick_save_folder()); ctx.request_repaint(); });
+                    }
                     if ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / Refresh")).clicked() { self.read(ctx); }
                     if ui.button("Unload").clicked() { self.snapshot = None; self.loaded = None; self.error = None; }
                 });

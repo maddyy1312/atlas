@@ -19,6 +19,8 @@ pub struct Item {
     #[serde(default)]
     pub linked_items: Vec<String>,
     #[serde(default)]
+    pub linked_item_ids: Vec<String>,
+    #[serde(default)]
     pub legacy: bool,
 }
 fn one() -> u64 {
@@ -146,7 +148,8 @@ impl Catalog {
             if !item.ingredients.is_empty(){
                 let spare=batches.checked_mul(item.output).ok_or("Quantity overflow")?-quantity;
                 let owned=stock.entry(id.into()).or_default();*owned=owned.checked_add(spare).ok_or("Quantity overflow")?;
-                for linked in &item.linked_items{let owned=stock.entry(linked.clone()).or_default();*owned=owned.checked_add(batches).ok_or("Quantity overflow")?;}
+                let linked_ids = if item.linked_item_ids.is_empty() { item.linked_items.iter().filter_map(|label| catalog.items.values().find(|i| i.id == *label || i.name == *label || i.tech_type == *label).map(|i| i.id.clone())).collect::<Vec<_>>() } else { item.linked_item_ids.clone() };
+                for linked in linked_ids{let owned=stock.entry(linked).or_default();*owned=owned.checked_add(batches).ok_or("Quantity overflow")?;}
             }
             path.remove(id);
             Ok(Some(Node{id:id.into(),quantity,batches,children}))
@@ -241,6 +244,23 @@ mod tests {
         // Batch surplus from the first selected output is reused by the next.
         assert_eq!(Catalog::totals(&nodes)["salvage"],2);
         assert!(c.with_inventory(&p,&BTreeMap::from([("alloy".into(),1),("part".into(),2)])).unwrap().is_empty());
+    }
+    #[test]
+    fn shared_batch_surplus_and_linked_outputs_are_reused() {
+        let c = catalog();
+        let mut p = Plan::default();
+        p.selected.insert("alloy".into(), 1);
+        p.selected.insert("part".into(), 1);
+        let nodes = c.with_inventory(&p, &BTreeMap::new()).unwrap();
+        assert_eq!(Catalog::totals(&nodes)["salvage"], 2);
+        for field in [r#""linked_item_ids":["ore"]"#, r#""linked_items":["Ore"]"#] {
+            let json = format!(r#"[{{"id":"a","name":"A","category":"x","ingredients":[{{"item":"raw","quantity":1}}],{field}}},{{"id":"ore","name":"Ore","category":"x"}},{{"id":"raw","name":"Raw","category":"x"}}]"#);
+            let c = Catalog::parse(&json).unwrap();
+            let mut p = Plan::default(); p.selected.insert("a".into(),1); p.selected.insert("ore".into(),1);
+            let nodes = c.with_inventory(&p, &BTreeMap::new()).unwrap();
+            assert_eq!(nodes.len(),1);
+            assert_eq!(Catalog::totals(&nodes)["raw"],1);
+        }
     }
     #[test]
     fn both_checklists_share_cascading_completion() {

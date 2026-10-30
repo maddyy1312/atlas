@@ -80,7 +80,7 @@ impl Dashboard {
                                 .desired_width((ui.available_width() - 140.).max(120.)),
                         );
                         if ui
-                            .add_enabled(self.picker.is_none(), egui::Button::new("Save as…"))
+                            .add_enabled(self.picker.is_none(), egui::Button::new("Choose export path…"))
                             .clicked()
                         {
                             self.picker_save = true;
