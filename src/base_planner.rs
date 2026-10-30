@@ -97,7 +97,7 @@ pub struct Planner {
     slot: usize,
     auto_slot: bool,
     message: Option<String>,
-    icons: BTreeMap<String, Option<egui::TextureHandle>>,
+    icons: crate::icon_cache::Cache,
     view: View,
     next_id: u64,
     dirty: bool,
@@ -138,7 +138,7 @@ impl Planner {
             slot: 0,
             auto_slot: true,
             message: None,
-            icons: BTreeMap::new(),
+            icons: Default::default(),
             next_id,
             dirty: false,
             invalidated: false,
@@ -220,12 +220,18 @@ impl Planner {
         if !self.show_icons || piece.icon.is_empty() {
             return;
         }
-        if !self.icons.contains_key(&piece.icon) {
-            let result = load_icon(ui.ctx(), &self.root, &piece.icon);
-            self.icons.insert(piece.icon.clone(), result.ok());
+        let path = Path::new(&piece.icon);
+        if !(path.starts_with("base-planner-models") || path.starts_with("crafting-icons")) {
+            return;
         }
-        if let Some(Some(icon)) = self.icons.get(&piece.icon) {
-            ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(36., 36.)));
+        let size = egui::vec2(36., 36.);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            if let Some(texture) = self.icons.get(ui.ctx(), &self.root, &piece.icon, 0) {
+                egui::Image::new(&texture)
+                    .fit_to_exact_size(size)
+                    .paint_at(ui, rect);
+            }
         }
     }
     fn compact_cost(&self, piece: &Piece) -> String {
@@ -2123,45 +2129,6 @@ impl Planner {
         self.dirty = false;
         import
     }
-}
-
-fn load_icon(ctx: &egui::Context, root: &Path, name: &str) -> Result<egui::TextureHandle, String> {
-    let relative = Path::new(name);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        || !(relative.starts_with("base-planner-models") || relative.starts_with("crafting-icons"))
-    {
-        return Err("Invalid icon path".into());
-    }
-    let base = root.canonicalize().map_err(|e| e.to_string())?;
-    let path = base
-        .join(relative)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !path.starts_with(&base)
-        || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024
-    {
-        return Err("Invalid icon file".into());
-    }
-    let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
-    limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|e| e.to_string())?
-        .thumbnail(64, 64)
-        .to_rgba8();
-    let size = [image.width() as usize, image.height() as usize];
-    Ok(ctx.load_texture(
-        format!("base-icon/{name}"),
-        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-        egui::TextureOptions::LINEAR,
-    ))
 }
 
 #[cfg(test)]

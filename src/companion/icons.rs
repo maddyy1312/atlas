@@ -40,54 +40,16 @@ impl Dashboard {
         tech: &str,
         category: &str,
     ) {
-        let texture = path(data, tech).and_then(|path| {
-            if Path::new(path)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                return None;
-            }
-            let file = root.join(path);
-            let metadata = std::fs::metadata(&file).ok()?;
-            if metadata.len() > 16 * 1024 * 1024 {
-                return None;
-            }
-            let key = format!(
-                "{}:{}:{:?}",
-                file.display(),
-                metadata.len(),
-                metadata.modified().ok()
-            );
-            self.icons
-                .entry(key.clone())
-                .or_insert_with(|| {
-                    let dimensions = image::ImageReader::open(&file)
-                        .ok()?
-                        .into_dimensions()
-                        .ok()?;
-                    if dimensions.0 == 0
-                        || dimensions.1 == 0
-                        || dimensions.0 > 2048
-                        || dimensions.1 > 2048
-                    {
-                        return None;
-                    }
-                    let image = image::ImageReader::open(&file)
-                        .ok()?
-                        .decode()
-                        .ok()?
-                        .to_rgba8();
-                    Some(ui.ctx().load_texture(
-                        key,
-                        egui::ColorImage::from_rgba_unmultiplied(
-                            [dimensions.0 as usize, dimensions.1 as usize],
-                            &image,
-                        ),
-                        egui::TextureOptions::LINEAR,
-                    ))
-                })
-                .clone()
-        });
+        let visible = ui.is_rect_visible(egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(42., 42.),
+        ));
+        let texture = if visible {
+            path(data, tech)
+                .and_then(|name| self.icons.get(ui.ctx(), root, name, data.icons_revision))
+        } else {
+            None
+        };
         if let Some(texture) = texture {
             ui.image((texture.id(), egui::vec2(42., 42.)));
             return;

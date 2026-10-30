@@ -69,7 +69,7 @@ pub struct Crafting {
     show_icons: bool,
     totals: bool,
     categories: bool,
-    icons: std::collections::BTreeMap<String, Option<egui::TextureHandle>>,
+    icons: crate::icon_cache::Cache,
 }
 impl Crafting {
     /// Resolve crafted food/equipment to gatherable ingredient TechTypes for map links.
@@ -188,16 +188,17 @@ impl Crafting {
         let Some(name) = name else {
             return;
         };
-        if !self.icons.contains_key(name) {
-            // Keep GPU memory bounded even if the catalog grows substantially.
-            if self.icons.len() >= 512 {
-                self.icons.clear();
-            }
-            self.icons
-                .insert(name.into(), load_icon(ui.ctx(), &self.data_dir, name).ok());
+        if !crate::crafting_model::valid_icon_path(name) {
+            return;
         }
-        if let Some(Some(texture)) = self.icons.get(name) {
-            ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(size, size)));
+        let size = egui::vec2(size, size);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            if let Some(texture) = self.icons.get(ui.ctx(), &self.data_dir, name, 0) {
+                egui::Image::new(&texture)
+                    .fit_to_exact_size(size)
+                    .paint_at(ui, rect);
+            }
         }
     }
     fn item_row(&mut self, ui: &mut egui::Ui, item: &Item) {
@@ -565,8 +566,8 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| app.tree(ui, &node, "made".into(), true));
         });
-        assert!(app.icons.contains_key(&icon('b')));
-        assert!(!app.icons.contains_key(&icon('a')));
+        assert!(app.icons.was_requested(&root, &icon('b')));
+        assert!(!app.icons.was_requested(&root, &icon('a')));
         app.icons.clear();
         app.show_icons = false;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -592,7 +593,7 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| app.item_row(ui, &item));
         });
-        assert!(app.icons.contains_key(&icon));
+        assert!(app.icons.was_requested(&root, &icon));
         app.icons.clear();
         app.show_icons = false;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -688,7 +689,8 @@ mod tests {
     }
 }
 
-// Decode imported icons lazily so selecting the crafting tab does not load every image at once.
+// Synchronous decode is retained only for explicit fixture validation.
+#[cfg(test)]
 fn load_icon(
     ctx: &egui::Context,
     root: &std::path::Path,

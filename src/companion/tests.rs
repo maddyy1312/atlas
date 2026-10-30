@@ -4,7 +4,12 @@ fn fixture() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = std::env::temp_dir().join(format!("atlas-tools-ui-{}-{stamp}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "atlas-tools-ui-{}-{stamp}-{id}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&path).unwrap();
     let write =
         |name: &str, value: Value| std::fs::write(path.join(name), value.to_string()).unwrap();

@@ -61,6 +61,7 @@ pub struct Knowledge {
     pub sites: Vec<Value>,
     pub solar: Value,
     pub icons: Value,
+    pub icons_revision: u64,
     pub acquisition: std::collections::BTreeSet<String>,
     pub default_entries: std::collections::BTreeSet<String>,
     pub craftable: std::collections::BTreeSet<String>,
@@ -177,6 +178,7 @@ impl Cache {
                 sites: list(FILES[3], "sites"),
                 solar,
                 icons: read(&root.join(FILES[5])),
+                icons_revision: self.data.icons_revision.wrapping_add(1),
             });
         }
         self.data.clone()

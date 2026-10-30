@@ -82,7 +82,7 @@ pub struct Dashboard {
     search: String,
     selected: String,
     selection_history: std::collections::BTreeMap<u8, String>,
-    icons: std::collections::BTreeMap<String, Option<egui::TextureHandle>>,
+    icons: crate::icon_cache::Cache,
     food_mode: u8,
     garden_hours: f64,
     age: f64,

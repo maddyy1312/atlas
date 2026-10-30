@@ -1,0 +1,220 @@
+//! Bounded asynchronous icons. Disk access and decoding never run on a UI frame.
+use eframe::egui;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+const MAX_ENTRIES: usize = 512;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PENDING: usize = 2;
+struct Entry {
+    image: Option<egui::TextureHandle>,
+    bytes: usize,
+    used: u64,
+}
+#[derive(Default)]
+pub struct Cache {
+    entries: HashMap<PathBuf, Entry>,
+    pending: HashMap<PathBuf, mpsc::Receiver<Result<egui::ColorImage, String>>>,
+    revision: Option<u64>,
+    clock: u64,
+    bytes: usize,
+}
+impl Cache {
+    #[cfg(test)]
+    pub(crate) fn was_requested(&self, root: &Path, name: &str) -> bool {
+        let key = root.join(name);
+        self.entries.contains_key(&key) || self.pending.contains_key(&key)
+    }
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.pending.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.pending.clear();
+        self.bytes = 0;
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        let ready: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(key, rx)| match rx.try_recv() {
+                Ok(value) => Some((key.clone(), value)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some((key.clone(), Err("Icon decoder stopped".into())))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            })
+            .collect();
+        for (key, result) in ready {
+            self.pending.remove(&key);
+            let image = result.ok().map(|image| {
+                ctx.load_texture(key.to_string_lossy(), image, egui::TextureOptions::LINEAR)
+            });
+            let bytes = image
+                .as_ref()
+                .map(|t| t.size()[0] * t.size()[1] * 4)
+                .unwrap_or(0);
+            while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_BYTES {
+                let Some(old) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, v)| v.used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                self.bytes -= self.entries.remove(&old).unwrap().bytes;
+            }
+            self.bytes += bytes;
+            self.entries.insert(
+                key,
+                Entry {
+                    image,
+                    bytes,
+                    used: self.clock,
+                },
+            );
+        }
+        if !self.pending.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+    /// Revision is supplied by the imported icon dataset or a caller's reload event.
+    /// A cached hit performs no metadata calls and failed files are remembered too.
+    pub fn get(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        name: &str,
+        revision: u64,
+    ) -> Option<egui::TextureHandle> {
+        if self.revision != Some(revision) {
+            self.clear();
+            self.revision = Some(revision);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.poll(ctx);
+        let path = Path::new(name);
+        if path.as_os_str().is_empty()
+            || path
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        let key = root.join(path);
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.used = self.clock;
+            return entry.image.clone();
+        }
+        if !self.pending.contains_key(&key) && self.pending.len() < MAX_PENDING {
+            let root = root.to_path_buf();
+            let name = name.to_owned();
+            self.pending.insert(
+                key,
+                crate::worker::spawn(ctx.clone(), move || decode(&root, &name)),
+            );
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        None
+    }
+}
+fn decode(root: &Path, name: &str) -> Result<egui::ColorImage, String> {
+    let relative = Path::new(name);
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("Invalid icon path".into());
+    }
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !path.starts_with(&root)
+        || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 16 * 1024 * 1024
+    {
+        return Err("Invalid icon file".into());
+    }
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    if reader.format() != Some(image::ImageFormat::Png) {
+        return Err("Expected PNG icon".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|e| e.to_string())?
+        .thumbnail(128, 128)
+        .to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn wait(
+        cache: &mut Cache,
+        ctx: &egui::Context,
+        root: &Path,
+        revision: u64,
+    ) -> egui::TextureHandle {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(image) = cache.get(ctx, root, "icon.png", revision) {
+                return image;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    #[test]
+    fn cache_hits_do_not_reopen_files_and_revisions_release_old_textures() {
+        let root = std::env::temp_dir().join(format!("atlas-icon-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbaImage::from_pixel(512, 512, image::Rgba([255, 0, 0, 255]))
+            .save(root.join("icon.png"))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        let first = wait(&mut cache, &ctx, &root, 1);
+        assert_eq!(first.size(), [128, 128]);
+        std::fs::remove_file(root.join("icon.png")).unwrap();
+        assert_eq!(
+            cache.get(&ctx, &root, "icon.png", 1).unwrap().id(),
+            first.id()
+        );
+        assert!(cache.get(&ctx, &root, "icon.png", 2).is_none());
+        assert!(cache.entries.is_empty());
+        assert!(decode(&root, "../icon.png").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn completed_textures_are_evicted_to_the_entry_budget() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        for i in 0..MAX_ENTRIES + 20 {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)))
+                .unwrap();
+            cache.pending.insert(PathBuf::from(i.to_string()), rx);
+            cache.poll(&ctx);
+            cache.clock += 1;
+        }
+        assert_eq!(cache.entries.len(), MAX_ENTRIES);
+        assert!(!cache.entries.contains_key(Path::new("0")));
+        assert!(cache.bytes <= MAX_BYTES);
+    }
+}
