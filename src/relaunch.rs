@@ -1,0 +1,101 @@
+//! Relaunch packaged macOS apps through LaunchServices, with the old process
+//! gone before the replacement creates its window. Raw child execution does not
+//! register/focus the replacement reliably when the original app closes.
+use std::{
+    path::Path,
+    process::{Child, Command},
+};
+
+fn command(executable: &Path, parent: u32) -> Command {
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = executable
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        && bundle.extension().is_some_and(|s| s == "app")
+    {
+        let mut command = crate::process::command("/usr/bin/open");
+        command.arg("-n");
+        // LaunchServices otherwise drops explicit test/developer profile overrides.
+        for key in [
+            "ATLAS_HOME",
+            "ATLAS_DISTRIBUTION_HOME",
+            "ATLAS_DISTRIBUTION_RESOURCES",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                let mut setting = std::ffi::OsString::from(key);
+                setting.push("=");
+                setting.push(value);
+                command.arg("--env").arg(setting);
+            }
+        }
+        command
+            .arg(bundle)
+            .arg("--args")
+            .arg("--atlas-wait-for")
+            .arg(parent.to_string());
+        return command;
+    }
+    let mut command = crate::process::command(executable);
+    #[cfg(unix)]
+    command.arg("--atlas-wait-for").arg(parent.to_string());
+    command
+}
+pub fn launch() -> std::io::Result<Child> {
+    Ok(command(&std::env::current_exe()?, std::process::id()).spawn()?)
+}
+/// Called before Cocoa/winit initialization in the replacement process.
+pub fn wait_for_previous() -> Result<(), String> {
+    if std::env::args().nth(1).as_deref() != Some("--atlas-wait-for") {
+        return Ok(());
+    }
+    let pid: u32 = std::env::args()
+        .nth(2)
+        .ok_or("Missing previous process")?
+        .parse()
+        .map_err(|_| "Invalid previous process")?;
+    if pid == 0 || pid == std::process::id() {
+        return Err("Invalid previous process".into());
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while unsafe { kill(pid as i32, 0) } == 0 {
+            if std::time::Instant::now() > deadline {
+                return Err("Previous Atlas instance did not close".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn packaged_restart_uses_launch_services_and_waits_for_previous_process() {
+        let cmd = command(
+            Path::new("/Applications/Atlas.app/Contents/MacOS/Atlas"),
+            123,
+        );
+        assert_eq!(cmd.get_program(), "/usr/bin/open");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|x| x.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0], "-n");
+        assert_eq!(
+            &args[args.len() - 4..],
+            [
+                "/Applications/Atlas.app",
+                "--args",
+                "--atlas-wait-for",
+                "123"
+            ]
+        );
+    }
+}

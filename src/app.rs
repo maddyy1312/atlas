@@ -506,7 +506,7 @@ impl DistributionApp {
             return;
         }
         eframe::App::on_exit(self, None);
-        match std::env::current_exe().and_then(|exe| crate::process::command(exe).spawn()) {
+        match crate::relaunch::launch() {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(error) => {
                 let rollback = game_profile::select(game_profile::active());
@@ -523,7 +523,7 @@ impl DistributionApp {
     pub(crate) fn restart(&mut self, ctx: &egui::Context) {
         // Persist state before the replacement process reads it.
         eframe::App::on_exit(self, None);
-        match std::env::current_exe().and_then(|exe| crate::process::command(exe).spawn()) {
+        match crate::relaunch::launch() {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(error) => self.map_error = Some(format!("Cannot restart Atlas: {error}")),
         }

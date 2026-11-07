@@ -39,6 +39,7 @@ mod persistence;
 mod planning;
 mod process;
 mod reference_cache;
+mod relaunch;
 mod resource_estimates;
 mod saves;
 mod setup;
@@ -71,6 +72,10 @@ fn main() -> eframe::Result {
     }
     if std::env::args().nth(1).as_deref() == Some("--atlas-export-worker") {
         return map3d::run_export_worker(std::env::args_os().nth(2).map(std::path::PathBuf::from));
+    }
+    if let Err(error) = relaunch::wait_for_previous() {
+        eprintln!("{error}");
+        return Ok(());
     }
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1450.0, 930.0])
