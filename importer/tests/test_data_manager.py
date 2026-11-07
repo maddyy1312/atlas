@@ -165,6 +165,9 @@ class DataManagerTests(unittest.TestCase):
                 obj.build / "data/lifepod-start-mask.bin"
             ).write_bytes(b"mask")
             obj.world_data = lambda: self.fail("Unrelated world rebuild")
+            world = obj.game / "StreamingAssets/SNUnmanagedData/Build18"
+            world.mkdir(parents=True, exist_ok=True)
+            (world / "biomeMap.bin").touch()
             obj.execute_addon("lifepod")
             self.assertEqual(
                 (obj.output / "lifepod-start-mask.bin").read_bytes(), b"mask"

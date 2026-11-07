@@ -15,6 +15,7 @@ import struct
 import subprocess
 import xml.etree.ElementTree as ET
 from PIL import Image
+from addressables_catalog import load as load_catalog
 
 
 def atlas_dependencies(catalog, atlas="Items"):
@@ -146,7 +147,7 @@ def main():
     a = p.parse_args()
     config = json.loads(a.tool_config.read_text(encoding="utf-8-sig"))
     aa = a.game / "StreamingAssets/aa"
-    catalog = json.loads((aa / "catalog.json").read_text(encoding="utf-8-sig"))
+    catalog = load_catalog(aa / "catalog.json")
     names = atlas_dependencies(catalog)
     stages = a.work / "bundles"
     exported = a.work / "sprites"

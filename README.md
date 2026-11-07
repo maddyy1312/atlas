@@ -2,7 +2,7 @@
 
 Atlas is an unofficial Subnautica companion featuring an **Interactive Map**, **Detailed Encyclopedia**, **Base Planning**, a **Raw Materials and Crafting Calculator**, and **Save Data Importing**.
 
-**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero is not supported. Atlas reads your game and save files without changing them.
+**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero currently has a crafting preview; its other features are being adapted. Atlas reads your game and save files without changing them.
 
 - **Interactive Map:** explore surface and cave layers, find objects and possible spawn locations, add markers, and export maps.
 - **Detailed Encyclopedia:** browse PDA entries and images, game-reference information, statistics, and unlock requirements.
@@ -33,6 +33,17 @@ xattr -dr com.apple.quarantine "/Applications/Atlas.app"
 Then open Atlas again. If it is elsewhere, replace the path with its actual location. This removes the downloaded-file quarantine flag for that copy of Atlas; it does not sign or notarize it.
 
 ## Using Atlas
+
+Use the **Subnautica / Below Zero** switch at the top centre to choose a game.
+Atlas restarts when switching, keeps each game’s data and settings separate, and
+preserves the current planner workspace. Switching waits for imports and exports
+to finish. Existing Subnautica data stays in its current folder.
+
+For **Below Zero**, open **Game data → Import / refresh crafting recipes and
+icons** and select its installation. Crafting is available in this first preview;
+maps, encyclopedia, base planning and other tools are still being adapted.
+Below Zero save-file support is deferred. Legacy recipes may appear when enabled;
+a recipe existing in game data does not establish normal gameplay availability.
 
 - **Map:** choose a biome or cave layer, search for objects, and enable the overlays you want. Possible spawn slots are not guaranteed object locations. Add personal markers or export a map as a PNG.
 - **Detailed Encyclopedia:** browse collapsible PDA categories, read entries and view images. Game Reference adds available item properties and unlock information.

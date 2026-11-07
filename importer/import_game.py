@@ -68,6 +68,15 @@ def emit(event="progress", **values):
     print(json.dumps(dict(event=event, **values)), flush=True)
 
 
+def game_id(root):
+    worlds = root / "StreamingAssets/SNUnmanagedData"
+    found = [name for name, folder in (("subnautica", "Build18"), ("below-zero", "Expansion"))
+             if (worlds / folder / "biomeMap.bin").is_file()]
+    if len(found) != 1:
+        raise ValueError("Expected exactly one supported game world (Build18 or Expansion).")
+    return found[0]
+
+
 # Accept the selected installation layout, then use one normalized root throughout extraction.
 def normalize_game(selected: Path):
     selected = selected.expanduser().resolve()
@@ -91,14 +100,14 @@ def normalize_game(selected: Path):
                 "Managed/Assembly-CSharp.dll",
                 "resources.assets",
                 "StreamingAssets/SNUnmanagedData/prefabs.db",
-                "StreamingAssets/SNUnmanagedData/Build18/biomeMap.bin",
                 "StreamingAssets/SNUnmanagedData/LanguageFiles/English.json",
             ]
         ):
+            game_id(root)
             valid.append(root)
     if len(valid) != 1:
         raise ValueError(
-            "Select the Subnautica game folder, its *_Data directory, or the macOS app containing Managed, resources.assets and StreamingAssets. This importer supports the Build18 managed/Addressables game layout; found "
+            "Select the Subnautica game folder, its *_Data directory, or the macOS app containing Managed, resources.assets and StreamingAssets. This importer supports managed/Addressables game layouts; found "
             + str(len(valid))
             + " matching directories."
         )
@@ -613,7 +622,18 @@ class Importer:
     def __init__(self, args):
         self.args = args
         self.game, self.bundles = normalize_game(args.game)
+        identity = game_id(self.game)
+        expected = getattr(args, "game_id", None)
+        if expected and expected != identity:
+            raise ValueError("The selected installation belongs to " + identity + ", not " + expected + ". Switch games at the top of Atlas.")
+        if identity == "below-zero" and not (
+            getattr(args, "crafting_only", False) or getattr(args, "section", None) in ("crafting", "recipes", "icons")
+        ):
+            raise ValueError("Below Zero currently supports crafting imports. Other datasets are still being adapted.")
         self.output = args.output.expanduser().resolve()
+        existing = sections.read(self.output, "manifest.json", {})
+        if existing and existing.get("game_id", "subnautica") != identity:
+            raise ValueError("Cannot replace another game's data. Choose the matching Atlas game profile.")
         if self.output == self.game or self.game in self.output.parents:
             raise ValueError("Generated data must be outside the game directory")
         self.output.parent.mkdir(parents=True, exist_ok=True)
@@ -1979,6 +1999,7 @@ class Importer:
             schema_version=SCHEMA_VERSION,
             source_assembly_sha256=assembly,
             source_game=str(self.game),
+            game_id=game_id(self.game),
             created_unix=int(time.time()),
         )
         if "terrain" in ids:
@@ -2532,6 +2553,7 @@ def main(argv=None):
         "--terrain-resolution", type=int, choices=[1024, 2048, 4096], default=2048
     )
     p.add_argument("--game", type=Path)
+    p.add_argument("--game-id", choices=["subnautica", "below-zero"])
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--tool-config", type=Path)
     p.add_argument("--assetstudio", type=Path)

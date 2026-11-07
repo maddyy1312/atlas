@@ -119,8 +119,10 @@ pub fn normalize_game(input: &Path) -> Result<PathBuf, String> {
     let mut candidates = vec![
         input.to_path_buf(),
         input.join("Subnautica_Data"),
+        input.join("SubnauticaZero_Data"),
         input.join("Contents/Resources/Data"),
         input.join("Subnautica.app/Contents/Resources/Data"),
+        input.join("SubnauticaZero.app/Contents/Resources/Data"),
     ];
     if let Ok(entries) = std::fs::read_dir(input) {
         for entry in entries.flatten() {
@@ -129,7 +131,32 @@ pub fn normalize_game(input: &Path) -> Result<PathBuf, String> {
             }
         }
     }
-    candidates.into_iter().find(|p| p.join("Managed/Assembly-CSharp.dll").is_file() && p.join("StreamingAssets/SNUnmanagedData/prefabs.db").is_file()).ok_or_else(|| "This folder does not contain the supported Subnautica game files. Select the game installation, Subnautica_Data, or the Subnautica app. The import currently needs the original game's managed Unity build.".into())
+    let root = candidates
+        .into_iter()
+        .find(|p| {
+            p.join("Managed/Assembly-CSharp.dll").is_file()
+                && p.join("StreamingAssets/SNUnmanagedData/prefabs.db")
+                    .is_file()
+        })
+        .ok_or_else(|| {
+            "Select an installed Subnautica or Below Zero game folder or application.".to_owned()
+        })?;
+    let worlds = root.join("StreamingAssets/SNUnmanagedData");
+    let found = [
+        (crate::game_profile::Game::Subnautica, "Build18"),
+        (crate::game_profile::Game::BelowZero, "Expansion"),
+    ]
+    .into_iter()
+    .filter(|(_, world)| worlds.join(world).join("biomeMap.bin").is_file())
+    .map(|(game, _)| game)
+    .collect::<Vec<_>>();
+    if found.len() != 1 || found[0] != crate::game_profile::active() {
+        return Err(format!(
+            "Select your {} installation, or switch games at the top of Atlas.",
+            crate::game_profile::active().label()
+        ));
+    }
+    Ok(root)
 }
 enum Message {
     Started,
@@ -167,19 +194,17 @@ impl ImportMode {
                 "Import or remove one independently saved map. Other saved maps and core data are preserved."
             }
             Self::Section(_) => {
-                "Select your installed Subnautica game. Only the selected dataset is replaced."
+                "Select the installation for the game selected at the top of Atlas. Only the selected dataset is replaced."
             }
             Self::Full => {
-                "Select your installed copy of Subnautica to build the map and object database locally."
+                "Select your installed game to build the map and object database locally."
             }
             Self::Encyclopedia => {
-                "Select your installed copy of Subnautica to import PDA encyclopedia entries and their images."
+                "Select your installed game to import PDA encyclopedia entries and their images."
             }
-            Self::Crafting => {
-                "Select your installed copy of Subnautica to import crafting recipes."
-            }
+            Self::Crafting => "Select your installed game to import crafting recipes.",
             Self::Events => {
-                "Select your installed copy of Subnautica to import radio messages, story events and their triggers."
+                "Select your installed game to import radio messages, story events and their triggers."
             }
         }
     }
@@ -284,7 +309,13 @@ impl Setup {
                                 .map(str::to_owned)
                         })
                 })
-                .unwrap_or_default(),
+                .unwrap_or_else(|| {
+                    if cfg!(target_os = "macos") && crate::game_profile::active() == crate::game_profile::Game::BelowZero {
+                        std::env::var_os("HOME").map(PathBuf::from)
+                            .map(|home| home.join("Library/Application Support/Steam/steamapps/common/SubnauticaZero/SubnauticaZero.app"))
+                            .filter(|p| p.is_dir()).map(|p| p.display().to_string()).unwrap_or_default()
+                    } else { String::new() }
+                }),
             mode: ImportMode::Full,
             python: python_default(&resources()),
             assetstudio: String::new(),
@@ -365,6 +396,13 @@ impl Setup {
         }
         let deletion =
             matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete");
+        if crate::game_profile::active() == crate::game_profile::Game::BelowZero
+            && !(matches!(&self.mode, ImportMode::Crafting)
+                || matches!(&self.mode, ImportMode::Section(key) if matches!(key.as_str(), "crafting" | "recipes" | "icons")))
+        {
+            self.error = Some("Below Zero currently supports crafting imports.".into());
+            return;
+        }
         let game = if deletion {
             Ok(PathBuf::new())
         } else {
@@ -682,10 +720,10 @@ impl Setup {
                 ui.label(self.mode.description());
                 ui.label("Atlas builds its maps from your installed game. No game data is included in the download.");
                 ui.separator();
-                ui.label("Subnautica installation");
+                ui.label(format!("{} installation", crate::game_profile::active().label()));
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width(650.0).hint_text(egui::RichText::new("Game installation folder or Subnautica.app").color(egui::Color32::from_rgb(144, 164, 176))));
+                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width(650.0).hint_text(egui::RichText::new("Game installation folder or game application").color(egui::Color32::from_rgb(144, 164, 176))));
                         if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
                             thread::spawn(move || {let _=tx.send(Message::Folder(crate::dialogs::pick(crate::dialogs::Kind::GameFolder).ok().flatten()));ctx.request_repaint();});
@@ -983,6 +1021,9 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
                 .join(","),
         );
     }
+    command
+        .arg("--game-id")
+        .arg(crate::game_profile::active().id());
     if let Some(argument) = options.mode.argument() {
         command.arg(argument);
         if let ImportMode::Section(key) = &options.mode {
@@ -1186,6 +1227,12 @@ mod tests {
         let data = root.join("Subnautica_Data");
         std::fs::create_dir_all(data.join("Managed")).unwrap();
         std::fs::create_dir_all(data.join("StreamingAssets/SNUnmanagedData")).unwrap();
+        std::fs::create_dir_all(data.join("StreamingAssets/SNUnmanagedData/Build18")).unwrap();
+        std::fs::write(
+            data.join("StreamingAssets/SNUnmanagedData/Build18/biomeMap.bin"),
+            [],
+        )
+        .unwrap();
         std::fs::write(data.join("Managed/Assembly-CSharp.dll"), []).unwrap();
         std::fs::write(data.join("StreamingAssets/SNUnmanagedData/prefabs.db"), []).unwrap();
         assert_eq!(normalize_game(&root).unwrap(), data);

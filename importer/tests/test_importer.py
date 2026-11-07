@@ -34,6 +34,30 @@ class ImporterTests(unittest.TestCase):
             )
             self.assertEqual(module.normalize_game(game)[0], game)
 
+    def test_below_zero_app_layout_and_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "SubnauticaZero.app"
+            data = app / "Contents/Resources/Data"
+            self.layout(data)
+            world = data / "StreamingAssets/SNUnmanagedData"
+            (world / "Build18/biomeMap.bin").unlink()
+            (world / "Expansion").mkdir()
+            (world / "Expansion/biomeMap.bin").touch()
+            self.assertEqual(module.normalize_game(app)[0], data.resolve())
+            self.assertEqual(module.game_id(data), "below-zero")
+            output = Path(temp) / "output"
+            with self.assertRaisesRegex(ValueError, "not subnautica"):
+                module.Importer(argparse.Namespace(game=app, game_id="subnautica", output=output))
+            self.assertFalse(output.exists())
+            with self.assertRaisesRegex(ValueError, "currently supports crafting"):
+                module.Importer(argparse.Namespace(game=app, game_id="below-zero", output=output))
+            self.assertFalse(output.exists())
+            output.mkdir()
+            (output / "manifest.json").write_text('{"source_assembly_sha256":"old"}')
+            with self.assertRaisesRegex(ValueError, "another game's data"):
+                module.Importer(argparse.Namespace(game=app, game_id="below-zero", output=output, section="recipes"))
+            self.assertEqual(json.loads((output / "manifest.json").read_text()), {"source_assembly_sha256":"old"})
+
     def test_wrong_game_layout_fails_before_tools(self):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaises(ValueError):

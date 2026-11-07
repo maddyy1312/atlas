@@ -43,6 +43,7 @@ pub(crate) struct DistributionApp {
     pub(crate) background_imports: Vec<setup::Setup>,
     pub(crate) data_manager: data_manager::Manager,
     pub(crate) map_restart: bool,
+    pub(crate) profile_error: Option<String>,
     pub(crate) selected_map_profile: String,
     pub(crate) map_error: Option<String>,
     pub(crate) saves: saves::Saves,
@@ -176,7 +177,17 @@ impl DistributionApp {
             serde_json::from_value(preferences["unfinished"].clone()).unwrap_or_default();
         configure_reading_text(&cc.egui_ctx, text_size);
         let data = storage::data_dir();
-        let (mut atlas, mut error) = if data.join("manifest.json").is_file() {
+        let profile_error = std::fs::read(data.join("manifest.json"))
+            .ok()
+            .and_then(|bytes| {
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map_err(|e| e.to_string())
+                    .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
+                    .err()
+            });
+        let (mut atlas, mut error) = if data.join("manifest.json").is_file()
+            && game_profile::active() == game_profile::Game::Subnautica
+        {
             match std::fs::read(data.join("manifest.json"))
                 .map_err(|e| e.to_string())
                 .and_then(|b| {
@@ -215,12 +226,14 @@ impl DistributionApp {
         let selected_root = map_imports::root_for(&data, &selected_map_profile);
         let show_setup = !data.join("manifest.json").is_file()
             && game_profile::active() == game_profile::Game::Subnautica;
-        let initial_screen =
-            if unfinished.map_3d && atlas.is_none() && data.join("mesh3d/terrain.bin").is_file() {
-                AppScreen::Map3d
-            } else {
-                AppScreen::Map
-            };
+        let initial_screen = if game_profile::active() == game_profile::Game::BelowZero {
+            AppScreen::Crafting
+        } else if unfinished.map_3d && atlas.is_none() && data.join("mesh3d/terrain.bin").is_file()
+        {
+            AppScreen::Map3d
+        } else {
+            AppScreen::Map
+        };
         Self {
             atlas,
             map3d: map3d::Viewer::new(selected_root),
@@ -240,6 +253,7 @@ impl DistributionApp {
             background_imports: Vec::new(),
             data_manager: Default::default(),
             map_restart: false,
+            profile_error,
             selected_map_profile,
             map_error: error,
             saves: Default::default(),
@@ -598,53 +612,23 @@ impl DistributionApp {
         {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        let mut selected_game = game_profile::active();
         let switching_busy = self.setup.is_running()
             || self.background_imports.iter().any(setup::Setup::is_running)
             || self.map3d.exports_busy()
             || self.data_manager.is_busy();
-        egui::TopBottomPanel::top("game_switch").show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_enabled_ui(!switching_busy, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let width = ui.spacing().item_spacing.x
-                            + ["Subnautica", "Below Zero"]
-                                .iter()
-                                .map(|s| {
-                                    ui.painter()
-                                        .layout_no_wrap(
-                                            (*s).into(),
-                                            egui::TextStyle::Button.resolve(ui.style()),
-                                            Color32::WHITE,
-                                        )
-                                        .size()
-                                        .x
-                                        + ui.spacing().button_padding.x * 2.0
-                                })
-                                .sum::<f32>();
-                        ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                        ui.selectable_value(
-                            &mut selected_game,
-                            game_profile::Game::Subnautica,
-                            "Subnautica",
-                        );
-                        ui.selectable_value(
-                            &mut selected_game,
-                            game_profile::Game::BelowZero,
-                            "Below Zero",
-                        );
-                    });
-                })
-                .response
-                .on_disabled_hover_text(
-                    "Wait for imports and exports to finish before switching games.",
-                );
-            });
-        });
+        let (selected_game, _) =
+            game_profile::switch_ui(ctx, game_profile::active(), switching_busy);
         if selected_game != game_profile::active() {
             self.switch_game(ctx, selected_game);
         }
         if game_profile::active() == game_profile::Game::BelowZero {
+            egui::TopBottomPanel::top("below_zero_tabs").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.navigation_tab(ui, AppScreen::Crafting, "Crafting");
+                    self.navigation_tab(ui, AppScreen::GameData, "Game data");
+                    self.navigation_tab(ui, AppScreen::Settings, "Settings");
+                });
+            });
             return;
         }
         let previous = self.screen;
@@ -748,14 +732,17 @@ impl eframe::App for DistributionApp {
             self.screen = AppScreen::Map;
         }
         self.tabs(ctx);
-        if game_profile::active() == game_profile::Game::BelowZero {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("Below Zero");
-                ui.label("This game has its own data and settings. Import support is being added.");
-                if let Some(error) = &self.map_error {
+        if let Some(error) = self.profile_error.clone() {
+            if self.screen == AppScreen::Settings {
+                self.settings(ctx);
+            } else {
+                egui::CentralPanel::default().show(ctx, |ui| {
                     ui.colored_label(Color32::LIGHT_RED, error);
-                }
-            });
+                    if ui.button("Choose another data folder").clicked() {
+                        self.screen = AppScreen::Settings;
+                    }
+                });
+            }
             return;
         }
         if let Some((key, Ok(()))) = self.data_manager.poll() {
@@ -771,6 +758,30 @@ impl eframe::App for DistributionApp {
             // A worker may finish between the update poll and drawing its setup page.
             if self.setup.ready {
                 ctx.request_repaint();
+            }
+            return;
+        }
+        if game_profile::active() == game_profile::Game::BelowZero {
+            match self.screen {
+                AppScreen::Settings => self.settings(ctx),
+                AppScreen::GameData => {
+                    let mut import = false;
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.heading("Below Zero game data");
+                        ui.label("Crafting recipes and icons are available. Maps, encyclopedia and other tools are being adapted.");
+                        ui.weak(storage::data_dir().display().to_string());
+                        import = ui.add_enabled(!self.setup.is_running(), egui::Button::new("Import / refresh crafting recipes and icons")).clicked();
+                        if let Some(error) = &self.map_error { ui.colored_label(Color32::LIGHT_RED, error); }
+                    });
+                    if import {
+                        self.open_setup(setup::Setup::section_import("crafting".into()));
+                    }
+                }
+                _ => {
+                    if self.crafting.ui(ctx) {
+                        self.open_setup(setup::Setup::section_import("crafting".into()));
+                    }
+                }
             }
             return;
         }

@@ -40,6 +40,12 @@ fn save_location(home: &Path, directory: &Path) -> Result<(), String> {
             "Choose an empty folder or an Atlas data folder containing manifest.json.".into(),
         );
     }
+    if directory.join("manifest.json").is_file() {
+        let bytes = std::fs::read(directory.join("manifest.json")).map_err(|e| e.to_string())?;
+        let manifest =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid data manifest: {e}"))?;
+        crate::game_profile::validate_manifest(&manifest, crate::game_profile::active())?;
+    }
     let probe = directory.join(format!(".atlas-write-check-{}", std::process::id()));
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -165,6 +171,9 @@ mod tests {
         assert!(save_location(&home, &target).is_err());
         std::fs::write(target.join("manifest.json"), "{}").unwrap();
         save_location(&home, &target).unwrap();
+        std::fs::write(target.join("manifest.json"), r#"{"game_id":"below-zero"}"#).unwrap();
+        assert!(save_location(&home, &target).is_err());
+        assert_eq!(configured(&home), target.canonicalize().unwrap());
         std::fs::remove_dir_all(temp).unwrap();
     }
 }

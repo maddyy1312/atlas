@@ -2186,6 +2186,23 @@ impl Planner {
 mod tests {
     use super::*;
 
+    #[test]
+    fn profile_switch_checkpoint_preserves_workspace_and_id_allocator() {
+        let root =
+            std::env::temp_dir().join(format!("atlas-profile-workspace-{}", std::process::id()));
+        let mut planner = Planner::new(root.join("data"), root.join("state"));
+        planner.plan.daylight = 0.35;
+        planner.next_id = 99;
+        planner.checkpoint_workspace().unwrap();
+        let restored = Planner::new(root.join("data"), root.join("state"));
+        assert_eq!(restored.plan.daylight, 0.35);
+        assert_eq!(restored.next_id, 99);
+        let other = Planner::new(root.join("data"), root.join("other-game"));
+        assert_eq!(other.plan.daylight, 1.0);
+        assert_eq!(other.next_id, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn key_event(key: egui::Key) -> egui::Event {
         egui::Event::Key {
             key,

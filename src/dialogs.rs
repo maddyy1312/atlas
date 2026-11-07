@@ -63,12 +63,12 @@ fn pick_directory(purpose: u8) -> Result<Option<String>, String> {
             } else if purpose == 1 {
                 "POSIX path of (choose folder with prompt \"Select a Subnautica save slot folder\")"
             } else {
-                "POSIX path of (choose folder with prompt \"Select your Subnautica installation\")"
+                "POSIX path of (choose folder with prompt \"Select your game installation\")"
             },
         ])
         .output();
     #[cfg(target_os="windows")]
-    let result=crate::process::command("powershell.exe").args(["-NoProfile","-STA","-Command", if purpose == 2 { "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select Atlas game data storage folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else if purpose == 1 { "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your Subnautica installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
+    let result=crate::process::command("powershell.exe").args(["-NoProfile","-STA","-Command", if purpose == 2 { "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select Atlas game data storage folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else if purpose == 1 { "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select a Subnautica save slot folder'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" } else { "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = 'Select your game installation'; if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.SelectedPath }" }]).output();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let result = crate::process::command("zenity")
         .args([
@@ -79,7 +79,7 @@ fn pick_directory(purpose: u8) -> Result<Option<String>, String> {
             } else if purpose == 1 {
                 "--title=Select a Subnautica save slot folder"
             } else {
-                "--title=Select your Subnautica installation"
+                "--title=Select your game installation"
             },
         ])
         .output()

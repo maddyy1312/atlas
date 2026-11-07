@@ -10,6 +10,7 @@ not simulated. Every generated asset stays in the user's cache.
 from import_status import status
 import argparse, base64, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess, xml.etree.ElementTree as ET
 from pathlib import Path
+from addressables_catalog import load as load_catalog
 from extract_encyclopedia_details import component_rows, scalar
 from game_layout import bundle_dir
 
@@ -681,9 +682,7 @@ def extract(
             r"^\s*(\w+)\s*=\s*(\d+)", enum_path.read_text(encoding="utf-8-sig"), re.M
         )
     }
-    catalog = json.loads(
-        (game / "StreamingAssets/aa/catalog.json").read_text(encoding="utf-8-sig")
-    )
+    catalog = load_catalog(game / "StreamingAssets/aa/catalog.json")
     dependencies = dependency_index(catalog) if models else None
     bundles = bundle_dir(game)
     work.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,15 @@
 # Full Below Zero support: investigation and implementation design
 
 Reviewed 8 November 2026 against Atlas and both installed managed macOS builds.
-This is an implementation analysis, not a claim that Below Zero is supported.
+The analysis below records the investigation before implementation.
+
+Implementation has begun: the centred game switch, isolated profiles, planner
+workspace preservation, and Below Zero crafting/ icon import are implemented.
+Existing Subnautica storage paths are preserved. Below Zero save support is
+explicitly deferred at the user’s request. Other Below Zero screens remain hidden
+until adapted. A subsequent real import identified a binary Addressables catalog
+(despite its `.json` extension); the shared bounded catalog reader now supports
+both formats. Full maps/story/building support remains future work.
 
 ## Conclusion
 
