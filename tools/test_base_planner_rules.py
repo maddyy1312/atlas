@@ -69,6 +69,28 @@ class BaseRuleExtractionTests(unittest.TestCase):
             )
             self.assertEqual(rules["energy"]["bioreactor"]["capacity"], 12)
 
+    def test_below_zero_docking_uses_dockable_and_room_loads_are_code_gated(self):
+        with tempfile.TemporaryDirectory() as d:
+            evidence = Path(d)
+            (evidence / "BaseControlRoom.cs").write_text(
+                "baseComp.SetPowered(cell, powered);"
+            )
+            (evidence / "Dockable.cs").write_text(
+                "private const float maxRechargeFraction = 0.03f;"
+            )
+            (evidence / "Vehicle.cs").write_text("private const float unrelated = 1f;")
+            (evidence / "Charger.cs").write_text(
+                "if (powerConsumer.IsPowered()) { ConsumePower(); }"
+            )
+            source = "enum CellType : byte { Empty } enum FaceType : byte { None } void SetPowered() {}"
+            pieces = [{"tech": "BatteryCharger"}, {"tech": "SolarPanel"}]
+            rules = apply_rules(pieces, source, {}, evidence)
+            self.assertTrue(rules["energy"]["room_power_control"])
+            self.assertEqual(rules["energy"]["moonpool"]["rate_fraction"], 0.03)
+            self.assertIsNone(rules["energy"]["moonpool"]["standard_vehicle_capacity"])
+            self.assertTrue(pieces[0]["power"]["room_power_controlled"])
+            self.assertFalse(pieces[1]["power"]["room_power_controlled"])
+
     def test_weighted_curve_is_explicitly_unsupported(self):
         doc = "AnimationCurve depthCurve\n\t\t[0]\n\t\tfloat time = 0\n\t\tfloat value = 0\n\t\tfloat inSlope = 1\n\t\tfloat outSlope = 1\n\t\tint weightedMode = 1"
         with self.assertRaises(ValueError):

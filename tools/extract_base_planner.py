@@ -24,6 +24,7 @@ from extract_encyclopedia_prefabs import (
 )
 from model_bundle_cache import BundleCache
 from game_layout import bundle_dir
+from addressables_catalog import load as load_catalog
 from base_planner_textures import write_bindings, combine_materials, export_textures
 from base_planner_skin import prepare_skin
 
@@ -147,6 +148,40 @@ def face_records(base, name, size):
                 normal=NORMALS[m[3]],
                 kind="connection",
                 rotation=float(m[4]),
+            )
+        )
+    return rows
+
+
+def cell_face_records(base, cell, size):
+    """Read optional cell faces by this build's enum ordinal, not fixed indexes."""
+    table = block(base, r"\bfaceDefs\s*=")
+    entries, start, depth = [], 0, 0
+    for i, ch in enumerate(table):
+        depth += (ch == "{") - (ch == "}")
+        if ch == "," and depth == 0:
+            entries.append(table[start:i].strip())
+            start = i + 1
+    if table[start:].strip():
+        entries.append(table[start:].strip())
+    ordinal = enumeration(base, "CellType").get(cell)
+    if ordinal is None or ordinal >= len(entries):
+        return []
+    rows = []
+    for x, y, z, direction, face in re.findall(
+        r"new FaceDef\((\d+), (\d+), (\d+), Direction\.(\w+), FaceType\.(\w+)\)",
+        entries[ordinal],
+    ):
+        if direction not in ("North", "East", "South", "West") or face != "Solid":
+            continue
+        grid = [int(x), int(y), int(z)]
+        rows.append(
+            dict(
+                cell=grid,
+                position=[grid[i] * size[i] for i in range(3)],
+                normal=NORMALS[direction],
+                kind="connection",
+                rotation={"North": 90, "East": 0, "South": 270, "West": 180}[direction],
             )
         )
     return rows
@@ -425,6 +460,12 @@ def extract(args):
                 stderr=subprocess.STDOUT,
             )
 
+    below_zero = (
+        game / "StreamingAssets/SNUnmanagedData/Expansion/biomeMap.bin"
+    ).is_file()
+    extra_types = (
+        ["BaseRechargePlatform", "BaseControlRoom", "Dockable"] if below_zero else []
+    )
     for name in [
         "uGUI_BuilderMenu",
         "KnownTech",
@@ -446,7 +487,7 @@ def extract(args):
         "Charger",
         "Vehicle",
         "MapRoomFunctionality",
-    ]:
+    ] + extra_types:
         run(
             [
                 args.dotnet,
@@ -468,10 +509,17 @@ def extract(args):
     # entry still listed in CraftData. Retain every normal unlock route (without
     # applying any particular player's progress), excluding unreachable leftovers.
     pda = work / "pda"
-    if not (pda / "PDAData.txt").is_file() or "defaultTech" not in (
-        pda / "PDAData.txt"
-    ).read_text(encoding="utf-8-sig"):
-        bundle = next(bundle_dir(game).glob("main.unity_*.bundle"))
+    if (
+        (below_zero and not (pda / "selected-pda.json").is_file())
+        or not (pda / "PDAData.txt").is_file()
+        or "defaultTech" not in (pda / "PDAData.txt").read_text(encoding="utf-8-sig")
+    ):
+        if below_zero:
+            from below_zero_reference import stage_main
+
+            bundle = stage_main(game, work / "pda-bundles")
+        else:
+            bundle = next(bundle_dir(game).glob("main.unity_*.bundle"))
         run(
             [
                 args.dotnet,
@@ -482,7 +530,7 @@ def extract(args):
                 "-t",
                 "monoBehaviour",
                 "--filter-by-name",
-                "PDAData",
+                "Player,GameData,PDAData" if below_zero else "PDAData",
                 "--assembly-folder",
                 game / "Managed",
                 "-g",
@@ -491,7 +539,16 @@ def extract(args):
                 pda,
                 "-r",
             ]
+            + (
+                ["--export-asset-list", "xml", "-f", "assetName_pathID"]
+                if below_zero
+                else []
+            )
         )
+    if below_zero:
+        from below_zero_reference import select_current_pda
+
+        select_current_pda(pda)
     from extract_encyclopedia_details import acquisition_routes
 
     numeric_names = {
@@ -503,6 +560,16 @@ def extract(args):
     unlocks = acquisition_routes(
         (pda / "PDAData.txt").read_text(encoding="utf-8-sig"), numeric_names
     )
+    event_path = getattr(args, "events", None)
+    if event_path is None and args.data:
+        event_path = args.data / "events.json"
+    if below_zero and event_path and event_path.is_file():
+        events = json.loads(event_path.read_text(encoding="utf-8-sig"))
+        if events.get("game_id") != "below-zero" or events.get("story_version") != 2:
+            raise ValueError("Base Planning needs the selected Below Zero story dataset")
+        for event in events.get("events", []):
+            for grant in event.get("blueprint_unlocks", []):
+                unlocks.setdefault(grant["tech"], []).append(dict(method="Story blueprint unlock", description=event.get("id", ""), source=event.get("source", "")))
     order = [row for row in order if row[0] in unlocks]
     if not order:
         raise ValueError("No normally obtainable Habitat Builder entries were found")
@@ -646,6 +713,9 @@ def extract(args):
         "BasePartition": "PartitionCentralI",
         "BasePartitionDoor": "PartitionDoor",
         "BaseUpgradeConsole": "MoonpoolUpgradeConsole",
+        "BaseControlRoom": "ControlRoom",
+        "BaseRechargePlatform": "RechargePlatform",
+        "BaseMoonpoolExpansion": "MoonpoolExpansion",
     }
     cells = {
         "BaseRoom": "Room",
@@ -655,12 +725,16 @@ def extract(args):
         "BaseMapRoom": "MapRoom",
         "BaseObservatory": "Observatory",
         "BaseConnector": "Connector",
+        "BaseControlRoom": "ControlRoom",
+        "BaseRechargePlatform": "RechargePlatform",
+        "BaseMoonpoolExpansion": "MoonpoolExpansionE",
     }
     for t in main_piece:
         if "Corridor" in t:
             cells[t] = "Corridor"
     variant_templates = {
         "BasePlanter": {
+            "ControlRoom": "ControlRoomPlanterSide",
             "Room": "RoomPlanterSide",
             "Moonpool": "MoonpoolPlanterSide",
             "MoonpoolShort": "MoonpoolPlanterSideShort",
@@ -673,6 +747,7 @@ def extract(args):
             "MoonpoolShort": "MoonpoolUpgradeConsoleShort",
         },
         "BaseHatch": {
+            "ControlRoom": "ControlRoomHatch",
             "Room": "RoomHatch",
             "Corridor": "CorridorHatch",
             "Moonpool": "MoonpoolHatch",
@@ -683,6 +758,7 @@ def extract(args):
             "MapRoom": "MapRoomHatch",
         },
         "BaseWindow": {
+            "ControlRoom": "ControlRoomWindowSide",
             "Room": "RoomWindowSide",
             "Corridor": "CorridorWindow",
             "Moonpool": "MoonpoolWindowSide",
@@ -692,6 +768,7 @@ def extract(args):
             "MapRoom": "MapRoomWindowSide",
         },
         "BaseReinforcement": {
+            "ControlRoom": "ControlRoomReinforcementSide",
             "Room": "RoomReinforcementSide",
             "Moonpool": "MoonpoolReinforcementSide",
             "MoonpoolShort": "MoonpoolReinforcementSideShort",
@@ -774,13 +851,16 @@ def extract(args):
         for key in list(templates)
         if "ExtClosed" in key or "ExtOpened" in key
     }
+    templates |= {
+        key
+        for key in generators
+        if key.startswith(("ControlRoom", "MoonpoolExpansion"))
+    }
     model_paths = {}
     generator_physics = {}
     prefab_physics = {}
     built_components = {}
-    catalog = json.loads(
-        (game / "StreamingAssets/aa/catalog.json").read_text(encoding="utf-8-sig")
-    )
+    catalog = load_catalog(game / "StreamingAssets/aa/catalog.json")
     deps = dependency_index(catalog)
     if not args.catalog_only:
         paths = {
@@ -1141,6 +1221,8 @@ def extract(args):
                     rotation=0,
                 ),
             ]
+        if cell in ("ControlRoom", "MoonpoolExpansionE"):
+            walls = cell_face_records(base, cell, size)
         connections = [
             dict(
                 w,
@@ -1168,7 +1250,14 @@ def extract(args):
             geometry.append(
                 (
                     model_paths[main],
-                    [0, 0, -size[2] * 0.5] if tech == "BaseBulkhead" else center,
+                    [0, 0, -size[2] * 0.5]
+                    if tech == "BaseBulkhead"
+                    else [
+                        (2 * (dims[i] - 1) - [2, 0, 2][i]) * size[i] * 0.5
+                        for i in range(3)
+                    ]
+                    if cell == "MoonpoolExpansionE"
+                    else center,
                     90 if cell == "Connector" else 0,
                 )
             )
@@ -1209,6 +1298,17 @@ def extract(args):
                 )
                 for w in walls
             )
+        if cell == "MoonpoolExpansionE":
+            geometry.extend(
+                (model_paths.get("MoonpoolExpansionCap"), w["position"], w["rotation"])
+                for w in walls
+            )
+        if cell == "ControlRoom":
+            geometry.extend(
+                (model_paths.get("ControlRoomCoverSide"), w["position"], w["rotation"])
+                for w in walls
+            )
+            geometry.append((model_paths.get("ControlRoomModuleGeometry"), center, 0))
         if cell == "MapRoom":
             geometry.extend(
                 (model_paths.get("MapRoomCoverSide"), w["position"], w["rotation"])
@@ -1346,7 +1446,16 @@ def extract(args):
         body_mesh = ""
         mesh_parts = []
         if (
-            cell in ("Room", "LargeRoom", "Moonpool", "Corridor", "MapRoom")
+            cell
+            in (
+                "Room",
+                "LargeRoom",
+                "Moonpool",
+                "Corridor",
+                "MapRoom",
+                "ControlRoom",
+                "MoonpoolExpansionE",
+            )
             and geometry
         ):
             # Keep a complete fallback mesh, but expose authored replaceable wall,
@@ -1516,7 +1625,15 @@ def extract(args):
         elif occupancy == "console":
             allowed = ["Moonpool"]
         elif occupancy == "wall":
-            allowed = ["Room", "LargeRoom", "Moonpool", "Corridor", "MapRoom"]
+            allowed = [
+                "Room",
+                "LargeRoom",
+                "Moonpool",
+                "Corridor",
+                "MapRoom",
+                "ControlRoom",
+                "MoonpoolExpansionE",
+            ]
         elif occupancy == "ceiling":
             allowed = ["Room"] if face_name == "GlassDome" else ["LargeRoom"]
         elif occupancy in ("partition", "partition_door"):
@@ -1616,6 +1733,7 @@ def extract(args):
         export_textures(args, output, work)
     result = dict(
         schema_version=1,
+        game_id="below-zero" if below_zero else "subnautica",
         cell_size=size,
         pieces=pieces,
         recipes=recipes,
@@ -1645,6 +1763,7 @@ def main():
     for name in ["game", "output", "work", "assetstudio", "schema-probe"]:
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--data", type=Path)
+    p.add_argument("--events", type=Path)
     p.add_argument("--dotnet", default="dotnet")
     p.add_argument("--catalog-only", action="store_true")
     extract(p.parse_args())

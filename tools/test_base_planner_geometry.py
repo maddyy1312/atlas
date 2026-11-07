@@ -4,10 +4,22 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from extract_base_planner import planner_surface, underwater_models
+from extract_base_planner import planner_surface, underwater_models, cell_face_records
 
 
 class PlannerGeometryTests(unittest.TestCase):
+    def test_new_cell_faces_follow_game_enum_instead_of_original_ordinals(self):
+        source = """enum CellType : byte { Empty, ControlRoom = 2 }
+        FaceDef[][] faceDefs = new FaceDef[3][] { null, new FaceDef[0], new FaceDef[3] {
+            new FaceDef(0, 0, 1, Direction.West, FaceType.Solid),
+            new FaceDef(2, 0, 1, Direction.East, FaceType.Solid),
+            new FaceDef(1, 0, 1, Direction.Below, FaceType.ControlRoomModule) } };"""
+        faces = cell_face_records(source, "ControlRoom", [5, 3.5, 5])
+        self.assertEqual(len(faces), 2)
+        self.assertEqual(faces[0]["position"], [0, 0, 5])
+        self.assertEqual(faces[1]["normal"], [1, 0, 0])
+        self.assertEqual(cell_face_records(source, "Missing", [5, 3.5, 5]), [])
+
     def test_flood_and_water_mask_volumes_are_not_base_surfaces(self):
         for name, shader in [
             ("x_BaseWaterFog_BaseRoom", "FX/WBOIT-BaseCylinderFogVolume"),

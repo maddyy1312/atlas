@@ -13,9 +13,15 @@ use std::{
 const BENCHMARK: &str = include_str!("../assets/base-plan-benchmark.json");
 const MAX_SAVE_BYTES: u64 = 64 * 1024 * 1024;
 
+fn legacy_game() -> String {
+    "subnautica".into()
+}
+
 #[derive(Serialize, Deserialize)]
 struct SavedPlan {
     format: String,
+    #[serde(default = "legacy_game")]
+    game_id: String,
     version: u32,
     name: String,
     plan: Plan,
@@ -54,6 +60,10 @@ impl Library {
             std::fs::create_dir_all(&library.folder)?;
             let marker = library.folder.join(".examples-initialized");
             if marker.exists() {
+                return Ok(());
+            }
+            if crate::game_profile::active() != crate::game_profile::Game::Subnautica {
+                std::fs::write(marker, b"1")?;
                 return Ok(());
             }
             let path = library
@@ -119,6 +129,7 @@ impl Library {
         }
         let data = serde_json::to_vec_pretty(&SavedPlan {
             format: "atlas-base-plan".into(),
+            game_id: crate::game_profile::active().id().into(),
             version: 1,
             name: name.trim().into(),
             plan: plan.clone(),
@@ -148,6 +159,7 @@ impl Library {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read plan: {e}"))?;
+        crate::game_profile::validate_manifest(&value, crate::game_profile::active())?;
         let name = path
             .file_stem()
             .unwrap_or_default()
@@ -245,6 +257,9 @@ pub(super) fn validate(plan: &Plan) -> Result<(), String> {
             || !ids.insert(piece.id)
             || piece.tech.is_empty()
             || piece.yaw > 3
+            || piece.charging_capacity.is_some_and(|capacity| {
+                !capacity.is_finite() || capacity <= 0.0 || capacity > 100_000.0
+            })
             || !piece
                 .position
                 .iter()

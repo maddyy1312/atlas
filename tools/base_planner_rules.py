@@ -163,9 +163,15 @@ def extract_rules(evidence_dir, prefab_data, built_components=None, base_source=
             "source": "MapRoomFunctionality.Update: idle or active scan",
         },
         "moonpool": {
-            "rate_fraction": constant(code("Vehicle"), "maxRechargeFraction"),
-            "standard_vehicle_capacity": scalar("PowerCell", "Battery", "_capacity"),
-            "source": "Vehicle.UpdateEnergyRecharge (one-second tick), standard Seamoth power cell assumption",
+            "rate_fraction": constant(
+                code("Dockable") or code("Vehicle"), "maxRechargeFraction"
+            ),
+            "standard_vehicle_capacity": None
+            if code("BaseControlRoom")
+            else scalar("PowerCell", "Battery", "_capacity"),
+            "source": "Dockable.Recharge / VehicleDockingBay (one-second tick); supply total vehicle battery capacity"
+            if code("BaseControlRoom")
+            else "Vehicle.UpdateEnergyRecharge (one-second tick), standard Seamoth power cell assumption",
         },
         "spotlight": {
             "rate": constant(code("BaseSpotLight"), "powerPerSecond"),
@@ -180,7 +186,19 @@ def extract_rules(evidence_dir, prefab_data, built_components=None, base_source=
             "source": "GhostCrafter.Craft; charged per crafting action, not per second",
         },
         "chargers": {},
+        "room_power_control": bool(code("BaseControlRoom") and "SetPowered(" in base),
+        "recharge_platform": {
+            "rate_fraction": None,
+            "standard_vehicle_capacity": None,
+            "source": "BaseRechargePlatform.Update; one-second tick, vehicle/cell capacity must be supplied",
+        },
     }
+    platform = re.search(r"capacity \* ([\d.]+)f", code("BaseRechargePlatform"))
+    if platform:
+        energy["recharge_platform"]["rate_fraction"] = float(platform[1])
+    # This platform targets a Vehicle with an EnergyMixin. Its actual vehicle
+    # battery is runtime data, so do not assume an unrelated Seamoth power cell.
+
     craft_energy = re.search(
         r"CrafterLogic\.ConsumeEnergy\(powerRelay,\s*([\d.]+)f\)", code("GhostCrafter")
     )
@@ -269,6 +287,7 @@ def apply_rules(
         "BaseMoonpool": "moonpool",
         "BaseMoonpoolRotated": "moonpool",
         "BaseMapRoom": "scanner",
+        "BaseRechargePlatform": "recharge_platform",
         "BatteryCharger": "battery_charger",
         "PowerCellCharger": "power_cell_charger",
         "Spotlight": "spotlight",
@@ -324,7 +343,34 @@ def apply_rules(
                 if tech in ("BatteryCharger", "PowerCellCharger")
                 else rules["energy"][kind]
             )
-            piece["power"] = dict(values, kind=kind)
+            source_type = {
+                "filtration": "FiltrationMachine",
+                "scanner": "MapRoomFunctionality",
+                "spotlight": "BaseSpotLight",
+                "floodlight": "TechLight",
+                "battery_charger": "Charger",
+                "power_cell_charger": "Charger",
+                "crafting": "GhostCrafter",
+            }.get(kind)
+            source_file = (
+                Path(evidence) / (source_type + ".cs") if source_type else None
+            )
+            source_code = (
+                source_file.read_text(encoding="utf-8-sig")
+                if source_file and source_file.is_file()
+                else ""
+            )
+            piece["power"] = dict(
+                values,
+                kind=kind,
+                room_power_controlled=bool(
+                    rules["energy"]["room_power_control"]
+                    and (
+                        "powerConsumer.IsPowered()" in source_code
+                        or "baseComp.IsPowered(" in source_code
+                    )
+                ),
+            )
         else:
             piece["power"] = {}
     return rules

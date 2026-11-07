@@ -66,10 +66,20 @@ pub fn piece_integrity(rules: &Value, piece: &Piece) -> f32 {
 pub fn is_charger(tech: &str) -> bool {
     matches!(
         tech,
-        "BatteryCharger" | "PowerCellCharger" | "BaseMoonpool" | "BaseMoonpoolRotated"
+        "BatteryCharger"
+            | "PowerCellCharger"
+            | "BaseMoonpool"
+            | "BaseMoonpoolRotated"
+            | "BaseRechargePlatform"
     )
 }
 
+pub fn is_vehicle_charger(tech: &str) -> bool {
+    matches!(
+        tech,
+        "BaseMoonpool" | "BaseMoonpoolRotated" | "BaseRechargePlatform"
+    )
+}
 pub fn is_thermal(tech: &str) -> bool {
     tech == "ThermalPlant"
 }
@@ -132,6 +142,7 @@ fn kind(piece: &Piece) -> &str {
         "PowerCellCharger" => "power_cell_charger",
         "BaseMoonpool" | "BaseMoonpoolRotated" => "moonpool",
         "BaseMapRoom" => "scanner",
+        "BaseRechargePlatform" => "recharge_platform",
         "Spotlight" => "spotlight",
         "Techlight" => "floodlight",
         "Fabricator" | "Workbench" => "crafting",
@@ -145,7 +156,12 @@ fn power_piece(
     depth: f32,
     daylight: f32,
     temperature: f32,
+    unpowered: bool,
+    charging_capacity: Option<f32>,
 ) {
+    if unpowered && piece.power["room_power_controlled"].as_bool() == Some(true) {
+        return;
+    }
     let kind = kind(piece);
     if kind.is_empty() {
         return;
@@ -155,7 +171,14 @@ fn power_piece(
     } else {
         &rules["energy"][kind]
     };
-    let read = |field: &str| number(&piece.power, field).or_else(|| number(global, field));
+    let read = |field: &str| {
+        if field == "standard_vehicle_capacity" {
+            if let Some(capacity) = charging_capacity.filter(|n| n.is_finite() && *n > 0.0) {
+                return Some(capacity);
+            }
+        }
+        number(&piece.power, field).or_else(|| number(global, field))
+    };
     if matches!(kind, "solar" | "thermal" | "bioreactor" | "nuclear") {
         if let Some(value) = read("capacity") {
             summary.capacity += value;
@@ -210,8 +233,21 @@ fn power_piece(
                 .zip(read("standard_cell_capacity"))
                 .map(|((rate, slots), capacity)| rate * slots * capacity)
         }
+        "recharge_platform" => {
+            summary.assumptions.push("Recharge platform load requires the attached vehicle's battery capacity; it is not assumed to contain a Seamoth cell.".into());
+            read("rate_fraction")
+                .zip(read("standard_vehicle_capacity"))
+                .map(|(rate, capacity)| rate * capacity)
+        }
         "moonpool" => {
-            summary.assumptions.push("A charging Moonpool contains a standard Seamoth power cell; other vehicles/cells change the load.".into());
+            summary.assumptions.push(if charging_capacity.is_some() {
+                "Moonpool demand uses the chosen total vehicle battery capacity.".into()
+            } else {
+                global["source"]
+                    .as_str()
+                    .unwrap_or("Moonpool demand depends on vehicle and cell capacity.")
+                    .into()
+            });
             read("rate_fraction")
                 .zip(read("standard_vehicle_capacity"))
                 .map(|(rate, capacity)| rate * capacity)
@@ -312,6 +348,8 @@ pub fn totals(
             effective_depth,
             daylight,
             placement.temperature,
+            placement.unpowered,
+            placement.charging_capacity,
         );
     }
     // A linked bulkhead is one constructed face. The opposite connection
@@ -378,6 +416,8 @@ pub fn totals(
             effective_depth,
             daylight,
             attachment.temperature,
+            placement.unpowered,
+            None,
         );
     }
     summary.integrity = summary.networks.iter().map(|n| n.integrity).sum();
@@ -438,6 +478,47 @@ mod tests {
         assert!((a - b).abs() < 0.0001, "{a} != {b}");
     }
 
+    #[test]
+    fn below_zero_room_power_gates_only_imported_room_consumers() {
+        let mut charger = piece("BatteryCharger");
+        charger.power = json!({"kind":"battery_charger", "room_power_controlled":true});
+        let mut cell = placed(1, "Room");
+        cell.unpowered = true;
+        let solar = placed(3, "SolarPanel");
+        let fitted = Attachment {
+            id: 2,
+            parent_id: 1,
+            tech: "BatteryCharger".into(),
+            ..Default::default()
+        };
+        let catalog = [room(), charger, piece("SolarPanel")];
+        let off = totals(
+            &rules(),
+            &catalog,
+            &[cell.clone(), solar.clone()],
+            &[fitted.clone()],
+            1.0,
+            1.0,
+        );
+        close(off.consumption, 0.0);
+        assert!(off.production > 0.0);
+        cell.unpowered = false;
+        let on = totals(&rules(), &catalog, &[cell, solar], &[fitted], 1.0, 1.0);
+        close(on.consumption, 4.0);
+        close(on.integrity, off.integrity);
+    }
+    #[test]
+    fn vehicle_charging_uses_chosen_capacity_and_keeps_missing_capacity_unknown() {
+        let r = json!({"energy":{"recharge_platform":{"rate_fraction":0.02}}});
+        let mut device = placed(1, "BaseRechargePlatform");
+        let catalog = [piece("BaseRechargePlatform")];
+        let unknown = totals(&r, &catalog, &[device.clone()], &[], 0.0, 1.0);
+        assert!(!unknown.unknown.is_empty());
+        device.charging_capacity = Some(500.0);
+        let known = totals(&r, &catalog, &[device], &[], 0.0, 1.0);
+        close(known.consumption, 10.0);
+        assert!(known.unknown.is_empty());
+    }
     #[test]
     fn depth_only_multiplies_negative_hull_and_glass_only_changes_cell() {
         let r = rules();

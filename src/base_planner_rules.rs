@@ -78,6 +78,10 @@ pub struct Placement {
     pub yaw: u8,
     pub charging: bool,
     pub temperature: f32,
+    /// Below Zero Control Room state; older plans default to powered.
+    pub unpowered: bool,
+    /// Total battery capacity of a vehicle attached to a charging module.
+    pub charging_capacity: Option<f32>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -756,6 +760,10 @@ pub fn interior_allowed(
                 | "Observatory"
                 | "ControlRoom"
                 | "ControlRoomRotated"
+                | "MoonpoolExpansionE"
+                | "MoonpoolExpansionS"
+                | "MoonpoolExpansionW"
+                | "MoonpoolExpansionN"
         )
     {
         return Err("Select a habitable base piece to add interior components".into());
@@ -785,6 +793,12 @@ pub fn interior_allowed(
     }
     let owner_kind = owner.cell_type.as_str();
     let key = component.key();
+    if owner_kind.starts_with("MoonpoolExpansion")
+        && component.occupancy != "free"
+        && key != "BaseHatch"
+    {
+        return Err("The Seatruck dock accepts hatches and ordinary interior furnishings, not this base fitting".into());
+    }
     if matches!(
         key,
         "BaseFiltrationMachine" | "BaseBioReactor" | "BaseNuclearReactor" | "BaseWaterPark"

@@ -1172,9 +1172,42 @@ impl Planner {
                 self.dirty |= ui
                     .add(egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"))
                     .changed();
+                if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
+                    let control_room = self.plan.placements.iter().any(|p| p.tech == "BaseControlRoom");
+                    ui.add_enabled_ui(control_room, |ui| {
+                        egui::CollapsingHeader::new("Control Room power settings").show(ui, |ui| {
+                            ui.weak("Turn room loads off for the power estimate. Generators continue supplying the base.");
+                            for index in 0..self.plan.placements.len() {
+                                let placement = &self.plan.placements[index];
+                                let Some(piece) = rules::find_piece(&self.data.pieces, &placement.tech) else { continue; };
+                                if !piece.is_cell() || matches!(piece.cell_type.as_str(), "Foundation" | "RechargePlatform" | "ControlRoom" | "ControlRoomRotated") { continue; }
+                                let mut powered = !placement.unpowered;
+                                if ui.push_id(placement.id, |ui| ui.checkbox(&mut powered, format!("{} · {}", piece.name, placement.id))).inner.changed() {
+                                    self.plan.placements[index].unpowered = !powered;
+                                    self.dirty = true;
+                                }
+                            }
+                        });
+                    });
+                    if !control_room { ui.weak("Add a Control Room to plan room power settings."); }
+                }
                 // Thermal output still depends on the chosen environment;
                 // charging and scanning always use their active consumption.
                 for index in 0..self.plan.placements.len() {
+                    let piece = &self.plan.placements[index];
+                    if crate::base_planner_energy::is_vehicle_charger(&piece.tech) {
+                        let mut capacity = piece.charging_capacity.unwrap_or(0.0);
+                        let changed = ui.push_id((piece.id, "vehicle-capacity"), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Charging vehicle battery capacity");
+                                ui.add(egui::DragValue::new(&mut capacity).range(0.0..=10_000.0).speed(10.0).suffix(" energy")).changed()
+                            }).inner
+                        }).inner;
+                        if changed {
+                            self.plan.placements[index].charging_capacity = (capacity > 0.0).then_some(capacity);
+                            self.dirty = true;
+                        }
+                    }
                     let piece = &self.plan.placements[index];
                     if crate::base_planner_energy::is_thermal(&piece.tech) {
                         let name = rules::find_piece(&self.data.pieces, &piece.tech)
