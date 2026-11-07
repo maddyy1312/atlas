@@ -66,20 +66,43 @@ def extract(dump, textures, language, output):
     lang = jsonc(language)
     text = dump.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
     records = entries_from_dump(text)
-    sources = [
-        a.findtext("Source")
-        for a in ET.parse(dump.parent / "assets.xml").findall("Asset")
-        if a.findtext("Name") == "PDAData"
-    ]
+    marker = dump.parent / "selected-pda.json"
+    selected = (
+        json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
+    )
+    sources = (
+        [
+            a.findtext("Source")
+            for a in ET.parse(dump.parent / "assets.xml").findall("Asset")
+            if (
+                a.findtext("Name") == selected["name"]
+                and int(a.findtext("PathID")) == selected["path_id"]
+            )
+            if selected
+        ]
+        if selected
+        else [
+            a.findtext("Source")
+            for a in ET.parse(dump.parent / "assets.xml").findall("Asset")
+            if a.findtext("Name") == "PDAData"
+        ]
+    )
     if len(set(sources)) != 1:
         raise ValueError("Expected one PDAData serialized source")
+    source_name = Path(sources[0]).name
+    links_path = textures / "source-links.json"
+    links = (
+        json.loads(links_path.read_text(encoding="utf-8"))
+        if links_path.is_file()
+        else {}
+    )
     index = {}
     for asset in ET.parse(textures / "assets.xml").findall("Asset"):
-        if (
-            asset.findtext("Type") == "Texture2D"
-            and asset.findtext("Source") == sources[0]
-        ):
-            index[int(asset.findtext("PathID"))] = asset.findtext("Name")
+        if asset.findtext("Type") == "Texture2D":
+            key = (Path(asset.findtext("Source")).name, int(asset.findtext("PathID")))
+            if key in index:
+                raise ValueError("Ambiguous source-qualified encyclopedia texture")
+            index[key] = asset.findtext("Name")
     output.mkdir(parents=True, exist_ok=True)
     images = output / "encyclopedia-images"
     images.mkdir(exist_ok=True)
@@ -105,12 +128,17 @@ def extract(dump, textures, language, output):
             kind=record["kind"],
         )
         if record["image_id"]:
+            image_source = source_name
             if record["image_file"] != 0:
-                raise ValueError(
-                    "External image reference requires a serialized-file resolver: "
-                    + key
-                )
-            name = index.get(record["image_id"])
+                externals = links.get(source_name, [])
+                file_id = record["image_file"]
+                if not 0 < file_id <= len(externals):
+                    raise ValueError(
+                        "External image reference requires a serialized-file resolver: "
+                        + key
+                    )
+                image_source = Path(externals[file_id - 1]).name
+            name = index.get((image_source, record["image_id"]))
             if name is None:
                 raise ValueError("Missing same-source texture: " + key)
             source = textures / f"{name} @{record['image_id']}.png"

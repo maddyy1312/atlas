@@ -93,9 +93,12 @@ def discover(folder, document, bank_events=()):
         if not any(t["source_event"] == event for t in tracks):
             tracks.append(track)
 
+    pda_prefix = (
+        "PDADataV2 @" if document.get("game_id") == "below-zero" else "PDAData @"
+    )
     for candidates in texts.values():
         for file, text in candidates:
-            if file.name.startswith("PDAData @"):
+            if file.name.startswith(pda_prefix):
                 for block in re.split(r"\n\t{3}\[\d+\]\n", text):
                     key = re.search(r'\bstring key = ("(?:\\.|[^"\\])*")', block)
                     refs = pointers(block, "sound")
@@ -171,7 +174,7 @@ def discover(folder, document, bank_events=()):
                                 record["conditions"].append(fact)
                         add(record, event, file.name + ": loopingEmitter")
                 continue
-            if typename not in types:
+            if typename not in types or document.get("game_id") == "below-zero":
                 continue
             tracks = [
                 (field, sound(pid, group(file)))

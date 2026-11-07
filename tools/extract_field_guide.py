@@ -44,11 +44,23 @@ def survival_rules(folder):
     result = {"food_per_second": None, "water_per_second": None, "decay_floor": None}
     # Associate each temporary with the actual food/water subtraction. This
     # intentionally does not depend on the decompiler's temporary-variable names.
-    for variable, divisor, multiplier in re.findall(
-        r"float\s+(\w+)\s*=\s*timePassed\s*/\s*([\d.]+)f?\s*\*\s*([\d.]+)f?\s*;", text
-    ):
+    formulas = list(
+        re.finditer(
+            r"float\s+(\w+)\s*=\s*timePassed\s*/\s*([\d.]+)f?\s*\*\s*([\d.]+)f?\s*;",
+            text,
+        )
+    )
+    for index, match in enumerate(formulas):
+        variable, divisor, multiplier = match.groups()
         if float(divisor) <= 0:
             continue
+        # A decompiler can reuse the same temporary name in separate methods.
+        # Associate its subtraction only until the next independent rate formula.
+        body = text[
+            match.end() : formulas[index + 1].start()
+            if index + 1 < len(formulas)
+            else len(text)
+        ]
         for stat in ("food", "water"):
             if re.search(
                 r"\b"
@@ -58,7 +70,7 @@ def survival_rules(folder):
                 + r"\s*-\s*"
                 + re.escape(variable)
                 + r"\b",
-                text,
+                body,
             ):
                 result[stat + "_per_second"] = float(multiplier) / float(divisor)
     floors = re.findall(

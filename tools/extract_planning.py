@@ -40,7 +40,13 @@ def extract(evidence, dump, language, output, context=None):
         return float(m[1]) if m else None
 
     status("Reading blueprint prerequisites and scan requirements", 0.1)
-    pda = document("PDAData")
+    selections = list(dump.rglob("selected-pda.json"))
+    if selections:
+        if len(selections) != 1:
+            raise ValueError("Ambiguous selected current PDA data")
+        pda = (selections[0].parent / "PDAData.txt").read_text(encoding="utf-8-sig")
+    else:
+        pda = document("PDAData")
     if not enum or not pda:
         raise ValueError(
             "Planning import requires TechType definitions and the PDAData component from the selected game."
@@ -115,7 +121,14 @@ def extract(evidence, dump, language, output, context=None):
             for event in json.loads(events.read_text(encoding="utf-8-sig")).get(
                 "events", []
             ):
-                for effect in event.get("effects", []):
+                for unlock in event.get("blueprint_unlocks", []):
+                    add(
+                        unlock.get("tech"),
+                        dict(kind="event", id=event["id"], name=event["title"]),
+                    )
+                for effect in (
+                    [] if event.get("blueprint_unlocks") else event.get("effects", [])
+                ):
                     target = re.fullmatch(
                         r"(?:Make blueprint available|Add scanner blueprint progress/unlockable): (.+)\.",
                         effect,

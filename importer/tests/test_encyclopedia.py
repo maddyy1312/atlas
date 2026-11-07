@@ -74,6 +74,24 @@ class EncyclopediaTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "External image"):
                 module.extract(*self.fixture(Path(t), image=77, file=1))
 
+    def test_external_image_is_resolved_by_serialized_source_not_bare_pathid(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as t:
+            args = self.fixture(Path(t), image=77, file=1)
+            (args[1] / "source-links.json").write_text(
+                json.dumps({"scene": ["referenced"]})
+            )
+            (args[1] / "assets.xml").write_text(
+                "<Assets><Asset><Name>Wrong</Name><Source>unrelated</Source><PathID>77</PathID><Type>Texture2D</Type></Asset>"
+                "<Asset><Name>Right</Name><Source>referenced</Source><PathID>77</PathID><Type>Texture2D</Type></Asset></Assets>"
+            )
+            Image.new("RGB", (1, 1)).save(args[1] / "Wrong @77.png")
+            Image.new("RGB", (4, 3)).save(args[1] / "Right @77.png")
+            result = module.extract(*args)
+            with Image.open(args[3] / result["entries"][0]["image"]) as decoded:
+                self.assertEqual(decoded.size, (4, 3))
+
     def test_wrong_source_pathid_rejected(self):
         with tempfile.TemporaryDirectory() as t:
             args = self.fixture(Path(t), image=77)

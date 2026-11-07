@@ -99,9 +99,9 @@ impl Events {
         let Some(document) = &self.document else {
             let mut import = false;
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("Events and radio");
+                ui.heading(if crate::game_profile::active() == crate::game_profile::Game::BelowZero { "Events and contacts" } else { "Events and radio" });
                 if let Some(error) = &self.error { ui.label(error); }
-                ui.label("Import event records from your installed Subnautica game to view radio messages, story events and their triggers.");
+                ui.label("Import event records from your selected game to view radio messages, story events and their triggers.");
                 import = ui.button("Import events…").clicked();
             });
             return import;
@@ -113,7 +113,13 @@ impl Events {
             .default_width(340.0)
             .width_range(240.0..=520.0)
             .show(ctx, |ui| {
-                ui.heading("Events and radio");
+                ui.heading(
+                    if crate::game_profile::active() == crate::game_profile::Game::BelowZero {
+                        "Events and contacts"
+                    } else {
+                        "Events and radio"
+                    },
+                );
                 import = ui
                     .button(if document.media_version == 0 {
                         "Import audio…"
@@ -218,7 +224,15 @@ impl Events {
                         ui.set_max_width(ui.available_width().min(1040.));
                         ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
                         let Some(index) = self.selected else {
-                            ui.heading("Events and radio");
+                            ui.heading(
+                                if crate::game_profile::active()
+                                    == crate::game_profile::Game::BelowZero
+                                {
+                                    "Events and contacts"
+                                } else {
+                                    "Events and radio"
+                                },
+                            );
                             ui.label(
                                 "Select an event to view its message, conditions and consequences.",
                             );
