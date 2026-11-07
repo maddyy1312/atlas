@@ -142,6 +142,35 @@ class DataManagerTests(unittest.TestCase):
                 manage_data.delete(root, "recipes")
             self.assertEqual((root / "recipes.json").read_bytes(), before)
 
+    def test_fresh_below_zero_map_supplies_internal_mesh_before_texture_check(self):
+        import argparse
+        import import_game
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            obj = object.__new__(import_game.Importer)
+            obj.identity = "below-zero"
+            obj.output = root / "data"
+            obj.build = root / "build"
+            (obj.build / "data").mkdir(parents=True)
+            obj.game = root / "game"
+            (obj.game / "Managed").mkdir(parents=True)
+            (obj.game / "Managed/Assembly-CSharp.dll").write_bytes(b"assembly")
+            obj.args = argparse.Namespace(keep_work=True)
+            # Stop at the first extraction: prerequisites must allow a fresh map,
+            # without pretending a standalone textures import can create its mesh.
+            obj.schema = Mock(side_effect=RuntimeError("extraction reached"))
+            with self.assertRaisesRegex(RuntimeError, "extraction reached"):
+                obj.execute_addon("map")
+            obj.schema.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "missing metadata.json"):
+                obj.execute_addon("terrain")
+            obj.output.mkdir()
+            (obj.output / "metadata.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "missing mesh3d/terrain.bin"):
+                obj.execute_addon("terrain-colours")
+
     def test_individual_overlay_import_does_not_rebuild_world_or_require_a_map(self):
         import argparse
 

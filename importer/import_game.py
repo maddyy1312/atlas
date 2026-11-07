@@ -1997,6 +1997,11 @@ class Importer:
                 "The selected game differs from this cache. Import all game data first."
             )
         owned = [name for part in parts for name in part["files"]]
+        ids = {p["key"] for p in parts}
+        # Rasterization produces the internal mesh even when the 3D world viewer
+        # is unavailable. Include these outputs before checking texture inputs.
+        if "terrain" in ids:
+            owned = list(dict.fromkeys([*owned, "mesh3d"]))
         for part in parts:
             for dependency in part.get("requires", []):
                 supplied = any(
@@ -2032,12 +2037,9 @@ class Importer:
             if (self.output / name).is_file():
                 shutil.copy2(self.output / name, self.build / "data" / name)
         self.total = 5
-        ids = {p["key"] for p in parts}
-        # Terrain and categorical biomes must activate at matching dimensions in one swap.
+        # Publish raster-aligned metadata only after validating its source inputs.
         if "terrain" in ids:
-            owned = list(
-                dict.fromkeys([*owned, "metadata.json", "biomes.bin", "mesh3d"])
-            )
+            owned = list(dict.fromkeys([*owned, "metadata.json", "biomes.bin"]))
         if any(p["group"] == "Map" for p in parts) and key != "terrain-colours":
             if key not in (
                 "terrain",
