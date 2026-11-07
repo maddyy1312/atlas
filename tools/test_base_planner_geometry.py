@@ -1,5 +1,6 @@
 """Synthetic regressions for visible planner surfaces and underwater variants."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,3 +57,26 @@ class PlannerGeometryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeneratorRootTests(unittest.TestCase):
+    def test_same_name_nested_model_does_not_replace_real_generator_root(self):
+        import tempfile
+        from extract_base_planner import generator_roots
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            rows = []
+            for ident, parent in [(1, 10), (2, 20), (3, 0)]:
+                path = folder / f"{ident}.json"
+                path.write_text(
+                    json.dumps({"m_Transform": {"m_Father": {"m_PathID": parent}}}),
+                    encoding="utf-8",
+                )
+                rows.append(
+                    [ident, "BaseControlRoom", "GameObject", "source", str(path)]
+                )
+            (folder / "asset-index.json").write_text(json.dumps(rows), encoding="utf-8")
+            self.assertEqual(
+                generator_roots(folder, "BaseControlRoom", "source"), [(3, "source")]
+            )

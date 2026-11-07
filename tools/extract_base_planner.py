@@ -351,6 +351,29 @@ def planner_surface(doc):
     )
 
 
+def generator_roots(folder, name, source):
+    """Prefab roots have no parent; same-name nested display models are not roots."""
+    candidates = [
+        (ident, src, path)
+        for ident, label, kind, src, path in index(folder)
+        if kind == "GameObject"
+        and src == source
+        and label.casefold() == name.casefold()
+    ]
+    roots = []
+    for ident, src, path in candidates:
+        if path:
+            document = json.loads(path.read_text(encoding="utf-8-sig"))
+            parent = document.get("m_Transform", {}).get("m_Father")
+            if parent is not None and parent.get("m_PathID") == 0:
+                roots.append((ident, src))
+    if len(roots) == 1:
+        return roots
+    if len(roots) > 1 or len(candidates) > 1:
+        raise ValueError("Ambiguous generator prefab root: " + name)
+    return [(ident, src) for ident, src, _ in candidates]
+
+
 def underwater_models(folder, source, hide_supports=False):
     """Use BaseSurfaceModel's actual serialized wet/dry references."""
     overrides = {}
@@ -566,10 +589,18 @@ def extract(args):
     if below_zero and event_path and event_path.is_file():
         events = json.loads(event_path.read_text(encoding="utf-8-sig"))
         if events.get("game_id") != "below-zero" or events.get("story_version") != 2:
-            raise ValueError("Base Planning needs the selected Below Zero story dataset")
+            raise ValueError(
+                "Base Planning needs the selected Below Zero story dataset"
+            )
         for event in events.get("events", []):
             for grant in event.get("blueprint_unlocks", []):
-                unlocks.setdefault(grant["tech"], []).append(dict(method="Story blueprint unlock", description=event.get("id", ""), source=event.get("source", "")))
+                unlocks.setdefault(grant["tech"], []).append(
+                    dict(
+                        method="Story blueprint unlock",
+                        description=event.get("id", ""),
+                        source=event.get("source", ""),
+                    )
+                )
     order = [row for row in order if row[0] in unlocks]
     if not order:
         raise ValueError("No normally obtainable Habitat Builder entries were found")
@@ -923,13 +954,7 @@ def extract(args):
                 if (folder / "primary-source").is_file()
                 else None
             )
-            roots = [
-                (i, src)
-                for i, n, k, src, p in index(folder)
-                if k == "GameObject"
-                and src == primary
-                and n.casefold() == generators[key].casefold()
-            ]
+            roots = generator_roots(folder, generators[key], primary)
             target = work / "generator-models" / (key + ".bin")
             if key in ("RoomBioReactor", "RoomNuclearReactor"):
                 from extract_encyclopedia_prefabs import scalar
