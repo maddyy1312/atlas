@@ -15,6 +15,25 @@ pub(crate) enum AppScreen {
     Settings,
 }
 
+fn primary_tabs(
+    game: game_profile::Game,
+    map_3d: bool,
+) -> impl Iterator<Item = (AppScreen, &'static str)> {
+    [
+        (AppScreen::Map, "Map"),
+        (AppScreen::Map3d, "3D Map"),
+        (AppScreen::Encyclopedia, "Encyclopedia"),
+        (AppScreen::Crafting, "Crafting"),
+        (AppScreen::BasePlanning, "Base Planning"),
+        (AppScreen::PlanningTools, "Tools"),
+        (AppScreen::Events, "Events"),
+    ]
+    .into_iter()
+    .filter(move |(screen, _)| {
+        *screen != AppScreen::Map3d || map_3d && game == game_profile::Game::Subnautica
+    })
+}
+
 /// Experimental viewers stay opt-in, including for preferences created by older builds.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -185,23 +204,22 @@ impl DistributionApp {
                     .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
                     .err()
             });
-        let (mut atlas, mut error) = if data.join("manifest.json").is_file()
-            && game_profile::active() == game_profile::Game::Subnautica
-        {
-            match std::fs::read(data.join("manifest.json"))
-                .map_err(|e| e.to_string())
-                .and_then(|b| {
-                    serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string())
-                })
-                .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
-                .and_then(|_| assets::load_directory(&data))
-            {
-                Ok(()) => (Some(Atlas::from_context(&cc.egui_ctx)), None),
-                Err(error) => (None, Some(error)),
-            }
-        } else {
-            (None, None)
-        };
+        let (mut atlas, mut error) =
+            if data.join("manifest.json").is_file() && data.join("metadata.json").is_file() {
+                match std::fs::read(data.join("manifest.json"))
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string())
+                    })
+                    .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
+                    .and_then(|_| assets::load_directory(&data))
+                {
+                    Ok(()) => (Some(Atlas::from_context(&cc.egui_ctx)), None),
+                    Err(error) => (None, Some(error)),
+                }
+            } else {
+                (None, None)
+            };
         if let Some(atlas) = &mut atlas {
             atlas.terrain_lod = preferences["terrain_lod"].as_bool().unwrap_or(true);
             atlas.render_floating_island = preferences["render_floating_island"]
@@ -224,16 +242,19 @@ impl DistributionApp {
             selected_map_profile = "legacy".into();
         }
         let selected_root = map_imports::root_for(&data, &selected_map_profile);
-        let show_setup = !data.join("manifest.json").is_file()
-            && game_profile::active() == game_profile::Game::Subnautica;
-        let initial_screen = if game_profile::active() == game_profile::Game::BelowZero {
-            AppScreen::Crafting
-        } else if unfinished.map_3d && atlas.is_none() && data.join("mesh3d/terrain.bin").is_file()
-        {
-            AppScreen::Map3d
-        } else {
-            AppScreen::Map
-        };
+        let show_setup = !data.join("manifest.json").is_file();
+        let initial_screen =
+            if game_profile::active() == game_profile::Game::BelowZero && atlas.is_none() {
+                AppScreen::GameData
+            } else if unfinished.map_3d
+                && game_profile::active() == game_profile::Game::Subnautica
+                && atlas.is_none()
+                && data.join("mesh3d/terrain.bin").is_file()
+            {
+                AppScreen::Map3d
+            } else {
+                AppScreen::Map
+            };
         Self {
             atlas,
             map3d: map3d::Viewer::new(selected_root),
@@ -532,7 +553,8 @@ impl DistributionApp {
     pub(crate) fn settings(&mut self, ctx: &egui::Context) {
         let busy = self.setup.is_running()
             || self.background_imports.iter().any(|job| job.is_running())
-            || self.map3d.exports_busy();
+            || self.map3d.exports_busy()
+            || self.data_manager.is_busy();
         let mut restart = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Settings");
@@ -572,8 +594,8 @@ impl DistributionApp {
                 .default_open(true)
                 .show(ui, |ui| {
                     ui.label("Base Planning: large-room partitions are currently disabled.");
-                    ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
-                    ui.checkbox(&mut self.unfinished.object_renders, "Object Renders");
+                    if game_profile::active() == game_profile::Game::Subnautica { ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
+                    ui.checkbox(&mut self.unfinished.object_renders, "Object Renders"); }
                     ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
                 });
         });
@@ -621,33 +643,21 @@ impl DistributionApp {
         if selected_game != game_profile::active() {
             self.switch_game(ctx, selected_game);
         }
-        if game_profile::active() == game_profile::Game::BelowZero {
-            egui::TopBottomPanel::top("below_zero_tabs").show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    self.navigation_tab(ui, AppScreen::Crafting, "Crafting");
-                    self.navigation_tab(ui, AppScreen::GameData, "Game data");
-                    self.navigation_tab(ui, AppScreen::Settings, "Settings");
-                });
-            });
-            return;
-        }
         let previous = self.screen;
         egui::TopBottomPanel::top("application_tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.navigation_tab(ui, AppScreen::Settings, "Settings");
-                    self.navigation_tab(ui, AppScreen::Saves, "Saves");
+                    if game_profile::active() == game_profile::Game::Subnautica {
+                        self.navigation_tab(ui, AppScreen::Saves, "Saves");
+                    }
                     self.navigation_tab(ui, AppScreen::GameData, "Game data");
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        self.navigation_tab(ui, AppScreen::Map, "Map");
-                        if self.unfinished.map_3d {
-                            self.navigation_tab(ui, AppScreen::Map3d, "3D Map");
+                        for (screen, name) in
+                            primary_tabs(game_profile::active(), self.unfinished.map_3d)
+                        {
+                            self.navigation_tab(ui, screen, name);
                         }
-                        self.navigation_tab(ui, AppScreen::Encyclopedia, "Encyclopedia");
-                        self.navigation_tab(ui, AppScreen::Crafting, "Crafting");
-                        self.navigation_tab(ui, AppScreen::BasePlanning, "Base Planning");
-                        self.navigation_tab(ui, AppScreen::PlanningTools, "Tools");
-                        self.navigation_tab(ui, AppScreen::Events, "Events");
                     });
                 });
             });
@@ -761,30 +771,6 @@ impl eframe::App for DistributionApp {
             }
             return;
         }
-        if game_profile::active() == game_profile::Game::BelowZero {
-            match self.screen {
-                AppScreen::Settings => self.settings(ctx),
-                AppScreen::GameData => {
-                    let mut import = false;
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.heading("Below Zero game data");
-                        ui.label("Crafting recipes and icons are available. Maps, encyclopedia and other tools are being adapted.");
-                        ui.weak(storage::data_dir().display().to_string());
-                        import = ui.add_enabled(!self.setup.is_running(), egui::Button::new("Import / refresh crafting recipes and icons")).clicked();
-                        if let Some(error) = &self.map_error { ui.colored_label(Color32::LIGHT_RED, error); }
-                    });
-                    if import {
-                        self.open_setup(setup::Setup::section_import("crafting".into()));
-                    }
-                }
-                _ => {
-                    if self.crafting.ui(ctx) {
-                        self.open_setup(setup::Setup::section_import("crafting".into()));
-                    }
-                }
-            }
-            return;
-        }
         if matches!(self.screen, AppScreen::Map | AppScreen::Map3d) {
             self.profile_toolbar(ctx);
         }
@@ -793,7 +779,8 @@ impl eframe::App for DistributionApp {
             atlas.set_save(self.saves.snapshot.clone());
             atlas.update_floating_island_bounds();
             atlas.update_floating_island_depth(ctx);
-            atlas.object_renders_enabled = self.unfinished.object_renders;
+            atlas.object_renders_enabled = self.unfinished.object_renders
+                && game_profile::active() == game_profile::Game::Subnautica;
             atlas.alien_arches_enabled = self.unfinished.alien_arches;
             if !atlas.object_renders_enabled {
                 // Turning an experimental feature off also stops its active
@@ -1038,4 +1025,30 @@ pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod game_parity_tests {
+    use super::*;
+    #[test]
+    fn below_zero_exposes_all_shared_screens_except_deferred_world_3d() {
+        let original: Vec<_> = primary_tabs(game_profile::Game::Subnautica, false)
+            .map(|(_, name)| name)
+            .collect();
+        let below_zero: Vec<_> = primary_tabs(game_profile::Game::BelowZero, true)
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(original, below_zero);
+        assert_eq!(
+            below_zero,
+            [
+                "Map",
+                "Encyclopedia",
+                "Crafting",
+                "Base Planning",
+                "Tools",
+                "Events"
+            ]
+        );
+    }
 }

@@ -161,6 +161,12 @@ impl Dashboard {
 /// Accept older files, but only expose their base design. The removed sharing
 /// sections can never modify food, garden, crafting, markers or locations.
 fn base_only(mut plan: SharedPlan) -> Result<SharedPlan, String> {
+    if plan.game_id != crate::game_profile::active().id() {
+        return Err(format!(
+            "This design belongs to {}. Switch games before opening it.",
+            plan.game_id
+        ));
+    }
     if !plan
         .base
         .as_ref()

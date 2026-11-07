@@ -122,7 +122,7 @@ impl Atlas {
                                     ui.selectable_value(&mut self.small_caves, true, "Small Caves");
                                 });
                                 if self.small_caves {
-                                    let names = maps::small_cave_names();
+                                    let names = maps::small_cave_names_for(&self.meta);
                                     egui::ComboBox::from_id_salt("small_caves_selector")
                                         .selected_text(names.get(self.cave_step).copied().unwrap_or("Height slice"))
                                         .show_ui(ui, |ui| {
@@ -152,7 +152,7 @@ impl Atlas {
                                 } else {
                                     // Surface includes land; preserve the dataset indices for caves.
                                     self.biome_step = self.biome_step.clamp(1, 5);
-                                    ui.label(LAYER_NAMES[self.biome_step]);
+                                    ui.label(self.meta.layer_name(self.biome_step));
                                     ui.add(
                                         egui::Slider::new(&mut self.biome_step, 1..=5)
                                             .integer()
@@ -200,7 +200,7 @@ impl Atlas {
                                     let available = self.map_data_root.join("terrain-colours/index.json").is_file();
                                     ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain Textures"))
                                         .on_hover_text(if available { "Show the game's ground textures in both maps." } else { "Import Terrain Textures in Game data." });
-                                    ui.checkbox(&mut self.render_floating_island, "Render floating island");
+                                    if !self.meta.is_below_zero() { ui.checkbox(&mut self.render_floating_island, "Render floating island"); }
                                     ui.checkbox(&mut self.terrain_lod, "Distance-based terrain LOD")
                                         .on_hover_text("Turn off to load and render every tile at the selected import’s full detail in both maps. This can use substantially more memory and take longer to load.");
                                     ui.checkbox(&mut self.biome_borders, "Biome borders");
@@ -245,6 +245,7 @@ impl Atlas {
                                 });
                                 }
                                 ui.collapsing("Overlays", |ui| {
+                                    if !self.meta.is_below_zero() {
                                     ui.checkbox(&mut self.aurora_visible, "Aurora");
                                     if self.aurora_visible
                                         && !self.aurora_shape.intact_polygons.is_empty()
@@ -262,11 +263,14 @@ impl Atlas {
                                             );
                                         });
                                     }
-                                    ui.checkbox(&mut self.crater_outline, "Outline crater");
+                                    }
+                                    ui.checkbox(&mut self.crater_outline, if self.meta.is_below_zero() { "Outline world edge" } else { "Outline crater" });
+                                    if !self.meta.is_below_zero() {
                                     ui.checkbox(&mut self.start_area, "Lifepod 5 start area");
                                     self.dirty |= ui
                                         .checkbox(&mut self.lifepods, "Wrecked Lifepods")
                                         .changed();
+                                    }
                                     if self.alien_arches_enabled {self.overlays.arch_controls(ui);}
                                     self.overlays.controls(ui);
                                 });

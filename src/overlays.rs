@@ -4,19 +4,19 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Radiation {
     center_xyz: [f32; 3],
     start_radius: f32,
     max_radius: f32,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Explosion {
     center_xyz: [f32; 3],
     damage_radius: f32,
     force_radius: f32,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Hazards {
     radiation: Radiation,
     explosion: Explosion,
@@ -25,7 +25,7 @@ struct Hazards {
 struct Route {
     points_xyz: Vec<[f32; 3]>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Routes {
     paths: Vec<Route>,
 }
@@ -120,6 +120,9 @@ pub struct Overlays {
     explosion: bool,
     treaders: bool,
     build_area: bool,
+    hazards_available: bool,
+    routes_available: bool,
+    build_available: bool,
     hazards: Hazards,
     routes: Routes,
     build_map: BuildMap,
@@ -206,15 +209,26 @@ impl Overlays {
             .iter()
             .map(|s| classify_layer(meta, batches, s.position_xyz, None))
             .collect();
-        let hazards: Hazards =
-            serde_json::from_str(atlas_core::assets::text("aurora-hazards.json"))
-                .expect("Game hazard zones");
-        let routes = serde_json::from_str(atlas_core::assets::text("sea-treader-paths.json"))
-            .expect("Game Sea Treader paths");
-        let build_map: BuildMap =
-            serde_json::from_str(atlas_core::assets::text("mvb-placement.json"))
-                .expect("Game construction mask");
-        let mask = atlas_core::assets::bytes("mvb-placement-mask.bin");
+        let hazards_available = atlas_core::assets::optional_bytes("aurora-hazards.json").is_some();
+        let routes_available =
+            atlas_core::assets::optional_bytes("sea-treader-paths.json").is_some();
+        let build_available = atlas_core::assets::optional_bytes("mvb-placement.json").is_some();
+        let hazards: Hazards = atlas_core::assets::optional_bytes("aurora-hazards.json")
+            .and_then(|b| serde_json::from_slice(b).ok())
+            .unwrap_or_default();
+        let routes: Routes = atlas_core::assets::optional_bytes("sea-treader-paths.json")
+            .and_then(|b| serde_json::from_slice(b).ok())
+            .unwrap_or_default();
+        let build_map: BuildMap = atlas_core::assets::optional_bytes("mvb-placement.json")
+            .and_then(|b| serde_json::from_slice(b).ok())
+            .unwrap_or(BuildMap {
+                width: 1,
+                height: 1,
+                world_size: 4096.0,
+                origin_xz: [-2048.0, -2048.0],
+                mask_orientation: "row0-maxZ".into(),
+            });
+        let mask = atlas_core::assets::optional_bytes("mvb-placement-mask.bin").unwrap_or(&[1]);
         assert_eq!(mask.len(), build_map.width * build_map.height);
         assert_eq!(build_map.mask_orientation, "row0-maxZ");
         let pixels = mask
@@ -242,6 +256,9 @@ impl Overlays {
             explosion: false,
             treaders: false,
             build_area: false,
+            hazards_available,
+            routes_available,
+            build_available,
             hazards,
             routes,
             build_map,
@@ -487,34 +504,43 @@ impl Overlays {
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.features.brine_pools.is_empty(),|ui|{ui.checkbox(&mut self.brine,"Brine pools").on_hover_text("Game-authored acid trigger and water atmosphere bounds; green acidic, blue non-acidic. Import World features in Game data if unavailable.");});
 
-        ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Manual preview of the radiation sphere's horizontal reach across all depths. Actual exposure depends on depth, protection and game state; this does not read your save. Shown on islands / surface layers.");
-        if self.radiation {
-            ui.add(
-                egui::Slider::new(
-                    &mut self.radiation_radius,
-                    0.0..=self.hazards.radiation.max_radius,
-                )
-                .suffix(" m"),
-            );
-            ui.horizontal(|ui| {
-                if ui.button("Initial").clicked() {
-                    self.radiation_radius = self.hazards.radiation.start_radius;
-                }
-                if ui.button("Maximum").clicked() {
-                    self.radiation_radius = self.hazards.radiation.max_radius;
-                }
-                if ui.button("Cleared").clicked() {
-                    self.radiation_radius = 0.0;
-                }
-            });
+        if self.hazards_available {
+            ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Manual preview of the radiation sphere's horizontal reach across all depths. Actual exposure depends on depth, protection and game state; this does not read your save. Shown on islands / surface layers.");
+            if self.radiation {
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.radiation_radius,
+                        0.0..=self.hazards.radiation.max_radius,
+                    )
+                    .suffix(" m"),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Initial").clicked() {
+                        self.radiation_radius = self.hazards.radiation.start_radius;
+                    }
+                    if ui.button("Maximum").clicked() {
+                        self.radiation_radius = self.hazards.radiation.max_radius;
+                    }
+                    if ui.button("Cleared").clicked() {
+                        self.radiation_radius = 0.0;
+                    }
+                });
+            }
+            ui.checkbox(&mut self.explosion,"Explosion damage zone").on_hover_text(format!("One-time {} m damage sphere, projected across all depths. Not a persistent hazard. The separate {} m force wave is not drawn as a damage zone. Islands / surface layers.",self.hazards.explosion.damage_radius,self.hazards.explosion.force_radius));
         }
-        ui.checkbox(&mut self.explosion,"Explosion damage zone").on_hover_text(format!("One-time {} m damage sphere, projected across all depths. Not a persistent hazard. The separate {} m force wave is not drawn as a damage zone. Islands / surface layers.",self.hazards.explosion.damage_radius,self.hazards.explosion.force_radius));
-        ui.checkbox(&mut self.treaders,"Sea Treader paths").on_hover_text("Authored route waypoints, traversed back and forth; creatures can graze and wander around them. Surface layer.");
-        ui.checkbox(&mut self.build_area,"Vehicle Bay exclusion zone").on_hover_text("Exact Cyclops / rocket spawn-position mask: red excluded. The spawn point is offset from the bay and rotates with it. This is not a bay deployment guarantee. Seamoth and Prawn bypass this mask. Surface layer.");
-        if self.build_area {
-            ui.horizontal(|ui| {
-                ui.colored_label(Color32::from_rgb(255, 90, 110), "Excluded");
-            });
+        if self.routes_available {
+            ui.checkbox(&mut self.treaders,"Sea Treader paths").on_hover_text("Authored route waypoints, traversed back and forth; creatures can graze and wander around them. Surface layer.");
+        }
+        if !self.build_available {
+            ui.weak("Vehicle Bay placement depends on live obstacle clearance below the craft spawn point. A static exclusion mask is not used by Below Zero's crafting check.");
+        }
+        if self.build_available {
+            ui.checkbox(&mut self.build_area,"Vehicle Bay exclusion zone").on_hover_text("Exact Cyclops / rocket spawn-position mask: red excluded. The spawn point is offset from the bay and rotates with it. This is not a bay deployment guarantee. Seamoth and Prawn bypass this mask. Surface layer.");
+            if self.build_area {
+                ui.horizontal(|ui| {
+                    ui.colored_label(Color32::from_rgb(255, 90, 110), "Excluded");
+                });
+            }
         }
     }
     pub fn paint_sites(

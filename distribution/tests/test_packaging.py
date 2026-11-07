@@ -70,6 +70,24 @@ class PackagingTests(unittest.TestCase):
             )
             p.audit_tree(root / "package")
 
+    def test_below_zero_terrain_variant_excludes_game_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "publish"
+            for folder in [source, source / "below-zero"]:
+                folder.mkdir(parents=True)
+                for name in p.TERRAIN_HELPER_FILES + (
+                    "Assembly-CSharp-firstpass.dll",
+                    "UnityEngine.dll",
+                ):
+                    (folder / name).write_text("authored fixture", encoding="utf-8")
+            p.copy_terrain_helper(source, root / "package")
+            self.assertEqual(
+                sorted(x.name for x in (root / "package/below-zero").iterdir()),
+                sorted(p.TERRAIN_HELPER_FILES),
+            )
+            p.audit_tree(root / "package")
+
     def test_terrain_helper_requires_complete_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(p.SetupError):

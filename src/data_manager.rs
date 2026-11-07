@@ -16,6 +16,8 @@ pub struct Part {
     pub files: Vec<String>,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default)]
+    pub games: Vec<String>,
 }
 fn catalog() -> &'static [Part] {
     static CATALOG: OnceLock<Vec<Part>> = OnceLock::new();
@@ -25,7 +27,16 @@ fn catalog() -> &'static [Part] {
     })
 }
 pub fn parts() -> Vec<Part> {
-    catalog().to_vec()
+    catalog()
+        .iter()
+        .filter(|p| {
+            p.games.is_empty()
+                || p.games
+                    .iter()
+                    .any(|g| g == crate::game_profile::active().id())
+        })
+        .cloned()
+        .collect()
 }
 // Map datasets are loaded together; replacing one invalidates the current in-memory map.
 pub fn affects_map(key: &str) -> bool {
@@ -37,7 +48,7 @@ pub fn affects_map(key: &str) -> bool {
         ) && catalog().iter().any(|p| p.key == key && p.group == "Map")
 }
 fn owned(key: &str) -> Vec<String> {
-    catalog()
+    parts()
         .iter()
         .filter(|p| key == "all" || p.key == key || p.group.to_lowercase() == key)
         .flat_map(|p| p.files.clone())

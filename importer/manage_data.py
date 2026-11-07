@@ -10,7 +10,8 @@ def delete(root, key):
     root = root.resolve()
     if not root.is_dir():
         return
-    owned = sections.files(key)
+    manifest = sections.read(root, "manifest.json", {})
+    owned = sections.files(key, manifest.get("game_id", "subnautica"))
     ready = root.parent / (root.name + ".delete-" + uuid.uuid4().hex)
     backup = root.parent / (root.name + ".delete-backup-" + uuid.uuid4().hex)
     try:

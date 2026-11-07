@@ -3,6 +3,7 @@
 from pathlib import Path
 from game_layout import game_root, bundle_dir, find_bundle, dotnet
 import json, subprocess, collections, struct, os
+from game_world import BZ_SMALL_CAVES, bz_small_group
 
 BASE = Path(__file__).resolve().parents[1]
 NAMES = [
@@ -55,17 +56,21 @@ def group(name):
 
 if __name__ == "__main__":
     metadata = json.loads((BASE / "data/metadata.json").read_text(encoding="utf-8-sig"))
+    below_zero = metadata.get("game_id") == "below-zero"
+    selected_group = bz_small_group if below_zero else group
+    selected_names = BZ_SMALL_CAVES if below_zero else NAMES
     temporary = BASE / "work/small-cave-slot-groups.tsv"
     temporary.write_text(
         "".join(
-            f"{key} {group(name)}\n" for key, name in metadata["slot_biomes"].items()
+            f"{key} {selected_group(name)}\n"
+            for key, name in metadata["slot_biomes"].items()
         ),
         encoding="utf-8",
     )
     tags = BASE / "work/small-cave-batches.tsv"
     tags.write_text(
         "".join(
-            f"{' '.join(map(str, b['batch']))} {1 if b['biome'].lower() == 'deepgrandreef' else 255 if b['layer'] else 0}\n"
+            f"{' '.join(map(str, b['batch']))} {0 if below_zero else 1 if b['biome'].lower() == 'deepgrandreef' else 255 if b['layer'] else 0}\n"
             for b in json.loads(
                 (BASE / "data/cave-batches.json").read_text(encoding="utf-8-sig")
             )
@@ -90,21 +95,29 @@ if __name__ == "__main__":
             check=True,
         )
     subprocess.run(
-        [str(binary), str(BASE / "data"), str(temporary), str(tags)], check=True
+        [str(binary), str(BASE / "data"), str(temporary), str(tags)],
+        check=True,
+        env=dict(
+            os.environ, ATLAS_CAVE_GROUPING="generic" if below_zero else "subnautica"
+        ),
     )
     counts = collections.Counter((BASE / "data/small-cave-groups.bin").read_bytes())
     surface = collections.Counter(
         (BASE / "data/small-cave-surface-groups.bin").read_bytes()
     )
     report = {
-        "names": NAMES,
-        "interval_counts": {name: counts[i + 1] for i, name in enumerate(NAMES)},
-        "open_floor_pixels": {name: surface[i + 1] for i, name in enumerate(NAMES)},
+        "names": selected_names,
+        "interval_counts": {
+            name: counts[i + 1] for i, name in enumerate(selected_names)
+        },
+        "open_floor_pixels": {
+            name: surface[i + 1] for i, name in enumerate(selected_names)
+        },
         "method": "Nearest authored cave/deep slot at <=48m from mesh floor; Deep Grand Reef batch override; open deep Sparse Reef floors at <=32m from authored deep slots. Boundaries are sampled estimates, not exact biome collider shapes.",
         "slot_groups": {
-            key: group(name)
+            key: selected_group(name)
             for key, name in metadata["slot_biomes"].items()
-            if group(name)
+            if selected_group(name)
         },
     }
     (BASE / "data/small-caves-report.json").write_text(

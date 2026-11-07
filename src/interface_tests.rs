@@ -669,3 +669,26 @@ fn object_rows_do_not_fill_the_panel_height() {
     );
     assert!(!checked);
 }
+
+/// Opt-in real Below Zero cache coverage; game content is never compiled in.
+#[test]
+fn below_zero_import_renders_each_major_2d_layer() {
+    let Some(root) = std::env::var_os("ATLAS_TEST_BELOW_ZERO_DATA") else {
+        return;
+    };
+    assets::load_directory(std::path::Path::new(&root)).unwrap();
+    let ctx = egui::Context::default();
+    let mut atlas = Atlas::from_context(&ctx);
+    assert!(atlas.meta.is_below_zero());
+    assert!(!atlas.aurora_visible);
+    assert_eq!(atlas.meta.layer_name(0), "Land and ice");
+    assert_eq!(atlas.meta.layer_name(4), "Crystal Caves");
+    assert!(!atlas.objects.is_empty() && !atlas.slots.is_empty());
+    for layer in 0..6 {
+        atlas.layer = layer;
+        atlas.dirty = true;
+        atlas.refresh();
+        let output = frame(&mut atlas, &ctx, vec![]);
+        assert!(!output.shapes.is_empty(), "empty Below Zero layer {layer}");
+    }
+}

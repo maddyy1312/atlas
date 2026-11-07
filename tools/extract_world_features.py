@@ -346,7 +346,9 @@ def run(args):
                     )
                 )
 
-    build = args.game / "StreamingAssets/SNUnmanagedData/Build18"
+    from game_world import world_dir
+
+    build = world_dir(args.game)
     for source in sorted(sources):
         path = build / source
         used.add(path)

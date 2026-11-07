@@ -4,6 +4,7 @@ Binary field order follows ContentCatalogData.Deserialize, BinarySerialization,
 ObjectInitializationData and SerializedType in the installed managed build.
 Return the JSON table representation used by Atlas's dependency resolvers.
 """
+
 import base64
 import json
 import struct
@@ -21,7 +22,7 @@ class Reader:
             raise ValueError("Truncated Addressables catalog")
         start = self.pos
         self.pos += size
-        return self.data[start:self.pos]
+        return self.data[start : self.pos]
 
     def count(self, limit=2_000_000):
         value = struct.unpack("<i", self.take(4))[0]
@@ -71,7 +72,7 @@ def decode(data):
     for _ in range(reader.count()):
         reader.take(4)  # key data offset
         reader.take(reader.count() * 4)
-    buckets = data[start:reader.pos]
+    buckets = data[start : reader.pos]
     entries, extra = reader.blob(), reader.blob()
     for _ in range(reader.count(10_000)):
         reader.string()  # assembly
@@ -79,11 +80,62 @@ def decode(data):
     if reader.pos != len(data):
         raise ValueError("Trailing binary Addressables data")
     encode = lambda value: base64.b64encode(value).decode("ascii")
-    return dict(m_LocatorId=locator, m_ProviderIds=providers, m_InternalIds=ids,
-                m_KeyDataString=encode(key), m_BucketDataString=encode(buckets),
-                m_EntryDataString=encode(entries), m_ExtraDataString=encode(extra))
+    return dict(
+        m_LocatorId=locator,
+        m_ProviderIds=providers,
+        m_InternalIds=ids,
+        m_KeyDataString=encode(key),
+        m_BucketDataString=encode(buckets),
+        m_EntryDataString=encode(entries),
+        m_ExtraDataString=encode(extra),
+    )
 
 
 def load(path):
     with Path(path).open("rb") as file:
         return decode(file.read(LIMIT + 1))
+
+
+def label_dependencies(catalog, label):
+    """Resolve an authored label and its dependency closure from catalog buckets."""
+    keys = base64.b64decode(catalog["m_KeyDataString"])
+    bucket_reader = Reader(base64.b64decode(catalog["m_BucketDataString"]))
+    buckets, starts = [], []
+    for _ in range(bucket_reader.count()):
+        offset = bucket_reader.count(LIMIT)
+        entries = [bucket_reader.count() for _ in range(bucket_reader.count())]
+        buckets.append(entries)
+        if offset >= len(keys):
+            raise ValueError("Invalid Addressables key offset")
+        key = Reader(keys[offset:])
+        kind = key.take(1)[0]
+        if kind in (0, 1):
+            value = key.take(key.count(LIMIT)).decode(
+                "ascii" if kind == 0 else "utf-16-le"
+            )
+            if value == label:
+                starts.extend(entries)
+    raw = Reader(base64.b64decode(catalog["m_EntryDataString"]))
+    rows = [struct.unpack("<7i", raw.take(28)) for _ in range(raw.count())]
+    ids = catalog["m_InternalIds"]
+    if not starts:
+        raise ValueError("Missing authored Addressables label: " + label)
+    seen, bundles, todo = set(), set(), list(starts)
+    while todo:
+        item = todo.pop()
+        if item in seen:
+            continue
+        if not 0 <= item < len(rows):
+            raise ValueError("Invalid Addressables location index")
+        seen.add(item)
+        row = rows[item]
+        if not 0 <= row[0] < len(ids):
+            raise ValueError("Invalid Addressables internal ID")
+        name = Path(ids[row[0]]).name
+        if name.endswith(".bundle"):
+            bundles.add(name)
+        if row[2] >= 0:
+            if row[2] >= len(buckets):
+                raise ValueError("Invalid Addressables dependency bucket")
+            todo.extend(buckets[row[2]])
+    return [ids[rows[item][0]] for item in starts], sorted(bundles)

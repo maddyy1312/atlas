@@ -5,8 +5,11 @@ textures, assemblies, exported object tables, or decompiled game source. Import
 reads a user's installed game and generates a private local runtime cache. The
 Atlas setup screen selects the installation and starts this importer.
 
-Supported inputs are the managed Build18/Addressables Subnautica layout. Select
-an installation folder, its `Subnautica_Data` folder, or the macOS application.
+Supported inputs are the managed Addressables layouts for original Subnautica
+(`Build18`) and Below Zero (`Expansion`). Select an installation folder, its
+`*_Data` folder, or the macOS application. `--game-id subnautica|below-zero`
+checks the selected profile before extraction. Below Zero current PDA and story
+references are resolved through GameDataV2; original-only datasets are omitted.
 The platform-specific populated `Standalone*` bundle directory is discovered.
 Unsupported layouts fail with a diagnostic rather than importing another cache.
 
@@ -124,3 +127,12 @@ terrain detail is reduced by the speed optimizations. Completed terrain variants
 are verified and reused on matching reimports; remove the private `terrain-cache`
 folder to force fresh extraction. See [terrain import](../docs/TERRAIN_IMPORT.md)
 for ownership, invalidation and benchmark details.
+
+
+Below Zero full-terrain imports use the authored helper at
+`terrain-probe/below-zero/TerrainProbe.dll`. Publish that variant with
+`-p:GameProfile=BelowZero -p:GameManaged="<Below Zero Managed>"`; publish the
+original helper without GameProfile into the parent directory. Both use compile-time
+game references with `Private=false`. Packaging copies only the three authored
+runtime files per variant, excluding game DLLs. Below Zero’s 3D viewer and Map
+Object Renders are deferred; terrain meshes remain an internal input to its 2D map.

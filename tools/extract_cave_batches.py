@@ -4,6 +4,7 @@ from game_layout import game_root, bundle_dir, find_bundle, dotnet
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_world as e
+from game_world import major_layer, STORAGE_LAYERS, is_below_zero
 
 BASE = Path(__file__).resolve().parents[1]
 m = json.load((BASE / "data/metadata.json").open(encoding="utf-8-sig"))
@@ -21,17 +22,8 @@ for p in (e.BUILD / "BatchObjectsCache").glob("*.bin"):
             a = e.text(f, 12)
             strings[s] += 1
             atmos[(a, names.get(a, ""))] += 1
-            layer = (
-                "jellyshroom"
-                if s.lower().startswith("jellyshroom")
-                else "lost-river"
-                if s.startswith("LostRiver")
-                else "ilz"
-                if s.startswith("ILZ")
-                else "lava-lakes"
-                if s.startswith(("Lava", "ALZ", "Emperor", "Prison"))
-                else None
-            )
+            index = major_layer(s, is_below_zero(e.GAME))
+            layer = STORAGE_LAYERS[index] if index is not None else None
             results.append(
                 dict(
                     layer=layer,

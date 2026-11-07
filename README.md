@@ -2,7 +2,7 @@
 
 Atlas is an unofficial Subnautica companion featuring an **Interactive Map**, **Detailed Encyclopedia**, **Base Planning**, a **Raw Materials and Crafting Calculator**, and **Save Data Importing**.
 
-**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero currently has a crafting preview; its other features are being adapted. Atlas reads your game and save files without changing them.
+**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero is supported for the 2D map, encyclopedia, crafting, base planning, events and companion tools. Below Zero saves, the 3D world map and Map Object Renders are not enabled. Atlas reads your game and save files without changing them.
 
 - **Interactive Map:** explore surface and cave layers, find objects and possible spawn locations, add markers, and export maps.
 - **Detailed Encyclopedia:** browse PDA entries and images, game-reference information, statistics, and unlock requirements.
@@ -39,11 +39,20 @@ Atlas restarts when switching, keeps each game’s data and settings separate, a
 preserves the current planner workspace. Switching waits for imports and exports
 to finish. Existing Subnautica data stays in its current folder.
 
-For **Below Zero**, open **Game data → Import / refresh crafting recipes and
-icons** and select its installation. Crafting is available in this first preview;
-maps, encyclopedia, base planning and other tools are still being adapted.
-Below Zero save-file support is deferred. Legacy recipes may appear when enabled;
+For **Below Zero**, choose the game at the top, then use **Game data** to import
+its datasets from **SubnauticaZero.app** or the installed game folder. The shared
+Map, Encyclopedia, Crafting, Base Planning, Tools and Events screens use that
+game’s own data. Its map offers land/ice, surface, deep-biome and named cave views.
+Full terrain is the supported Below Zero map source. Its 3D world map, Map Object
+Renders and save support remain deferred. Legacy recipes may appear when enabled;
 a recipe existing in game data does not establish normal gameplay availability.
+
+Game-specific features are handled according to the installed game’s rules.
+Below Zero has no Aurora or Sea Treader overlays. Its Vehicle Bay placement
+checks live obstacles rather than using the original game’s static map mask.
+Base Planning supports its Control Room and room power state; charging estimates
+can use an explicitly entered vehicle battery capacity. Existing planner preview
+limits still apply.
 
 - **Map:** choose a biome or cave layer, search for objects, and enable the overlays you want. Possible spawn slots are not guaranteed object locations. Add personal markers or export a map as a PNG.
 - **Detailed Encyclopedia:** browse collapsible PDA categories, read entries and view images. Game Reference adds available item properties and unlock information.

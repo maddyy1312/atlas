@@ -126,7 +126,29 @@ pub fn test_ready() -> bool {
 fn read_directory(directory: &Path) -> Result<Store, String> {
     let mut files = BTreeMap::new();
     let mut total = 0u64;
+    #[derive(Deserialize)]
+    struct WorldIdentity {
+        #[serde(default)]
+        game_id: String,
+    }
+    let below_zero = std::fs::File::open(directory.join("metadata.json"))
+        .ok()
+        .and_then(|f| serde_json::from_reader::<_, WorldIdentity>(std::io::BufReader::new(f)).ok())
+        .is_some_and(|m| m.game_id == "below-zero");
     for &name in REQUIRED_FILES.iter().chain(["world-features.json"].iter()) {
+        if below_zero
+            && matches!(
+                name,
+                "lifepod-start-mask.bin"
+                    | "aurora-shape.json"
+                    | "aurora-hazards.json"
+                    | "sea-treader-paths.json"
+                    | "mvb-placement.json"
+                    | "mvb-placement-mask.bin"
+            )
+        {
+            continue;
+        }
         if name == "world-features.json" && !directory.join(name).exists() {
             continue;
         }
@@ -277,6 +299,15 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
         validate_world_features(&json::<Value>(files, "world-features.json")?)?;
     }
     let meta: Metadata = json(files, "metadata.json")?;
+    fail(
+        meta.layer_names.is_empty()
+            || meta.layer_names.len() == 6 && meta.layer_names.iter().all(|n| !n.is_empty()),
+        "Invalid imported map layer names",
+    )?;
+    fail(
+        meta.small_cave_names.len() <= 15 && meta.small_cave_names.iter().all(|n| !n.is_empty()),
+        "Invalid imported cave group names",
+    )?;
     let pixels = meta
         .width
         .checked_mul(meta.height)
@@ -293,7 +324,13 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
             && !meta.sources.is_empty()
             && !meta.biomes.is_empty()
             && meta.biomes.len() <= 256
-            && meta.biomes.iter().any(|s| s == "void"),
+            && meta.biomes.iter().any(|s| {
+                if meta.is_below_zero() {
+                    s == "waterVoid"
+                } else {
+                    s == "void"
+                }
+            }),
         "Incomplete imported metadata",
     )?;
     let ids: BTreeSet<_> = meta.types.iter().map(|e| e.id.as_str()).collect();
@@ -457,8 +494,13 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
             )?;
         }
     }
-    length(files, "lifepod-start-mask.bin", 512 * 512)?;
+    if files.contains_key("lifepod-start-mask.bin") {
+        length(files, "lifepod-start-mask.bin", 512 * 512)?;
+    }
     for name in ["lifepod-start-mask.bin", "mvb-placement-mask.bin"] {
+        if !files.contains_key(name) {
+            continue;
+        }
         fail(
             files[name].iter().all(|v| *v <= 1),
             format!("Invalid binary mask in {name}"),
@@ -472,32 +514,36 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
         origin_xz: [f32; 2],
         mask_orientation: String,
     }
-    let mask: Mask = json(files, "mvb-placement.json")?;
-    fail(
-        mask.width > 0
-            && mask.height > 0
-            && mask.width <= 4096
-            && mask.height <= 4096
-            && mask.world_size.is_finite()
-            && mask.world_size > 0.0
-            && mask.mask_orientation == "row0-maxZ",
-        "Invalid vehicle bay map metadata",
-    )?;
-    coordinates(mask.origin_xz, "vehicle bay map")?;
-    length(files, "mvb-placement-mask.bin", mask.width * mask.height)?;
+    if files.contains_key("mvb-placement.json") {
+        let mask: Mask = json(files, "mvb-placement.json")?;
+        fail(
+            mask.width > 0
+                && mask.height > 0
+                && mask.width <= 4096
+                && mask.height <= 4096
+                && mask.world_size.is_finite()
+                && mask.world_size > 0.0
+                && mask.mask_orientation == "row0-maxZ",
+            "Invalid vehicle bay map metadata",
+        )?;
+        coordinates(mask.origin_xz, "vehicle bay map")?;
+        length(files, "mvb-placement-mask.bin", mask.width * mask.height)?;
+    }
     #[derive(Deserialize)]
     struct Footprint {
         polygons: Vec<Vec<[f32; 2]>>,
         intact_polygons: Vec<Vec<[f32; 2]>>,
     }
-    let shape: Footprint = json(files, "aurora-shape.json")?;
-    fail(
-        !shape.polygons.is_empty() && !shape.intact_polygons.is_empty(),
-        "Missing Aurora outline",
-    )?;
-    for ring in shape.polygons.iter().chain(&shape.intact_polygons) {
-        fail(ring.len() >= 3, "Invalid Aurora outline ring")?;
-        coordinates(ring.iter().flatten().copied(), "Aurora outline")?;
+    if files.contains_key("aurora-shape.json") {
+        let shape: Footprint = json(files, "aurora-shape.json")?;
+        fail(
+            !shape.polygons.is_empty() && !shape.intact_polygons.is_empty(),
+            "Missing Aurora outline",
+        )?;
+        for ring in shape.polygons.iter().chain(&shape.intact_polygons) {
+            fail(ring.len() >= 3, "Invalid Aurora outline ring")?;
+            coordinates(ring.iter().flatten().copied(), "Aurora outline")?;
+        }
     }
     #[derive(Deserialize)]
     struct Site {
@@ -539,21 +585,23 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
         radiation: Radius,
         explosion: Explosion,
     }
-    let hazards: Hazards = json(files, "aurora-hazards.json")?;
-    coordinates(hazards.radiation.center_xyz, "radiation center")?;
-    coordinates(hazards.explosion.center_xyz, "explosion center")?;
-    fail(
-        [
-            hazards.radiation.start_radius,
-            hazards.radiation.max_radius,
-            hazards.explosion.damage_radius,
-            hazards.explosion.force_radius,
-        ]
-        .into_iter()
-        .all(|r| r.is_finite() && r >= 0.0)
-            && hazards.radiation.max_radius >= hazards.radiation.start_radius,
-        "Invalid hazard radius",
-    )?;
+    if files.contains_key("aurora-hazards.json") {
+        let hazards: Hazards = json(files, "aurora-hazards.json")?;
+        coordinates(hazards.radiation.center_xyz, "radiation center")?;
+        coordinates(hazards.explosion.center_xyz, "explosion center")?;
+        fail(
+            [
+                hazards.radiation.start_radius,
+                hazards.radiation.max_radius,
+                hazards.explosion.damage_radius,
+                hazards.explosion.force_radius,
+            ]
+            .into_iter()
+            .all(|r| r.is_finite() && r >= 0.0)
+                && hazards.radiation.max_radius >= hazards.radiation.start_radius,
+            "Invalid hazard radius",
+        )?;
+    }
     #[derive(Deserialize)]
     struct Route {
         name: String,
@@ -563,13 +611,15 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
     struct Routes {
         paths: Vec<Route>,
     }
-    let routes: Routes = json(files, "sea-treader-paths.json")?;
-    for route in routes.paths {
-        fail(
-            !route.name.is_empty() && route.points_xyz.len() >= 2,
-            "Invalid Sea Treader route",
-        )?;
-        coordinates(route.points_xyz.into_iter().flatten(), "Sea Treader route")?;
+    if files.contains_key("sea-treader-paths.json") {
+        let routes: Routes = json(files, "sea-treader-paths.json")?;
+        for route in routes.paths {
+            fail(
+                !route.name.is_empty() && route.points_xyz.len() >= 2,
+                "Invalid Sea Treader route",
+            )?;
+            coordinates(route.points_xyz.into_iter().flatten(), "Sea Treader route")?;
+        }
     }
     let stats: Value = json(files, "tech-info.json")?;
     fail(
@@ -673,6 +723,36 @@ mod tests {
                 .into_boxed_slice(),
         );
         files
+    }
+    #[test]
+    fn below_zero_cache_does_not_require_original_game_overlay_files() {
+        let mut files = fixture();
+        let mut metadata: Value = serde_json::from_slice(&files["metadata.json"]).unwrap();
+        metadata["game_id"] = Value::String("below-zero".into());
+        metadata["biomes"] = serde_json::json!(["waterVoid"]);
+        metadata["layer_names"] = serde_json::json!([
+            "Land and ice",
+            "Surface",
+            "Deep biomes",
+            "Deep Lilypads",
+            "Crystal Caves",
+            "Fabricator Caverns"
+        ]);
+        files.insert(
+            "metadata.json".into(),
+            serde_json::to_vec(&metadata).unwrap().into_boxed_slice(),
+        );
+        for name in [
+            "lifepod-start-mask.bin",
+            "aurora-shape.json",
+            "aurora-hazards.json",
+            "sea-treader-paths.json",
+            "mvb-placement.json",
+            "mvb-placement-mask.bin",
+        ] {
+            files.remove(name);
+        }
+        validate_files(&files).unwrap();
     }
     #[test]
     fn optional_world_features_validate_coordinates_and_identity() {

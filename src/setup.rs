@@ -321,12 +321,13 @@ impl Setup {
             assetstudio: String::new(),
             dotnet: String::new(),
             terrain_resolution: 2048,
-            terrain_full: false,
-            setup_maps: ["mini2-2m".into()].into_iter().collect(),
-            setup_textures: ["mini2-2m".into()].into_iter().collect(),
+            terrain_full: crate::game_profile::active() == crate::game_profile::Game::BelowZero,
+            setup_maps: [if crate::game_profile::active() == crate::game_profile::Game::BelowZero { "full-4m".into() } else { "mini2-2m".into() }].into_iter().collect(),
+            setup_textures: if crate::game_profile::active() == crate::game_profile::Game::BelowZero { Default::default() } else { ["mini2-2m".into()].into_iter().collect() },
             setup_sections: [
                 "encyclopedia".into(),
                 "crafting".into(),
+                "base-planner".into(),
                 "planning".into(),
                 "field-guide".into(),
                 "event-entries".into(),
@@ -396,13 +397,6 @@ impl Setup {
         }
         let deletion =
             matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete");
-        if crate::game_profile::active() == crate::game_profile::Game::BelowZero
-            && !(matches!(&self.mode, ImportMode::Crafting)
-                || matches!(&self.mode, ImportMode::Section(key) if matches!(key.as_str(), "crafting" | "recipes" | "icons")))
-        {
-            self.error = Some("Below Zero currently supports crafting imports.".into());
-            return;
-        }
         let game = if deletion {
             Ok(PathBuf::new())
         } else {
@@ -733,6 +727,7 @@ impl Setup {
                         ui.separator(); ui.strong("Maps");
                         ui.weak("Select one or more meshes. Textures are optional and require the matching mesh.");
                         for (source, heading) in [("mini2", "Mini2"), ("full", "Full Mesh")] {
+                            if crate::game_profile::active() == crate::game_profile::Game::BelowZero && source == "mini2" { continue; }
                             ui.label(heading);
                             for option in crate::map_imports::options().into_iter().filter(|o| o.source == source) {
                                 ui.horizontal(|ui| {
@@ -754,7 +749,8 @@ impl Setup {
                         }
                         ui.separator(); ui.strong("Other data");
                         for (key, label) in [("encyclopedia", "Encyclopedia entries, images, models and textures"),
-                            ("crafting", "Crafting recipes and icons"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music (requires the complete installed game)")] {
+                            ("crafting", "Crafting recipes and icons"), ("base-planner", "Base Planning catalog, rules and models"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music (requires the complete installed game)")] {
+                            if crate::game_profile::active() == crate::game_profile::Game::BelowZero && matches!(key, "aurora-models" | "base-models" | "object-models") { continue; }
                             let mut selected = self.setup_sections.contains(key);
                             if ui.checkbox(&mut selected, label).changed() {
                                 if selected { self.setup_sections.insert(key.into());if key=="field-guide"{self.setup_sections.insert("encyclopedia".into());self.setup_sections.insert("planning".into());} if key == "audio" { self.setup_sections.insert("event-entries".into()); } } else { self.setup_sections.remove(key);if matches!(key,"encyclopedia"|"planning"){self.setup_sections.remove("field-guide");} if key == "event-entries" { self.setup_sections.remove("audio"); } }
@@ -765,7 +761,7 @@ impl Setup {
                         egui::ComboBox::from_label("Terrain source")
                             .selected_text(if self.terrain_full { "Full-resolution terrain" } else { "Scanner mesh (Mini2)" })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.terrain_full, false, "Scanner mesh (Mini2)");
+                                if crate::game_profile::active() == crate::game_profile::Game::Subnautica { ui.selectable_value(&mut self.terrain_full, false, "Scanner mesh (Mini2)"); }
                                 ui.selectable_value(&mut self.terrain_full, true, "Full-resolution terrain");
                             });
                         if !matches!(&self.mode, ImportMode::Section(key) if key == "mesh3d") {

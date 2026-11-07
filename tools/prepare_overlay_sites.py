@@ -4,6 +4,7 @@ from pathlib import Path
 from game_layout import game_root, bundle_dir, find_bundle, dotnet
 import argparse, json, re, struct, subprocess, concurrent.futures, os, xml.etree.ElementTree as ET
 from extract_world import msg
+from game_world import is_below_zero
 
 p = argparse.ArgumentParser()
 p.add_argument("game", type=Path)
@@ -61,21 +62,43 @@ def dump(item):
         )
 
 
+def target(path):
+    lower = path.lower()
+    return (
+        any(x in lower for x in ["/databoxes/", "/pdas/", "/abandonedbase pda/"])
+        or "_pda" in Path(lower).stem
+    )
+
+
 roots = [
     e["prefab"]
     for e in meta["types"]
-    if "/Environment/" in e["prefab"]
-    and Path(e["prefab"])
-    .stem.lower()
-    .startswith(
-        (
-            "explorablewreck_",
-            "escapepod_",
-            "abandonedbase",
-            "deepgrandreefabandonedbase",
+    if (
+        not is_below_zero(a.game)
+        and "/Environment/" in e["prefab"]
+        and Path(e["prefab"])
+        .stem.lower()
+        .startswith(
+            (
+                "explorablewreck_",
+                "escapepod_",
+                "abandonedbase",
+                "deepgrandreefabandonedbase",
+            )
+        )
+    )
+    or (
+        is_below_zero(a.game)
+        and (
+            re.fullmatch(r"shipwreck[123]", Path(e["prefab"]).stem.lower())
+            or Path(e["prefab"])
+            .stem.lower()
+            .startswith(("base_researchbase_", "precursorsanctuary"))
         )
     )
 ]
+(ROOT / "work/poi-prefabs").mkdir(parents=True, exist_ok=True)
+(ROOT / "work/poi-targets").mkdir(parents=True, exist_ok=True)
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     list(pool.map(dump, [(v, "poi-prefabs") for v in roots]))
 targets = set()
@@ -93,19 +116,9 @@ for folder in (ROOT / "work/poi-prefabs").iterdir():
             m = re.search(r'string prefabClassId = "([^"]+)"', s)
             if m and m[1] in prefabs:
                 path = prefabs[m[1]]
-                if any(
-                    x in path.lower()
-                    for x in ["/databoxes/", "/pdas/", "/abandonedbase pda/"]
-                ):
+                if target(path):
                     targets.add(path)
-targets.update(
-    e["prefab"]
-    for e in meta["types"]
-    if any(
-        x in e["prefab"].lower()
-        for x in ["/databoxes/", "/pdas/", "/abandonedbase pda/"]
-    )
-)
+targets.update(e["prefab"] for e in meta["types"] if target(e["prefab"]))
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     list(pool.map(dump, [(v, "poi-targets") for v in sorted(targets)]))
 print("Prepared", len(roots), "root prefabs and", len(targets), "target prefabs")

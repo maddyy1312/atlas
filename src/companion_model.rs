@@ -27,10 +27,16 @@ pub struct Farm {
     pub people: u32,
     pub hours: f64,
 }
+fn legacy_game() -> String {
+    "subnautica".into()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedPlan {
     pub format: String,
+    #[serde(default = "legacy_game")]
+    pub game_id: String,
     pub version: u32,
     pub name: String,
     pub base: Option<serde_json::Value>,
@@ -47,6 +53,7 @@ impl SharedPlan {
     pub fn empty(name: String) -> Self {
         Self {
             format: "atlas-plan".into(),
+            game_id: crate::game_profile::active().id().into(),
             version: 1,
             name,
             base: None,
@@ -68,6 +75,9 @@ impl SharedPlan {
     pub fn validate(&self) -> Result<(), String> {
         if self.format != "atlas-plan" || self.version != 1 {
             return Err("Unsupported Atlas plan version.".into());
+        }
+        if !matches!(self.game_id.as_str(), "subnautica" | "below-zero") {
+            return Err("Unknown game in Atlas plan.".into());
         }
         if self.name.trim().is_empty() || self.name.len() > 256 {
             return Err("Give the plan a name of at most 256 characters.".into());

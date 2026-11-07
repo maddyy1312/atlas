@@ -65,7 +65,11 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
     public void OnTypeUsed(byte type) => VoxelandChunk.OnTypeUsed(usedTypes, type);
     public bool IsBlockVisible(int x, int y, int z) => VoxelandChunk.IsBlockVisible(meshRes, x, y, z);
     public Vector3 ComputeSurfaceIntersection(Vector3 a, Vector3 b, byte da, byte db) => VoxelandChunk.ComputeSurfaceIntersection(a, b, da, db, 0, 0);
+#if BELOW_ZERO
+    public IEnumerable<VoxelandChunk.GrassPos> EnumerateGrass(VoxelandGrassTypeBase settings, byte filter, int seed, double reduction) => Array.Empty<VoxelandChunk.GrassPos>();
+#else
     public IEnumerable<VoxelandChunk.GrassPos> EnumerateGrass(VoxelandTypeBase settings, byte filter, int seed, double reduction) => Array.Empty<VoxelandChunk.GrassPos>();
+#endif
     Terrain(string game, string metadata)
     {
         var roots = Directory.GetDirectories(Path.Combine(game, "StreamingAssets", "SNUnmanagedData"))

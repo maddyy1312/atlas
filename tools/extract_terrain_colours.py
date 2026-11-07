@@ -6,7 +6,8 @@ from the selected installation and written to its optional local data cache.
 """
 
 from import_status import status
-import argparse, hashlib, io, json, os, shutil, struct, subprocess
+import argparse, hashlib, io, json, os, re, shutil, struct, subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from game_layout import bundle_dir
 
@@ -169,46 +170,107 @@ def extract(a):
         ),
         flush=True,
     )
-    # Runtime WorldStreamer loads Resources VoxelandBlockTypePrefab by globalId.
-    # The old main scene's local array is an obsolete palette and must not be used.
+    from game_world import is_below_zero, world_dir
+
     scene = a.work / "global-palette"
-    run(
-        a,
-        [resources],
-        scene,
-        [
-            "-m",
-            "exportRaw",
-            "-t",
-            "monoBehaviour",
-            "--filter-by-name",
-            "VoxelandBlockTypePrefab",
-        ],
-        assembly=False,
-    )
-    palette = []
-    source = resources.name
-    seen = set()
-    for path in scene.rglob("*.dat"):
-        raw = path.read_bytes()
-        if len(raw) < 32:
-            raise ValueError("Truncated global terrain palette object")
-        name_length = struct.unpack_from("<I", raw, 28)[0]
-        start = (32 + name_length + 3) & ~3
-        # Authored serializer layout: VoxelandTypeBase placement fields (40),
-        # layer(4), filled+alignment(4), material PPtr(12), deco PPtr(12),
-        # grass flag+alignment(4), mesh PPtr(12), grass material PPtr(12),
-        # globalId+alignment(4). Refuse another schema instead of guessing.
-        if len(raw) != start + 104:
-            raise ValueError("Unsupported VoxelandBlockTypePrefab serialized schema")
-        typ = raw[start + 100]
-        if typ in (0, 255):
-            continue
-        if typ in seen:
-            raise ValueError("Duplicate global terrain palette ID")
-        seen.add(typ)
-        fid, pid = struct.unpack_from("<iq", raw, start + 48)
-        palette.append((typ, bool(raw[start + 44]), fid, pid))
+    if is_below_zero(a.game):
+        from addressables_catalog import load, label_dependencies
+
+        meta = (
+            (world_dir(a.game) / "meta.txt")
+            .read_text(encoding="utf-8-sig")
+            .replace("\\r\\n", "\n")
+            .splitlines()
+        )
+        if len(meta) < 2:
+            raise ValueError("Missing selected world's palette label")
+        _, names = label_dependencies(
+            load(a.game / "StreamingAssets/aa/catalog.json"), meta[1]
+        )
+        palette_inputs = [bundles / name for name in names]
+        run(
+            a,
+            palette_inputs,
+            scene,
+            [
+                "-m",
+                "dump",
+                "-t",
+                "monoBehaviour",
+                "--filter-by-name",
+                "VoxelandBlockTypePrefab",
+            ],
+        )
+        palette, seen = [], set()
+        for path in scene.rglob("*.txt"):
+            text = path.read_text(encoding="utf-8-sig")
+            ident = re.search(r"UInt8 globalId = (\d+)", text)
+            material = re.search(
+                r"PPtr<Material> material\s+int m_FileID = (\d+)\s+SInt64 m_PathID = (-?\d+)",
+                text,
+            )
+            filled = re.search(r"bool filled = (True|False)", text)
+            if not ident or not material or not filled:
+                raise ValueError("Incomplete Below Zero terrain palette entry")
+            typ = int(ident[1])
+            if typ in (0, 255):
+                continue
+            if typ in seen:
+                raise ValueError("Duplicate global terrain palette ID")
+            seen.add(typ)
+            palette.append(
+                (
+                    typ,
+                    filled[1] == "True",
+                    path.parent.name.removesuffix("_export"),
+                    int(material[1]),
+                    int(material[2]),
+                )
+            )
+    else:
+        palette_inputs = [resources]
+        # Runtime WorldStreamer loads Resources VoxelandBlockTypePrefab by globalId.
+        # The old main scene's local array is an obsolete palette and must not be used.
+        scene = a.work / "global-palette"
+        run(
+            a,
+            [resources],
+            scene,
+            [
+                "-m",
+                "exportRaw",
+                "-t",
+                "monoBehaviour",
+                "--filter-by-name",
+                "VoxelandBlockTypePrefab",
+            ],
+            assembly=False,
+        )
+        palette = []
+        source = resources.name
+        seen = set()
+        for path in scene.rglob("*.dat"):
+            raw = path.read_bytes()
+            if len(raw) < 32:
+                raise ValueError("Truncated global terrain palette object")
+            name_length = struct.unpack_from("<I", raw, 28)[0]
+            start = (32 + name_length + 3) & ~3
+            # Authored serializer layout: VoxelandTypeBase placement fields (40),
+            # layer(4), filled+alignment(4), material PPtr(12), deco PPtr(12),
+            # grass flag+alignment(4), mesh PPtr(12), grass material PPtr(12),
+            # globalId+alignment(4). Refuse another schema instead of guessing.
+            if len(raw) != start + 104:
+                raise ValueError(
+                    "Unsupported VoxelandBlockTypePrefab serialized schema"
+                )
+            typ = raw[start + 100]
+            if typ in (0, 255):
+                continue
+            if typ in seen:
+                raise ValueError("Duplicate global terrain palette ID")
+            seen.add(typ)
+            fid, pid = struct.unpack_from("<iq", raw, start + 48)
+            palette.append((typ, bool(raw[start + 44]), source, fid, pid))
     if not palette:
         raise ValueError("Selected game has no valid global terrain palette")
     refs = a.work / "references.json"
@@ -220,7 +282,7 @@ def extract(a):
                 "--asset-references",
                 str(a.assetstudio.parent / "AssetStudio.dll"),
                 str(refs),
-                str(resources),
+                *[str(p) for p in palette_inputs],
             ],
             env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
             stdout=log,
@@ -232,14 +294,16 @@ def extract(a):
     def target(src, fid):
         return src if fid == 0 else links[src][fid - 1]
 
-    sources = {target(source, fid) for _, filled, fid, pid in palette if filled and pid}
+    sources = {
+        target(source, fid) for _, filled, source, fid, pid in palette if filled and pid
+    }
     index = {p.name: p for p in a.game.iterdir() if p.is_file()}
     for path in sorted(bundles.glob("*.bundle")):
         for member in bundle_members(path):
             index[member] = path
     material_bundles = {index[s] for s in sources}
     material_dir = a.work / "materials"
-    ids = {str(pid) for _, filled, _, pid in palette if filled and pid}
+    ids = {str(pid) for _, filled, _, _, pid in palette if filled and pid}
     run(
         a,
         material_bundles,
@@ -285,7 +349,7 @@ def extract(a):
         value = {i["Key"]: i["Value"] for i in props.get("m_Colors", [])}.get(name)
         return [value.get(k, 1.0) for k in "RGBA"] if value else list(default)
 
-    for typ, filled, fid, pid in palette:
+    for typ, filled, source, fid, pid in palette:
         if not filled or not pid:
             continue
         src = target(source, fid)

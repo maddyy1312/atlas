@@ -114,80 +114,89 @@ def run():
             )
     # The placed orange tablet is a dedicated prefab, not the craftable version.
     tablet = "58247109-68b9-411f-b90f-63461df9753a"
-    root_entity = next(
-        e
-        for e in meta["types"]
-        if Path(e["prefab"]).stem.lower() == "deepgrandreefabandonedbase"
-    )
-    folder = ROOT / "work/poi-prefabs/deepgrandreefabandonedbase"
-    transforms, monos = load_dump(folder)
-    go_to_t = {t["m_GameObject"]["m_PathID"]: id for id, t in transforms.items()}
-    root_go = next(
-        goid(text)
-        for name, text, p in monos
-        if name == "PrefabIdentifier"
-        and f'string classId = "{root_entity["id"]}"' in text
-    )
-    root_t = go_to_t[root_go]
-    local = []
-    for name, text, p in monos:
-        if name == "PrefabPlaceholder" and f'string prefabClassId = "{tablet}"' in text:
-            local.append((local_point(transforms, go_to_t[goid(text)], root_t), p.name))
-    assert len(local) == 1, "Expected one authored orange tablet placeholder"
-    sources = {
-        meta["sources"][r[4]]
-        for r in records
-        if meta["types"][r[3]]["id"] == root_entity["id"]
-    }
-    done = set()
-
-    def ingest(data, source):
-        objects = w.decode_tree(data, source)
-        if source.startswith("BatchObjectsCache/"):
-            batch = [int(v) for v in Path(source).stem.split("-")[-3:]]
-            for o in objects.values():
-                if not o["parent"] and o["trs"]:
-                    p, q, s = o["trs"]
-                    o["trs"] = (
-                        [v * 160 + off for v, off in zip(batch, [-2048, -3040, -2048])],
-                        q,
-                        s,
-                    )
-        for obj in objects.values():
-            if obj["cid"] != root_entity["id"] or obj["id"] in done:
-                continue
-            done.add(obj["id"])
-            for position, path in local:
-                add(
-                    tablet,
-                    [round(v, 5) for v in w.point(obj, position, objects)],
-                    source,
-                    lang["PrecursorKey_Orange"],
-                    "PrecursorKey_Orange",
-                    {
-                        "root_id": obj["id"],
-                        "root_prefab": root_entity["prefab"],
-                        "placeholder_dump": str(folder / path),
-                        "local_position": position,
-                    },
+    if meta.get("game_id") != "below-zero":
+        root_entity = next(
+            e
+            for e in meta["types"]
+            if Path(e["prefab"]).stem.lower() == "deepgrandreefabandonedbase"
+        )
+        folder = ROOT / "work/poi-prefabs/deepgrandreefabandonedbase"
+        transforms, monos = load_dump(folder)
+        go_to_t = {t["m_GameObject"]["m_PathID"]: id for id, t in transforms.items()}
+        root_go = next(
+            goid(text)
+            for name, text, p in monos
+            if name == "PrefabIdentifier"
+            and f'string classId = "{root_entity["id"]}"' in text
+        )
+        root_t = go_to_t[root_go]
+        local = []
+        for name, text, p in monos:
+            if (
+                name == "PrefabPlaceholder"
+                and f'string prefabClassId = "{tablet}"' in text
+            ):
+                local.append(
+                    (local_point(transforms, go_to_t[goid(text)], root_t), p.name)
                 )
+        assert len(local) == 1, "Expected one authored orange tablet placeholder"
+        sources = {
+            meta["sources"][r[4]]
+            for r in records
+            if meta["types"][r[3]]["id"] == root_entity["id"]
+        }
+        done = set()
 
-    for src in sorted(sources):
-        b = (w.BUILD / src).read_bytes()
-        if src.startswith("BatchObjectsCache/"):
-            ingest(b, src)
-        else:
-            m, p = w.msg(b, 0)
-            h = w.fields(m)
-            for _ in range(w.one(h, 2)):
-                m, p = w.msg(b, p)
-                f = w.fields(m)
-                for k in [3, 4, 5]:
-                    n = w.one(f, k)
-                    if n:
-                        ingest(b[p : p + n], src)
-                    p += n
-            assert p == len(b)
+        def ingest(data, source):
+            objects = w.decode_tree(data, source)
+            if source.startswith("BatchObjectsCache/"):
+                batch = [int(v) for v in Path(source).stem.split("-")[-3:]]
+                for o in objects.values():
+                    if not o["parent"] and o["trs"]:
+                        p, q, s = o["trs"]
+                        o["trs"] = (
+                            [
+                                v * 160 + off
+                                for v, off in zip(batch, [-2048, -3040, -2048])
+                            ],
+                            q,
+                            s,
+                        )
+            for obj in objects.values():
+                if obj["cid"] != root_entity["id"] or obj["id"] in done:
+                    continue
+                done.add(obj["id"])
+                for position, path in local:
+                    add(
+                        tablet,
+                        [round(v, 5) for v in w.point(obj, position, objects)],
+                        source,
+                        lang["PrecursorKey_Orange"],
+                        "PrecursorKey_Orange",
+                        {
+                            "root_id": obj["id"],
+                            "root_prefab": root_entity["prefab"],
+                            "placeholder_dump": str(folder / path),
+                            "local_position": position,
+                        },
+                    )
+
+        for src in sorted(sources):
+            b = (w.BUILD / src).read_bytes()
+            if src.startswith("BatchObjectsCache/"):
+                ingest(b, src)
+            else:
+                m, p = w.msg(b, 0)
+                h = w.fields(m)
+                for _ in range(w.one(h, 2)):
+                    m, p = w.msg(b, p)
+                    f = w.fields(m)
+                    for k in [3, 4, 5]:
+                        n = w.one(f, k)
+                        if n:
+                            ingest(b[p : p + n], src)
+                        p += n
+                assert p == len(b)
     (BASE / "data/metadata.json").write_text(
         json.dumps(meta, indent=2) + "\n", encoding="utf-8"
     )

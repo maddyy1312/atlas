@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -13,7 +14,7 @@ static int64_t key(int x,int y,int z) { return ((int64_t)(x+4096)<<40)|((int64_t
 template<class T> vector<T> read(const string &path){ifstream f(path,ios::binary|ios::ate);auto n=f.tellg();if(n<0)throw runtime_error(path);vector<T> v(n/sizeof(T));f.seekg(0);f.read((char*)v.data(),n);return v;}
 template<class T> void write(const string &path,const vector<T>&v){ofstream f(path,ios::binary);f.write((char*)v.data(),v.size()*sizeof(T));}
 int main(int argc,char**argv){
- if(argc!=4)return 2;string base=argv[1];
+ if(argc!=4)return 2;string base=argv[1];bool generic=getenv("ATLAS_CAVE_GROUPING") && string(getenv("ATLAS_CAVE_GROUPING"))=="generic";
  unordered_map<unsigned,int> labels;ifstream l(argv[2]);unsigned id;int group;while(l>>id>>group)labels[id]=group;
  unordered_map<int64_t,int> batches;ifstream b(argv[3]);int x,y,z;while(b>>x>>y>>z>>group)batches[key(x,y,z)]=group;
  unordered_map<int64_t,vector<Seed>> bins;
@@ -25,7 +26,7 @@ int main(int argc,char**argv){
   for(int dz=-2;dz<=2;dz++)for(int dy=-2;dy<=2;dy++)for(int dx=-2;dx<=2;dx++){
    auto found=bins.find(key(bx+dx,by+dy,bz+dz));if(found==bins.end())continue;
    for(auto seed:found->second){if(only && seed.group!=only)continue;float dd=(seed.x-wx)*(seed.x-wx)+(seed.y-wy)*(seed.y-wy)+(seed.z-wz)*(seed.z-wz);
-    if(only && (seed.x-wx)*(seed.x-wx)+(seed.z-wz)*(seed.z-wz)<=radius*radius)ceiling=max(ceiling,seed.y+4);
+    if((only||generic) && (seed.x-wx)*(seed.x-wx)+(seed.z-wz)*(seed.z-wz)<=radius*radius)ceiling=max(ceiling,seed.y+4);
     if(dd<distance){distance=dd;selected=seed.group;}
    }
   }return pair<int,float>{selected,ceiling};
@@ -39,7 +40,7 @@ int main(int argc,char**argv){
    if(batch==255)continue;
    groups[j]=batch==1?1:nearest(wx,h+2,wz,0,48).first;
   }
-  if(isfinite(surface[i])){auto open=nearest(wx,surface[i]+2,wz,2,32);if(open.first){surfacegroups[i]=2;ceilings[i]=open.second;}}
+  if(isfinite(surface[i])){auto open=nearest(wx,surface[i]+2,wz,generic?0:2,32);if(open.first){surfacegroups[i]=generic?open.first:2;ceilings[i]=open.second;}}
  }
  write(base+"/small-cave-groups.bin",groups);write(base+"/small-cave-surface-groups.bin",surfacegroups);write(base+"/small-cave-surface-ceilings.bin",ceilings);
  cerr<<"Grouped "<<groups.size()<<" mesh intervals from "<<bins.size()<<" authored slot cells\n";

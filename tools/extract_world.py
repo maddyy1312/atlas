@@ -2,12 +2,21 @@
 
 from pathlib import Path
 from game_layout import game_root, bundle_dir, find_bundle, dotnet
+from game_world import (
+    world_dir,
+    origin,
+    is_below_zero,
+    SN_LAYERS,
+    BZ_LAYERS,
+    BZ_SMALL_CAVES,
+)
 import struct, json, re, math, collections, hashlib, sys, time
 
 GAME = game_root()
 BASE = Path(__file__).resolve().parents[1]
 OUT = BASE / "data"
-BUILD = GAME / "StreamingAssets/SNUnmanagedData/Build18"
+BUILD = world_dir(GAME)
+ORIGIN = origin(GAME)
 EVIDENCE = BASE / "evidence"
 
 
@@ -234,9 +243,7 @@ def run():
             for obj in objects.values():
                 if not obj["parent"] and obj["trs"]:
                     old, q, scale = obj["trs"]
-                    new = [
-                        v * 160 + off for v, off in zip(batch, [-2048, -3040, -2048])
-                    ]
+                    new = [v * 160 + off for v, off in zip(batch, ORIGIN)]
                     if any(abs(a - b) > 0.01 for a, b in zip(old, new)):
                         stats["batch_root_positions_corrected"] += 1
                     obj["trs"] = (new, q, scale)
@@ -328,7 +335,10 @@ def run():
         width=w,
         height=h,
         world_size=4096,
-        origin=[-2048, -3040, -2048],
+        origin=ORIGIN,
+        game_id="below-zero" if is_below_zero(GAME) else "subnautica",
+        layer_names=BZ_LAYERS if is_below_zero(GAME) else SN_LAYERS,
+        small_cave_names=BZ_SMALL_CAVES if is_below_zero(GAME) else [],
         biomes=biomes,
         types=types,
         points=points,

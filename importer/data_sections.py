@@ -20,19 +20,24 @@ GROUPS = {
 
 
 # Use the authored ownership catalog as the single source of truth for import and deletion boundaries.
-def selected(key):
+def selected(key, game="subnautica"):
+    available = [
+        part
+        for part in CATALOG
+        if game in part.get("games", ["subnautica", "below-zero"])
+    ]
     if key == "all":
-        return CATALOG
+        return available
     if key in GROUPS:
-        return [p for p in CATALOG if p["group"] == GROUPS[key]]
-    parts = [p for p in CATALOG if p["key"] == key]
+        return [p for p in available if p["group"] == GROUPS[key]]
+    parts = [p for p in available if p["key"] == key]
     if not parts:
-        raise ValueError("Unknown game dataset: " + key)
+        raise ValueError("Dataset is unavailable for " + game + ": " + key)
     return parts
 
 
-def files(key):
-    return [name for part in selected(key) for name in part["files"]]
+def files(key, game="subnautica"):
+    return [name for part in selected(key, game) for name in part["files"]]
 
 
 def read(root, name, default=None):

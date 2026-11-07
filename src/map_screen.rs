@@ -228,7 +228,7 @@ pub(crate) fn state_path() -> Option<std::path::PathBuf> {
     Some(game_profile::state_dir().join("visited.json"))
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 pub(crate) struct Footprint {
     pub(crate) polygons: Vec<Vec<[f32; 2]>>,
     #[serde(default)]
@@ -334,11 +334,11 @@ impl Atlas {
                 )
             })
             .collect();
-        let mask = assets::bytes("lifepod-start-mask.bin");
-        let pixels = mask
-            .iter()
+        let mask = assets::optional_bytes("lifepod-start-mask.bin").unwrap_or(&[]);
+        let pixels = (0..512 * 512)
+            .map(|i| mask.get(i).copied().unwrap_or(0))
             .map(|b| {
-                if *b > 0 {
+                if b > 0 {
                     Color32::from_rgba_unmultiplied(255, 100, 170, 145)
                 } else {
                     Color32::TRANSPARENT
@@ -411,6 +411,7 @@ impl Atlas {
             .unwrap_or_default();
         let mut overlays = overlays::Overlays::new(ctx, &meta, &batches);
         overlays.link_placements(&meta, &objects, &mut visited);
+        let original_game = !meta.is_below_zero();
         Self {
             planning: Default::default(),
             placing_site: false,
@@ -493,12 +494,13 @@ impl Atlas {
             alien_base_textures: false,
             degasi_base_textures: false,
             base_models: Default::default(),
-            aurora_visible: true,
+            aurora_visible: original_game,
             aurora_exploded: true,
             aurora_texture: false,
             aurora_models: Default::default(),
-            aurora_shape: serde_json::from_str(assets::text("aurora-shape.json"))
-                .expect("Game Aurora geometry"),
+            aurora_shape: assets::optional_bytes("aurora-shape.json")
+                .and_then(|b| serde_json::from_slice(b).ok())
+                .unwrap_or_default(),
             lifepods: false,
             selected_biome: None,
             biome_inventory,

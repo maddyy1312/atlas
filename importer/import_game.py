@@ -16,6 +16,7 @@ from terrain_cache import TerrainCache
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parent
+sys.path.insert(0, str(APP / "tools"))
 SCHEMA_VERSION = 1
 REQUIRED_FILES = [
     "metadata.json",
@@ -46,6 +47,24 @@ REQUIRED_FILES = [
     "object-capabilities.json",
     "entity-identifiers.json",
 ]
+
+
+def required_files(identity="subnautica"):
+    original_only = {
+        "lifepod-start-mask.bin",
+        "aurora-shape.json",
+        "aurora-hazards.json",
+        "sea-treader-paths.json",
+        "mvb-placement.json",
+        "mvb-placement-mask.bin",
+    }
+    return [
+        name
+        for name in REQUIRED_FILES
+        if identity != "below-zero" or name not in original_only
+    ]
+
+
 REFERENCE_TYPES = "Warper,WarperSpawner,WarperMeleeAttack,WarperLastTarget,WarpBall,Base,BaseHullStrength,SolarPanel,ThermalPlant,BaseBioReactor,BaseNuclearReactor,KnownTech,PDAEncyclopedia,PDAScanner,Knife,HeatBlade,StasisRifle,RepulsionCannon,PropulsionCannon,PowerSource"
 EVENT_TYPES = "Story.StoryGoal,Story.StoryGoalManager,Story.StoryGoalScheduler,Story.ItemGoal,Story.ItemGoalTracker,Story.BiomeGoal,Story.BiomeGoalTracker,Story.LocationGoal,Story.LocationGoalTracker,Story.CompoundGoal,Story.OnGoalUnlock,StoryGoalCustomEventHandler,CrashedShipExploder,SeaEmperor,SeaEmperorTeleporterTrigger,PrecursorGunStoryEvents,Radio,Story.GoalType,LeakingRadiation,Story.UnlockBlueprintData,Story.UnlockItemData,Story.UnlockSignalData,Incubator,IntroLifepodDirector,LaunchRocket,SubFire"
 
@@ -70,10 +89,15 @@ def emit(event="progress", **values):
 
 def game_id(root):
     worlds = root / "StreamingAssets/SNUnmanagedData"
-    found = [name for name, folder in (("subnautica", "Build18"), ("below-zero", "Expansion"))
-             if (worlds / folder / "biomeMap.bin").is_file()]
+    found = [
+        name
+        for name, folder in (("subnautica", "Build18"), ("below-zero", "Expansion"))
+        if (worlds / folder / "biomeMap.bin").is_file()
+    ]
     if len(found) != 1:
-        raise ValueError("Expected exactly one supported game world (Build18 or Expansion).")
+        raise ValueError(
+            "Expected exactly one supported game world (Build18 or Expansion)."
+        )
     return found[0]
 
 
@@ -275,7 +299,9 @@ def validate_terrain_colours(data):
 
 # Validate a staged cache before activation; partially generated data must never replace the live cache.
 def validate_data(data: Path):
-    missing = [name for name in REQUIRED_FILES if not (data / name).is_file()]
+    metadata = sections.read(data, "metadata.json", {})
+    required = required_files(metadata.get("game_id", "subnautica"))
+    missing = [name for name in required if not (data / name).is_file()]
     if missing:
         raise ValueError(
             "Import did not generate required files: " + ", ".join(missing)
@@ -325,7 +351,11 @@ def validate_data(data: Path):
             raise ValueError("Invalid slot reference/position")
     if any(v >= len(meta["biomes"]) for v in (data / "biomes.bin").read_bytes()):
         raise ValueError("Invalid biome reference")
-    for name in ["lifepod-start-mask.bin", "mvb-placement-mask.bin"]:
+    for name in [
+        name
+        for name in ["lifepod-start-mask.bin", "mvb-placement-mask.bin"]
+        if name in required
+    ]:
         mask = (data / name).read_bytes()
         if len(mask) != 512 * 512 or any(v not in (0, 1) for v in mask):
             raise ValueError("Invalid placement mask: " + name)
@@ -354,7 +384,7 @@ def validate_data(data: Path):
     for name in ["small-cave-groups.bin", "small-cave-surface-groups.bin"]:
         if any(v > 15 for v in (data / name).read_bytes()):
             raise ValueError("Unknown small cave group")
-    for name in REQUIRED_FILES:
+    for name in required:
         if name.endswith(".json"):
             json.loads((data / name).read_text(encoding="utf-8-sig"))
     for table in [
@@ -625,15 +655,27 @@ class Importer:
         identity = game_id(self.game)
         expected = getattr(args, "game_id", None)
         if expected and expected != identity:
-            raise ValueError("The selected installation belongs to " + identity + ", not " + expected + ". Switch games at the top of Atlas.")
-        if identity == "below-zero" and not (
-            getattr(args, "crafting_only", False) or getattr(args, "section", None) in ("crafting", "recipes", "icons")
-        ):
-            raise ValueError("Below Zero currently supports crafting imports. Other datasets are still being adapted.")
+            raise ValueError(
+                "The selected installation belongs to "
+                + identity
+                + ", not "
+                + expected
+                + ". Switch games at the top of Atlas."
+            )
+        self.identity = identity
+        if identity == "below-zero":
+            helper = (
+                getattr(args, "terrain_probe", None)
+                or HERE / "TerrainProbe/published/TerrainProbe.dll"
+            )
+            if helper.parent.name != "below-zero":
+                args.terrain_probe = helper.parent / "below-zero/TerrainProbe.dll"
         self.output = args.output.expanduser().resolve()
         existing = sections.read(self.output, "manifest.json", {})
         if existing and existing.get("game_id", "subnautica") != identity:
-            raise ValueError("Cannot replace another game's data. Choose the matching Atlas game profile.")
+            raise ValueError(
+                "Cannot replace another game's data. Choose the matching Atlas game profile."
+            )
         if self.output == self.game or self.game in self.output.parents:
             raise ValueError("Generated data must be outside the game directory")
         self.output.parent.mkdir(parents=True, exist_ok=True)
@@ -1026,8 +1068,26 @@ class Importer:
                         filter(
                             None,
                             [
-                                EVENT_TYPES if events else "",
-                                REFERENCE_TYPES if reference else "",
+                                EVENT_TYPES.replace(",IntroLifepodDirector", "")
+                                if events
+                                and getattr(self, "identity", "subnautica")
+                                == "below-zero"
+                                else EVENT_TYPES
+                                if events
+                                else "",
+                                (
+                                    ",".join(
+                                        t
+                                        for t in REFERENCE_TYPES.split(",")
+                                        if t
+                                        not in {"WarperMeleeAttack", "WarperLastTarget"}
+                                    )
+                                    if getattr(self, "identity", "subnautica")
+                                    == "below-zero"
+                                    else REFERENCE_TYPES
+                                )
+                                if reference
+                                else "",
                             ],
                         )
                     )
@@ -1037,6 +1097,41 @@ class Importer:
             ),
             label="Reading game enum, recipe and story schemas",
         )
+
+    def reference_main(self):
+        if getattr(self, "identity", "subnautica") != "below-zero":
+            return self.bundle("main.unity_")
+        from below_zero_reference import stage_main
+
+        return stage_main(self.game, self.build / "work/main-bundles")
+
+    def select_pda(self, folder):
+        if getattr(self, "identity", "subnautica") == "below-zero":
+            from below_zero_reference import select_current_pda
+
+            select_current_pda(folder)
+
+    def world_profile(self):
+        if getattr(self, "identity", "subnautica") != "below-zero":
+            return
+        helper = (
+            self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll"
+        )
+        scene = self.build / "work/world-scene-transforms.json"
+        profile = self.build / "evidence/world-profile.json"
+        self.run(
+            [
+                self.args.dotnet,
+                helper,
+                "--scene-transforms",
+                self.args.assetstudio.parent / "AssetStudio.dll",
+                scene,
+                self.bundle("main.unity_"),
+            ],
+            label="Verifying selected terrain coordinates",
+        )
+        self.tool("extract_world_origin.py", "--scene", scene, "--output", profile)
+        self.env["ATLAS_WORLD_PROFILE"] = str(profile.resolve())
 
     def prepare_resources(self):
         resources = self.build / "work/resources"
@@ -1307,23 +1402,28 @@ class Importer:
             self.args.assetstudio,
         )
         # Dedicated orange-tablet target, ion pedestal families and drillable deposit.
-        target = self.bundle("precursor_dgrabandonedbase_key.prefab_")
-        self.asset(
-            target,
-            self.build / "work/poi-targets/precursor_dgrabandonedbase_key",
-            "-m",
-            "dump",
-            "--load-all",
-            "-g",
-            "none",
-            "-f",
-            "pathID",
-            "--export-asset-list",
-            "xml",
-        )
-        self.tool(
-            "prepare_ion_cubes.py", self.game, "--assetstudio", self.args.assetstudio
-        )
+        if getattr(self, "identity", "subnautica") == "subnautica":
+            target = self.bundle("precursor_dgrabandonedbase_key.prefab_")
+            self.asset(
+                target,
+                self.build / "work/poi-targets/precursor_dgrabandonedbase_key",
+                "-m",
+                "dump",
+                "--load-all",
+                "-g",
+                "none",
+                "-f",
+                "pathID",
+                "--export-asset-list",
+                "xml",
+            )
+        if getattr(self, "identity", "subnautica") == "subnautica":
+            self.tool(
+                "prepare_ion_cubes.py",
+                self.game,
+                "--assetstudio",
+                self.args.assetstudio,
+            )
 
     def prepare_stats(self):
         self.tool(
@@ -1377,7 +1477,7 @@ class Importer:
 
     def encyclopedia(self):
         self.step("Reading PDA encyclopedia and images")
-        main = self.bundle("main.unity_")
+        main = self.reference_main()
         self.asset(
             main,
             self.build / "work/encyclopedia-source",
@@ -1386,12 +1486,15 @@ class Importer:
             "-t",
             "monoBehaviour",
             "--filter-by-name",
-            "PDAData",
+            "Player,GameData,PDAData"
+            if getattr(self, "identity", "subnautica") == "below-zero"
+            else "PDAData",
             "-g",
             "none",
             "--export-asset-list",
             "xml",
         )
+        self.select_pda(self.build / "work/encyclopedia-source")
         self.asset(
             main,
             self.build / "work/encyclopedia-textures",
@@ -1404,6 +1507,21 @@ class Importer:
             "--export-asset-list",
             "xml",
         )
+        if getattr(self, "identity", "subnautica") == "below-zero":
+            helper = (
+                self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll"
+            )
+            self.run(
+                [
+                    self.args.dotnet,
+                    helper,
+                    "--asset-references",
+                    self.args.assetstudio.parent / "AssetStudio.dll",
+                    self.build / "work/encyclopedia-textures/source-links.json",
+                    main,
+                ],
+                label="Resolving PDA image source files",
+            )
         self.tool(
             "extract_encyclopedia.py",
             "--dump",
@@ -1476,6 +1594,54 @@ class Importer:
             self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
         self.step("Reading radio messages and story events")
         folder = self.build / "work/events-main"
+        if getattr(self, "identity", "subnautica") == "below-zero":
+            main = self.reference_main()
+            self.asset(
+                main,
+                folder,
+                "-m",
+                "dump",
+                "-t",
+                "monoBehaviour",
+                "-g",
+                "none",
+                "-f",
+                "assetName_pathID",
+                "--export-asset-list",
+                "xml",
+            )
+            helper = (
+                self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll"
+            )
+            self.run(
+                [
+                    self.args.dotnet,
+                    helper,
+                    "--asset-references",
+                    self.args.assetstudio.parent / "AssetStudio.dll",
+                    folder / "source-links.json",
+                    main,
+                ],
+                label="Resolving authored story references",
+            )
+            self.select_pda(folder)
+            self.tool(
+                "below_zero_reference.py",
+                "--events-dump",
+                folder,
+                "--pda",
+                folder / "PDAData.txt",
+                "--language",
+                self.game
+                / "StreamingAssets/SNUnmanagedData/LanguageFiles/English.json",
+                "--tech-enum",
+                self.build / "evidence/TechType.cs",
+                "--output",
+                self.build / "data",
+            )
+            if audio:
+                self.event_audio()
+            return
         self.asset(
             self.bundle("main.unity_"),
             folder,
@@ -1522,10 +1688,16 @@ class Importer:
             "sunbeameventlocalvolume.prefab_",
             "precursor_gun.prefab_",
         ]
+        if getattr(self, "identity", "subnautica") == "below-zero":
+            prefixes = ["main.unity_", "essentials.unity_"]
         for index, prefix in enumerate(prefixes):
             if index >= 6 and not any(self.bundles.glob(prefix + "*.bundle")):
                 continue
-            bundle = self.bundle(prefix)
+            bundle = (
+                self.reference_main()
+                if prefix == "main.unity_"
+                else self.bundle(prefix)
+            )
             for mode, sub in [("dump", "dump"), ("exportRaw", "raw")]:
                 self.asset(
                     bundle,
@@ -1584,19 +1756,23 @@ class Importer:
         folder = self.build / "work/planning"
         for i, prefix in enumerate(("main.unity_", "essentials.unity_")):
             self.asset(
-                self.bundle(prefix),
+                self.reference_main() if i == 0 else self.bundle(prefix),
                 folder / str(i),
                 "-m",
                 "dump",
                 "-t",
                 "monoBehaviour",
                 "--filter-by-name",
-                "PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle",
+                "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle",
                 "-g",
                 "none",
                 "-f",
                 "assetName_pathID",
+                "--export-asset-list",
+                "xml",
             )
+            if i == 0:
+                self.select_pda(folder / "0")
         self.asset(
             self.bundle("maproomfunctionality.prefab_"),
             folder / "2",
@@ -1671,7 +1847,7 @@ class Importer:
     def encyclopedia_reference(self):
         self.step("Reading encyclopedia statistics and acquisition")
         self.schema(reference=True)
-        main = self.bundle("main.unity_")
+        main = self.reference_main()
         pda = self.build / "work/encyclopedia-reference-pda"
         self.asset(
             main,
@@ -1681,10 +1857,15 @@ class Importer:
             "-t",
             "monoBehaviour",
             "--filter-by-name",
-            "PDAData",
+            "Player,GameData,PDAData"
+            if getattr(self, "identity", "subnautica") == "below-zero"
+            else "PDAData",
             "-g",
             "none",
+            "--export-asset-list",
+            "xml",
         )
+        self.select_pda(pda)
         ent = self.build / "work/encyclopedia-reference-enttech"
         self.asset(
             self.game / "resources.assets",
@@ -1775,6 +1956,17 @@ class Importer:
         self.execute_addon("encyclopedia")
 
     def execute_addon(self, key, skip_textures=False):
+        if (
+            getattr(self, "identity", "subnautica") == "below-zero"
+            and key in {"base-planner", "planning", "field-guide"}
+            and not (self.output / "events.json").is_file()
+        ):
+            keep = self.args.keep_work
+            self.args.keep_work = True
+            try:
+                self.execute_addon("event-entries")
+            finally:
+                self.args.keep_work = keep
         if key == "field-guide":
             # Prepare missing reference inputs once; never rerun expensive prefab reads
             # when an already imported reference dataset can supply the food tables.
@@ -1787,7 +1979,7 @@ class Importer:
                     self.execute_addon("planning")
             finally:
                 self.args.keep_work = keep
-        parts = sections.selected(key)
+        parts = sections.selected(key, getattr(self, "identity", "subnautica"))
         if key == "map":
             parts = [
                 p
@@ -1831,7 +2023,11 @@ class Importer:
             "base-models",
             "object-models",
         ):
-            seed = list(dict.fromkeys([*REQUIRED_FILES, *seed]))
+            seed = list(
+                dict.fromkeys(
+                    [*required_files(getattr(self, "identity", "subnautica")), *seed]
+                )
+            )
         for name in seed:
             if (self.output / name).is_file():
                 shutil.copy2(self.output / name, self.build / "data" / name)
@@ -2034,7 +2230,10 @@ class Importer:
         ):
             if (ready / "mesh3d").exists():
                 validate_view_mesh(ready / "mesh3d")
-            if all((ready / name).is_file() for name in REQUIRED_FILES):
+            if all(
+                (ready / name).is_file()
+                for name in required_files(getattr(self, "identity", "subnautica"))
+            ):
                 validate_data(ready)
         if "terrain-colours" in ids:
             validate_terrain_colours(ready)
@@ -2075,6 +2274,12 @@ class Importer:
         if textured - requested:
             raise ValueError("Textures require a selected matching mesh")
         extra = set(filter(None, addons.split(",")))
+        if getattr(self, "identity", "subnautica") == "below-zero" and extra & {
+            "aurora-models",
+            "base-models",
+            "object-models",
+        }:
+            raise ValueError("Map Object Renders are not enabled for Below Zero.")
         if "field-guide" in extra:
             extra.update(("encyclopedia", "planning"))
         if extra - {
@@ -2088,6 +2293,7 @@ class Importer:
             "object-models",
             "planning",
             "field-guide",
+            "base-planner",
         }:
             raise ValueError("Unknown setup data section")
         # Audio needs native files outside a copied Data folder. Fail before costly
@@ -2149,6 +2355,8 @@ class Importer:
             self.execute_addon("event-entries")
         elif "audio" in extra:
             self.execute_addon("audio")
+        if "base-planner" in extra:
+            self.execute_addon("base-planner")
         if "field-guide" in extra:
             self.execute_addon("field-guide")
         elif "planning" in extra:
@@ -2174,6 +2382,7 @@ class Importer:
         self.encyclopedia()
         self.recipes()
         self.events()
+        self.base_planner()
         self.encyclopedia_reference()
         self.planning()
         self.field_guide()
@@ -2195,12 +2404,14 @@ class Importer:
     def map_data(self):
         self.world_data()
         self.rasterize()
-        self.spawn_area()
-        self.aurora()
-        self.routes()
+        if getattr(self, "identity", "subnautica") == "subnautica":
+            self.spawn_area()
+            self.aurora()
+            self.routes()
         self.world_features()
 
     def world_data(self):
+        self.world_profile()
         self.step("Exporting world definitions")
         self.prepare_resources()
         self.step("Decoding placements and spawn slots")
@@ -2208,17 +2419,22 @@ class Importer:
         self.tool("extract_cave_batches.py", self.game)
         self.step("Reading scanner metadata")
         self.asset(
-            self.bundle("main.unity_"),
+            self.reference_main(),
             self.build / "work/main-scene",
             "-m",
             "dump",
             "-t",
             "monoBehaviour",
             "--filter-by-name",
-            "PDAData",
+            "Player,GameData,PDAData"
+            if getattr(self, "identity", "subnautica") == "below-zero"
+            else "PDAData",
             "-g",
             "none",
+            "--export-asset-list",
+            "xml",
         )
+        self.select_pda(self.build / "work/main-scene")
         self.step("Reading nested PDA, databox and tablet prefabs")
         self.prepare_prefabs()
         self.tool("extract_overlay_sites.py", self.game)
@@ -2227,8 +2443,9 @@ class Importer:
         self.prepare_stats()
         self.step("Generating item statistics")
         self.tool("extract_tech_info.py")
-        self.step("Recovering nested ion cubes")
-        self.tool("augment_ion_cubes.py", self.game)
+        if getattr(self, "identity", "subnautica") == "subnautica":
+            self.step("Recovering nested ion cubes")
+            self.tool("augment_ion_cubes.py", self.game)
         self.step("Generating shared capability filters")
         self.tool("extract_object_capabilities.py")
         self.step("Generating object names and catalog")
@@ -2277,6 +2494,16 @@ class Importer:
             self.args.dotnet,
             "--schema-probe",
             self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll",
+            *(
+                [
+                    "--events",
+                    self.build / "data/events.json"
+                    if (self.build / "data/events.json").is_file()
+                    else self.output / "events.json",
+                ]
+                if getattr(self, "identity", "subnautica") == "below-zero"
+                else []
+            ),
         )
 
     def base_models(self):
@@ -2454,6 +2681,8 @@ class Importer:
             "events.json",
             "planning.json",
             "field-guide.json",
+            "base-planner.json",
+            "base-planner-models",
             "crafting-icons.json",
             "event-audio.json",
             "crafting-icons",
@@ -2481,6 +2710,7 @@ class Importer:
             "schema_version": SCHEMA_VERSION,
             "created_unix": int(time.time()),
             "source_game": str(self.game),
+            "game_id": getattr(self, "identity", "subnautica"),
             "source_assembly_sha256": hashlib.sha256(
                 (self.game / "Managed/Assembly-CSharp.dll").read_bytes()
             ).hexdigest(),

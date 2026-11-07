@@ -18,7 +18,8 @@ impl Atlas {
             .checked_mul(meta.height)
             .filter(|n| *n > 0 && *n <= 4096 * 4096)
             .ok_or("Unsupported map dimensions")?;
-        if meta.origin != self.meta.origin
+        if meta.is_below_zero() != self.meta.is_below_zero()
+            || meta.origin != self.meta.origin
             || meta.world_size != self.meta.world_size
             || meta.biomes != self.meta.biomes
             || meta.types.len() != self.meta.types.len()

@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RollForward>Major</RollForward><UseAppHost>false</UseAppHost><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NuGetAudit>false</NuGetAudit></PropertyGroup>
+  <PropertyGroup Condition="'$(GameProfile)' == 'BelowZero'"><DefineConstants>$(DefineConstants);BELOW_ZERO</DefineConstants></PropertyGroup>
   <!-- Game references are compile-time inputs only. Releases must never copy these assemblies. -->
   <ItemGroup>
     <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(GameManaged)/Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>

@@ -4,6 +4,12 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Metadata {
+    #[serde(default)]
+    pub game_id: String,
+    #[serde(default)]
+    pub layer_names: Vec<String>,
+    #[serde(default)]
+    pub small_cave_names: Vec<String>,
     pub width: usize,
     pub height: usize,
     pub world_size: f32,
@@ -13,6 +19,17 @@ pub struct Metadata {
     pub sources: Vec<String>,
     pub slot_biomes: BTreeMap<String, String>,
     pub candidates: BTreeMap<String, Vec<Candidate>>,
+}
+impl Metadata {
+    pub fn is_below_zero(&self) -> bool {
+        self.game_id == "below-zero"
+    }
+    pub fn layer_name(&self, index: usize) -> &str {
+        self.layer_names
+            .get(index)
+            .map(String::as_str)
+            .unwrap_or_else(|| LAYER_NAMES.get(index).copied().unwrap_or("Map"))
+    }
 }
 #[derive(Deserialize)]
 pub struct Entity {
@@ -529,6 +546,9 @@ mod biome_tests {
     #[test]
     fn shared_filters_remove_hidden_variants_from_biome_counts_and_selection_ids() {
         let meta = Metadata {
+            game_id: String::new(),
+            layer_names: Vec::new(),
+            small_cave_names: Vec::new(),
             width: 2,
             height: 2,
             world_size: 8.0,
@@ -757,7 +777,18 @@ pub struct CaveBatch {
 }
 pub fn cave_layer(name: &str) -> Option<usize> {
     let name = name.to_lowercase();
-    if name.contains("jellyshroom") {
+    if name.starts_with("fabricatorcav") {
+        Some(5)
+    } else if name.starts_with("crystalcave") {
+        Some(4)
+    } else if name.starts_with("lilypads_deep") || name.starts_with("deeplilypads") {
+        Some(3)
+    } else if name.starts_with("twistybridges_deep")
+        || name.starts_with("purplevents_deep")
+        || name.starts_with("methaneicecave")
+    {
+        Some(2)
+    } else if name.contains("jellyshroom") {
         Some(2)
     } else if name.contains("lostriver") || name.contains("lost-river") {
         Some(3)
@@ -819,6 +850,24 @@ pub fn stable_markers(
 #[cfg(test)]
 mod layer_tests {
     use super::*;
+    #[test]
+    fn below_zero_layer_labels_and_authored_tags_remain_game_specific() {
+        let meta: Metadata = serde_json::from_value(serde_json::json!({
+            "game_id":"below-zero", "layer_names":["Land and ice","Surface","Deep biomes","Deep Lilypads","Crystal Caves","Fabricator Caverns"],
+            "width":2,"height":2,"world_size":4096.0,"origin":[-2048,-3040,-2048],"biomes":[],"types":[],"sources":[],"slot_biomes":{},"candidates":{}
+        })).unwrap();
+        assert!(meta.is_below_zero());
+        assert_eq!(meta.layer_name(4), "Crystal Caves");
+        let point = [100.0, -500.0, 100.0];
+        let batches = BTreeMap::from([(batch_at(&meta, point), "CrystalCave_Inner".into())]);
+        assert_eq!(classify_layer(&meta, &batches, point, None), 4);
+        assert_eq!(
+            classify_layer(&meta, &batches, point, Some("FabricatorCavern_Ground")),
+            5
+        );
+        assert_eq!(cave_layer("twistyBridges_Deep"), Some(2));
+        assert_eq!(cave_layer("lilyPads_Deep"), Some(3));
+    }
     #[test]
     fn cave_tags_and_slot_override_route_to_layers() {
         if !assets::test_ready() {

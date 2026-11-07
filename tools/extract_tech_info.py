@@ -447,5 +447,6 @@ for tech in (
     "SandstoneChunk",
     "DrillableTitanium",
 ):
-    e = next(e for e in META["types"] if e["tech"] == tech)
-    print(tech, BYTECH.get(tech), BYENTITY.get(e["id"]))
+    e = next((e for e in META["types"] if e["tech"] == tech), None)
+    if e is not None:
+        print(tech, BYTECH.get(tech), BYENTITY.get(e["id"]))

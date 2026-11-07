@@ -12,7 +12,7 @@ import extract_world as w
 
 BASE = Path(__file__).resolve().parents[1]
 ROOT = BASE
-BUILD = w.GAME / "StreamingAssets/SNUnmanagedData/Build18"
+BUILD = w.BUILD
 
 
 def kind(path):
@@ -21,7 +21,7 @@ def kind(path):
         return "ThermalVent"
     if "/environment/" in p and Path(p).stem in ["geyser", "geysershort"]:
         return "Geyser"
-    if "/pdas/" in p or "/abandonedbase pda/" in p:
+    if "/pdas/" in p or "/abandonedbase pda/" in p or "_pda" in Path(p).stem:
         return "PDA"
     if "/databoxes/" in p:
         return "DataBox"
@@ -212,7 +212,7 @@ def run():
                 if not obj["parent"] and obj["trs"]:
                     p, q, scale = obj["trs"]
                     obj["trs"] = (
-                        [v * 160 + off for v, off in zip(batch, [-2048, -3040, -2048])],
+                        [v * 160 + off for v, off in zip(batch, w.ORIGIN)],
                         q,
                         scale,
                     )

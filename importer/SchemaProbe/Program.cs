@@ -6,6 +6,28 @@ using ICSharpCode.Decompiler.CSharp;
 using ICSharpCode.Decompiler.TypeSystem;
 // Optional model dependency inspection uses the user's downloaded AssetStudio runtime.
 // Reflection keeps that tool and its dependencies out of the distributed schema reader.
+if(args.Length>=4 && args[0]=="--scene-transforms") {
+ var tool=Path.GetFullPath(args[1]);var folder=Path.GetDirectoryName(tool)!;
+ System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (_,name) => {var candidate=Path.Combine(folder,name.Name+".dll");return File.Exists(candidate)?System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate):null;};
+ var studio=System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(tool);
+ var managerType=studio.GetType("AssetStudio.AssetsManager",true)!;var manager=Activator.CreateInstance(managerType)!;
+ var kindType=studio.GetType("AssetStudio.ClassIDType",true)!;var filter=Array.CreateInstance(kindType,2);filter.SetValue(Enum.Parse(kindType,"GameObject"),0);filter.SetValue(Enum.Parse(kindType,"Transform"),1);managerType.GetMethod("SetAssetFilter",new[]{filter.GetType()})!.Invoke(manager,new object[]{filter});
+ managerType.GetMethod("LoadFilesAndFolders",new[]{typeof(string[])})!.Invoke(manager,new object[]{args.Skip(3).Select(Path.GetFullPath).ToArray()});
+ object? F(object obj,string name) {for(var t=obj.GetType();t!=null;t=t.BaseType){var f=t.GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.DeclaredOnly);if(f!=null)return f.GetValue(obj);}return null;}
+ object Ptr(object pointer) => new {file=Convert.ToInt32(F(pointer,"m_FileID")),path=Convert.ToString(F(pointer,"m_PathID"))};
+ float[] V(object value,int count) => new[]{"X","Y","Z","W"}.Take(count).Select(k=>Convert.ToSingle(F(value,k))).ToArray();
+ var result=new Dictionary<string,object>();var files=(System.Collections.IEnumerable)managerType.GetField("AssetsFileList")!.GetValue(manager)!;
+ foreach(var file in files) {
+  var name=Convert.ToString(F(file!,"fileName"))!;var records=new Dictionary<string,object>();var objects=(System.Collections.IEnumerable)F(file!,"Objects")!;
+  var external=((System.Collections.IEnumerable)F(file!,"m_Externals")!).Cast<object>().Select(e=>Convert.ToString(F(e,"fileName"))).ToArray();
+  foreach(var entry in objects) {var obj=entry!.GetType().GetProperty("Value")?.GetValue(entry)??entry;var kind=Convert.ToString(F(obj,"type"));var id=Convert.ToString(F(obj,"m_PathID"))!;
+   if(kind=="GameObject") records[id]=new {kind,name=Convert.ToString(F(obj,"m_Name")),components=((System.Collections.IEnumerable)F(obj,"m_Components")!).Cast<object>().Select(Ptr).ToArray()};
+   else if(kind=="Transform") records[id]=new {kind,game_object=Ptr(F(obj,"m_GameObject")!),position=V(F(obj,"m_LocalPosition")!,3),rotation=V(F(obj,"m_LocalRotation")!,4),scale=V(F(obj,"m_LocalScale")!,3),parent=Ptr(F(obj,"m_Father")!)};
+  }
+  result[name]=new {externals=external,objects=records};
+ }
+ File.WriteAllText(args[2],JsonSerializer.Serialize(result));managerType.GetMethod("Clear")!.Invoke(manager,null);return;
+}
 if(args.Length==4 && args[0]=="--decompile-type") {
  var inspect=new CSharpDecompiler(args[1],new DecompilerSettings {ThrowOnAssemblyResolveErrors=false});
  File.WriteAllText(args[3],inspect.DecompileTypeAsString(new FullTypeName(args[2])));return;

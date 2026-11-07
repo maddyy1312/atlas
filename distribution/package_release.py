@@ -468,9 +468,16 @@ def prepare_terrain(source, game_managed):
 
 def copy_terrain_helper(source, target):
     # Strict allowlist: never copy dependencies from the selected game's Managed directory.
-    target.mkdir(parents=True, exist_ok=True)
-    for name in TERRAIN_HELPER_FILES:
-        shutil.copy2(source / name, target / name)
+    for variant in (None, "below-zero"):
+        selected = source if variant is None else source / variant
+        if variant is not None and not selected.exists():
+            continue
+        if not all((selected / name).is_file() for name in TERRAIN_HELPER_FILES):
+            raise SetupError("Incomplete terrain helper variant: " + str(selected))
+        destination = target if variant is None else target / variant
+        destination.mkdir(parents=True, exist_ok=True)
+        for name in TERRAIN_HELPER_FILES:
+            shutil.copy2(selected / name, destination / name)
 
 
 def archive(root, destination):

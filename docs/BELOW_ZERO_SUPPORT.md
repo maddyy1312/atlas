@@ -3,13 +3,24 @@
 Reviewed 8 November 2026 against Atlas and both installed managed macOS builds.
 The analysis below records the investigation before implementation.
 
-Implementation has begun: the centred game switch, isolated profiles, planner
-workspace preservation, and Below Zero crafting/ icon import are implemented.
-Existing Subnautica storage paths are preserved. Below Zero save support is
-explicitly deferred at the user’s request. Other Below Zero screens remain hidden
-until adapted. A subsequent real import identified a binary Addressables catalog
-(despite its `.json` extension); the shared bounded catalog reader now supports
-both formats. Full maps/story/building support remains future work.
+Implementation status (8 November 2026):
+
+- Shared Map, Encyclopedia, Crafting, Base Planning, Tools and Events navigation
+  now serves both isolated game profiles. Original Subnautica storage is preserved.
+- Below Zero uses current GameDataV2/PDADataV2 and source-qualified dependencies,
+  including binary Addressables catalogs. Imported story branches, ordering,
+  signals, blueprint grants and audio feed the shared tools.
+- World metadata supplies Below Zero layer and cave names. Terrain origin is
+  verified from the authored scene. Separate authored terrain helpers cover the
+  two incompatible meshing interfaces without distributing game assemblies.
+- Builder data includes Below Zero pieces, Control Room power gates and optional
+  explicit charging capacity. Saved/shared Atlas base designs carry game identity.
+- macOS game switching uses LaunchServices and waits for the previous process to
+  exit before creating the replacement window.
+- Saves, the 3D world map and Map Object Renders remain deferred. Original-only
+  Aurora/lifepod/Sea Treader/mask data are neither required nor fabricated for BZ.
+- The original investigation below records its historical evidence and limitations;
+  implementation verification is recorded privately in `artefacts/below-zero-review/parity/`.
 
 ## Conclusion
 

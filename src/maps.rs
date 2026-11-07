@@ -5,6 +5,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
+fn void_biome(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "void" | "watervoid" | "tundravoid" | "worldedge"
+    )
+}
 pub struct MapView {
     pub names: Vec<String>,
     pub regions: Vec<u16>,
@@ -26,7 +32,9 @@ impl MapView {
                         let h = self.heights[y * meta.width + x];
                         if !h.is_finite()
                             || self.regions[y * meta.width + x] != REGION_NONE
-                                && self.names[self.regions[y * meta.width + x] as usize] == "void"
+                                && void_biome(
+                                    &self.names[self.regions[y * meta.width + x] as usize],
+                                )
                         {
                             pixels.push(Color32::from_rgb(6, 21, 33));
                             continue;
@@ -182,7 +190,7 @@ fn load_datasets(
                     .collect()
             };
             if layer > 1 {
-                names.push(LAYER_NAMES[layer].into());
+                names.push(meta.layer_name(layer).into());
             }
             let mut regions = vec![REGION_NONE; heights.len()];
             for (i, h) in heights.iter().enumerate() {
@@ -302,7 +310,7 @@ fn terrain_range(heights: &[f32], regions: &[u16], names: &[String]) -> [f32; 2]
         .iter()
         .enumerate()
         .step_by(stride)
-        .filter(|(i, _)| regions[*i] == REGION_NONE || names[regions[*i] as usize] != "void")
+        .filter(|(i, _)| regions[*i] == REGION_NONE || !void_biome(&names[regions[*i] as usize]))
         .map(|(_, h)| *h)
         .collect();
     relief_range(&samples)
@@ -437,7 +445,7 @@ fn render(
             } else {
                 super::color(r as usize)
             });
-            if !h.is_finite() || r != REGION_NONE && names[r as usize] == "void" {
+            if !h.is_finite() || r != REGION_NONE && void_biome(&names[r as usize]) {
                 depth.push(Color32::from_rgb(6, 21, 33));
                 continue;
             }
@@ -495,12 +503,18 @@ pub fn crater_outline_from(meta: &Metadata, biomes: &[u8]) -> Vec<[[f32; 2]; 2]>
     if meta.width < 2 || meta.height < 2 || biomes.len() != meta.width.saturating_mul(meta.height) {
         return Vec::new();
     }
-    let Some(void) = meta.biomes.iter().position(|v| v == "void") else {
+    if !meta.biomes.iter().any(|v| void_biome(v)) {
         return Vec::new();
-    };
+    }
     let regions: Vec<_> = biomes
         .iter()
-        .map(|b| if *b as usize == void { REGION_NONE } else { 0 })
+        .map(|b| {
+            if meta.biomes.get(*b as usize).is_some_and(|v| void_biome(v)) {
+                REGION_NONE
+            } else {
+                0
+            }
+        })
         .collect();
     contours(&regions, meta.width, meta.height, 1)
 }
@@ -863,11 +877,53 @@ const SMALL_CAVES: [&str; 15] = [
     "Dunes Caves",
     "Sea Treader Caves",
 ];
+pub fn small_cave_names_for(meta: &Metadata) -> Vec<&str> {
+    if meta.small_cave_names.is_empty() {
+        SMALL_CAVES.to_vec()
+    } else {
+        meta.small_cave_names.iter().map(String::as_str).collect()
+    }
+}
 pub fn small_cave_names() -> &'static [&'static str] {
     &SMALL_CAVES
 }
 fn small_slot_group(name: &str) -> usize {
     let n = name.to_ascii_lowercase();
+    let compact = n.replace('_', "");
+    for (matches, id) in [
+        (
+            compact.starts_with("arctickelp")
+                && (compact.contains("cave") || compact.contains("seamonkeynest")),
+            1,
+        ),
+        (compact.starts_with("twistybridgesdeep"), 2),
+        (compact.starts_with("purpleventsdeep"), 3),
+        (
+            compact.starts_with("lilypadsdeep") || compact.starts_with("deeplilypads"),
+            4,
+        ),
+        (compact.starts_with("crystalcave"), 5),
+        (compact.starts_with("fabricatorcav"), 6),
+        (
+            compact.starts_with("glacialbasin")
+                && (compact.contains("cave") || compact.contains("spypenguin")),
+            7,
+        ),
+        (
+            compact.starts_with("arcticspires") && compact.contains("cave"),
+            8,
+        ),
+        (
+            (compact.starts_with("eastarctic") || compact.starts_with("westarctic"))
+                && compact.contains("cave"),
+            9,
+        ),
+        (compact.starts_with("methaneicecave"), 10),
+    ] {
+        if matches {
+            return id;
+        }
+    }
     if n.starts_with("deepgrandreef_") {
         return 1;
     }
@@ -906,7 +962,8 @@ impl CaveIntervals {
         _batches: &BTreeMap<[i32; 3], String>,
         index: usize,
     ) -> MapView {
-        assert!(index < SMALL_CAVES.len());
+        let names = small_cave_names_for(meta);
+        assert!(index < names.len());
         let groups = &self.small_groups;
         let surface_groups = &self.surface_groups;
         let surface = &self.surface_floor;
@@ -935,7 +992,7 @@ impl CaveIntervals {
             ctx,
             meta,
             index + 7,
-            vec![SMALL_CAVES[index].into()],
+            vec![names[index].into()],
             regions,
             heights,
         )
@@ -1022,6 +1079,9 @@ mod tests {
             std::env::temp_dir().join(format!("atlas-map-profile-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let mut meta = Metadata {
+            game_id: String::new(),
+            layer_names: Vec::new(),
+            small_cave_names: Vec::new(),
             width: 2,
             height: 2,
             world_size: 2.,
@@ -1315,7 +1375,7 @@ mod tests {
                 let zz = z * meta.height / width;
                 let h = heights[zz * meta.width + xx];
                 let c = if h.is_finite()
-                    && meta.biomes[biomes[zz * meta.width + xx] as usize] != "void"
+                    && !void_biome(&meta.biomes[biomes[zz * meta.width + xx] as usize])
                 {
                     (255.0 * relief(&heights, &meta, xx, zz, range)) as u8
                 } else {

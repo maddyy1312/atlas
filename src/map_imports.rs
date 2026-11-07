@@ -39,8 +39,15 @@ pub struct Status {
     pub textures_bytes: u64,
 }
 pub fn options() -> Vec<OptionRecord> {
-    serde_json::from_str(include_str!("../distribution/map-import-options.json"))
-        .expect("Authored map options")
+    let all: Vec<OptionRecord> =
+        serde_json::from_str(include_str!("../distribution/map-import-options.json"))
+            .expect("Authored map options");
+    all.into_iter()
+        .filter(|o| {
+            crate::game_profile::active() == crate::game_profile::Game::Subnautica
+                || o.source == "full"
+        })
+        .collect()
 }
 pub fn statuses(root: &Path) -> Vec<Status> {
     let mut statuses = vec![Status {

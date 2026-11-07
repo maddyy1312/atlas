@@ -46,6 +46,9 @@
     "requires": [
       "metadata.json",
       "cave-batches.json"
+    ],
+    "games": [
+      "subnautica"
     ]
   },
   {
@@ -99,7 +102,10 @@
     "files": [
       "lifepod-start-mask.bin"
     ],
-    "requires": []
+    "requires": [],
+    "games": [
+      "subnautica"
+    ]
   },
   {
     "key": "aurora",
@@ -109,7 +115,10 @@
       "aurora-shape.json",
       "aurora-hazards.json"
     ],
-    "requires": []
+    "requires": [],
+    "games": [
+      "subnautica"
+    ]
   },
   {
     "key": "aurora-models",
@@ -118,7 +127,10 @@
     "files": [
       "aurora-models"
     ],
-    "requires": []
+    "requires": [],
+    "games": [
+      "subnautica"
+    ]
   },
   {
     "key": "base-models",
@@ -130,6 +142,9 @@
     "requires": [
       "metadata.json",
       "objects.bin"
+    ],
+    "games": [
+      "subnautica"
     ]
   },
   {
@@ -143,6 +158,9 @@
       "metadata.json",
       "objects.bin",
       "catalog.json"
+    ],
+    "games": [
+      "subnautica"
     ]
   },
   {
@@ -152,7 +170,10 @@
     "files": [
       "sea-treader-paths.json"
     ],
-    "requires": []
+    "requires": [],
+    "games": [
+      "subnautica"
+    ]
   },
   {
     "key": "vehicle-bay",
@@ -162,7 +183,10 @@
       "mvb-placement.json",
       "mvb-placement-mask.bin"
     ],
-    "requires": []
+    "requires": [],
+    "games": [
+      "subnautica"
+    ]
   },
   {
     "key": "encyclopedia-entries",
