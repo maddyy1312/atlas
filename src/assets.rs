@@ -43,15 +43,28 @@ const MAX_CACHE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 struct Store {
     root: PathBuf,
     files: BTreeMap<String, Box<[u8]>>,
+    catalog: BTreeMap<String, crate::CatalogEntry>,
 }
-static STORE: OnceLock<Store> = OnceLock::new();
+// At most one immutable cache per supported game. References remain valid across
+// screen replacement, and repeated toggles do not accumulate more copies.
+static STORES: [OnceLock<Store>; 2] = [OnceLock::new(), OnceLock::new()];
+static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn select_profile(below_zero: bool) {
+    ACTIVE.store(
+        usize::from(below_zero),
+        std::sync::atomic::Ordering::Release,
+    );
+}
+fn store() -> &'static OnceLock<Store> {
+    &STORES[ACTIVE.load(std::sync::atomic::Ordering::Acquire)]
+}
 static LOAD_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn is_loaded() -> bool {
-    STORE.get().is_some()
+    store().get().is_some()
 }
 pub fn loaded_directory() -> Option<&'static Path> {
-    STORE.get().map(|s| s.root.as_path())
+    store().get().map(|s| s.root.as_path())
 }
 
 /// Validate and install a completed local cache. Replacing an installed cache requires restarting.
@@ -62,7 +75,7 @@ pub fn load_directory(directory: &Path) -> Result<(), String> {
     let root = directory
         .canonicalize()
         .map_err(|e| format!("Cannot open data folder {}: {e}", directory.display()))?;
-    if let Some(store) = STORE.get() {
+    if let Some(store) = store().get() {
         return if store.root == root {
             Ok(())
         } else {
@@ -72,9 +85,9 @@ pub fn load_directory(directory: &Path) -> Result<(), String> {
             )
         };
     }
-    let store = read_directory(&root)?;
-    STORE
-        .set(store)
+    let candidate = read_directory(&root)?;
+    store()
+        .set(candidate)
         .map_err(|_| "Data cache is already open".to_string())
 }
 
@@ -85,7 +98,7 @@ pub fn validate_directory(directory: &Path) -> Result<(), String> {
 
 /// Assets can only be requested after `load_directory` succeeds.
 pub fn bytes(name: &str) -> &'static [u8] {
-    STORE
+    store()
         .get()
         .expect("The local game-data cache must be loaded before opening Atlas")
         .files
@@ -95,7 +108,7 @@ pub fn bytes(name: &str) -> &'static [u8] {
 }
 /// Optional datasets extend an existing cache without making older imports invalid.
 pub fn optional_bytes(name: &str) -> Option<&'static [u8]> {
-    STORE.get()?.files.get(name).map(|b| b.as_ref())
+    store().get()?.files.get(name).map(|b| b.as_ref())
 }
 pub fn text(name: &str) -> &'static str {
     std::str::from_utf8(bytes(name)).expect("Validated UTF-8 game-data JSON")
@@ -175,6 +188,7 @@ fn read_directory(directory: &Path) -> Result<Store, String> {
     }
     validate_files(&files)?;
     Ok(Store {
+        catalog: json(&files, "catalog.json")?,
         root: directory.to_path_buf(),
         files,
     })
@@ -920,4 +934,8 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+pub fn catalog() -> &'static BTreeMap<String, crate::CatalogEntry> {
+    &store().get().expect("Loaded game catalog").catalog
 }

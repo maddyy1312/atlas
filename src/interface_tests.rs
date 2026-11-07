@@ -313,7 +313,7 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
                 events,
                 ..Default::default()
             },
-            |ctx| app.tabs(ctx),
+            |ctx| app.tabs(ctx, None),
         );
         (output, app.screen)
     };

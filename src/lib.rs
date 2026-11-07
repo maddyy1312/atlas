@@ -300,10 +300,7 @@ pub fn catalog() -> &'static BTreeMap<String, CatalogEntry> {
             std::sync::OnceLock::new();
         return EMPTY.get_or_init(BTreeMap::new);
     }
-    static DATA: std::sync::OnceLock<BTreeMap<String, CatalogEntry>> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(assets::text("catalog.json")).expect("Audited game catalog")
-    })
+    assets::catalog()
 }
 pub fn display_name(e: &Entity) -> &str {
     catalog()

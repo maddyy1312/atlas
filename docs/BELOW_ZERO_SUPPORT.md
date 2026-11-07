@@ -15,8 +15,9 @@ Implementation status (8 November 2026):
   two incompatible meshing interfaces without distributing game assemblies.
 - Builder data includes Below Zero pieces, Control Room power gates and optional
   explicit charging capacity. Saved/shared Atlas base designs carry game identity.
-- macOS game switching uses LaunchServices and waits for the previous process to
-  exit before creating the replacement window.
+- Game switching replaces profile screens in the existing window. Immutable map
+  and catalog caches and storage roots are isolated per game; audio and GPU
+  resources are released before the new profile is displayed.
 - Saves, the 3D world map and Map Object Renders remain deferred. Original-only
   Aurora/lifepod/Sea Treader/mask data are neither required nor fabricated for BZ.
 - The original investigation below records its historical evidence and limitations;

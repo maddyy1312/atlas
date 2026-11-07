@@ -1,7 +1,9 @@
-//! Process-frozen game identity. A profile switch starts a fresh process so no
-//! loaded map, identifier table or worker can cross game boundaries.
+//! Active game identity. Screens are replaced in the same viewport on a profile switch.
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU8, Ordering},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -42,9 +44,20 @@ fn read(home: &Path) -> Game {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
+fn selection() -> &'static AtomicU8 {
+    static GAME: OnceLock<AtomicU8> = OnceLock::new();
+    GAME.get_or_init(|| AtomicU8::new(read(&crate::setup::app_dir()) as u8))
+}
 pub fn active() -> Game {
-    static GAME: OnceLock<Game> = OnceLock::new();
-    *GAME.get_or_init(|| read(&crate::setup::app_dir()))
+    if selection().load(Ordering::Acquire) == Game::BelowZero as u8 {
+        Game::BelowZero
+    } else {
+        Game::Subnautica
+    }
+}
+pub fn activate(game: Game) {
+    selection().store(game as u8, Ordering::Release);
+    atlas_core::assets::select_profile(game == Game::BelowZero);
 }
 pub fn state_dir() -> PathBuf {
     active().state_at(&crate::setup::app_dir())

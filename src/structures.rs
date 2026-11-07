@@ -172,8 +172,9 @@ impl Models {
             let (tx, rx) = mpsc::channel();
             self.index = Some(rx);
             let ctx = ctx.clone();
+            let root = crate::storage::data_dir();
             std::thread::spawn(move || {
-                let _ = tx.send(read_indexes(&crate::storage::data_dir()));
+                let _ = tx.send(read_indexes(&root));
                 ctx.request_repaint();
             });
         }
@@ -216,11 +217,9 @@ impl Models {
             let (tx, rx) = mpsc::channel();
             self.image = Some(rx);
             let ctx = ctx.clone();
+            let root = crate::storage::data_dir();
             std::thread::spawn(move || {
-                let _ = tx.send((
-                    id,
-                    aurora::read_image(&crate::storage::data_dir().join(dataset), &info),
-                ));
+                let _ = tx.send((id, aurora::read_image(&root.join(dataset), &info)));
                 ctx.request_repaint();
             });
         }

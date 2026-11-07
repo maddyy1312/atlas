@@ -35,7 +35,7 @@ Then open Atlas again. If it is elsewhere, replace the path with its actual loca
 ## Using Atlas
 
 Use the **Subnautica / Below Zero** switch at the top centre to choose a game.
-Atlas restarts when switching, keeps each game’s data and settings separate, and
+Atlas switches games within the same window, keeps each game’s data and settings separate, and
 preserves the current planner workspace. Switching waits for imports and exports
 to finish. Existing Subnautica data stays in its current folder.
 

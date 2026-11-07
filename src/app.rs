@@ -177,7 +177,11 @@ impl DistributionApp {
         }
     }
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Self::from_context(&cc.egui_ctx)
+    }
+    pub(crate) fn from_context(ctx: &egui::Context) -> Self {
+        game_profile::activate(game_profile::active());
+        ctx.set_visuals(egui::Visuals::dark());
         let preferences = std::fs::read(game_profile::state_dir().join("preferences.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -194,7 +198,7 @@ impl DistributionApp {
             .clamp(0.5, 3.0) as f32;
         let unfinished: Unfinished =
             serde_json::from_value(preferences["unfinished"].clone()).unwrap_or_default();
-        configure_reading_text(&cc.egui_ctx, text_size);
+        configure_reading_text(ctx, text_size);
         let data = storage::data_dir();
         let profile_error = std::fs::read(data.join("manifest.json"))
             .ok()
@@ -214,7 +218,7 @@ impl DistributionApp {
                     .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
                     .and_then(|_| assets::load_directory(&data))
                 {
-                    Ok(()) => (Some(Atlas::from_context(&cc.egui_ctx)), None),
+                    Ok(()) => (Some(Atlas::from_context(ctx)), None),
                     Err(error) => (None, Some(error)),
                 }
             } else {
@@ -236,7 +240,7 @@ impl DistributionApp {
         let selected_root = map_imports::root_for(&data, &selected_map_profile);
         if selected_map_profile != "legacy"
             && let Some(atlas) = &mut atlas
-            && let Err(message) = atlas.select_map_profile(&cc.egui_ctx, &selected_root)
+            && let Err(message) = atlas.select_map_profile(ctx, &selected_root)
         {
             error = Some(message);
             selected_map_profile = "legacy".into();
@@ -517,7 +521,21 @@ impl DistributionApp {
             self.select_profile(ctx, &selected);
         }
     }
-    fn switch_game(&mut self, ctx: &egui::Context, game: game_profile::Game) {
+    fn switching_busy(&self) -> bool {
+        self.setup.is_running()
+            || self.background_imports.iter().any(setup::Setup::is_running)
+            || self.map3d.exports_busy()
+            || self.data_manager.is_busy()
+    }
+    fn switch_game(
+        &mut self,
+        ctx: &egui::Context,
+        game: game_profile::Game,
+        gl: Option<&eframe::glow::Context>,
+    ) {
+        if game == game_profile::active() || self.switching_busy() {
+            return;
+        }
         if let Err(error) = self
             .base_planner
             .checkpoint_workspace()
@@ -526,20 +544,14 @@ impl DistributionApp {
             self.map_error = Some(format!("Cannot switch game: {error}"));
             return;
         }
-        eframe::App::on_exit(self, None);
-        match crate::relaunch::launch() {
-            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(error) => {
-                let rollback = game_profile::select(game_profile::active());
-                self.map_error = Some(format!(
-                    "Cannot switch game: {error}{}",
-                    rollback
-                        .err()
-                        .map(|e| format!("; cannot restore selected game: {e}"))
-                        .unwrap_or_default()
-                ));
-            }
-        }
+        // Flush the old profile before changing any path resolution. Keep the
+        // eframe runner and root viewport; only replace their application state.
+        eframe::App::on_exit(self, gl);
+        self.encyclopedia.stop_audio();
+        self.events.stop_audio();
+        game_profile::activate(game);
+        *self = Self::from_context(ctx);
+        ctx.request_repaint();
     }
     pub(crate) fn restart(&mut self, ctx: &egui::Context) {
         // Persist state before the replacement process reads it.
@@ -617,7 +629,7 @@ impl DistributionApp {
             }
         }
     }
-    pub(crate) fn tabs(&mut self, ctx: &egui::Context) {
+    pub(crate) fn tabs(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
         // egui chooses directional focus before widgets are drawn. The planner
         // owns arrow keys, so cancel that navigation before even drawing tabs.
         if matches!(self.screen, AppScreen::BasePlanning)
@@ -634,14 +646,11 @@ impl DistributionApp {
         {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        let switching_busy = self.setup.is_running()
-            || self.background_imports.iter().any(setup::Setup::is_running)
-            || self.map3d.exports_busy()
-            || self.data_manager.is_busy();
+        let switching_busy = self.switching_busy();
         let (selected_game, _) =
             game_profile::switch_ui(ctx, game_profile::active(), switching_busy);
         if selected_game != game_profile::active() {
-            self.switch_game(ctx, selected_game);
+            self.switch_game(ctx, selected_game, gl);
         }
         let previous = self.screen;
         egui::TopBottomPanel::top("application_tabs").show(ctx, |ui| {
@@ -676,6 +685,12 @@ impl eframe::App for DistributionApp {
         if let Some(path) = std::env::var_os("ATLAS_REVIEW_STATE") {
             if let Ok(bytes) = std::fs::read(path) {
                 if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(game) = value
+                        .get("game")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    {
+                        self.switch_game(ctx, game, frame.gl().map(|gl| gl.as_ref()));
+                    }
                     self.show_setup = false;
                     let id = value["entry"].as_str().unwrap_or("");
                     match value["screen"].as_str().unwrap_or("tools") {
@@ -741,7 +756,7 @@ impl eframe::App for DistributionApp {
         if self.screen == AppScreen::Map3d && !self.unfinished.map_3d {
             self.screen = AppScreen::Map;
         }
-        self.tabs(ctx);
+        self.tabs(ctx, frame.gl().map(|gl| gl.as_ref()));
         if let Some(error) = self.profile_error.clone() {
             if self.screen == AppScreen::Settings {
                 self.settings(ctx);
@@ -1050,5 +1065,66 @@ mod game_parity_tests {
                 "Events"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod in_window_switch_tests {
+    use super::*;
+    // Explicit local integration run: ATLAS_HOME must point to disposable state
+    // with independently imported storage.json and storage-below-zero.json.
+    #[test]
+    fn round_trip_preserves_root_viewport_and_separates_loaded_game_data() {
+        if std::env::var_os("ATLAS_TEST_PROFILE_SWITCH").is_none() {
+            return;
+        }
+        assert!(std::env::var_os("ATLAS_HOME").is_some());
+        let ctx = egui::Context::default();
+        game_profile::activate(game_profile::Game::Subnautica);
+        let mut app = DistributionApp::from_context(&ctx);
+        assert!(!app.atlas.as_ref().unwrap().meta.is_below_zero());
+        let original_root = storage::data_dir();
+        let original_catalog = atlas_core::catalog();
+        for game in [
+            game_profile::Game::BelowZero,
+            game_profile::Game::Subnautica,
+            game_profile::Game::BelowZero,
+        ] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                app.switch_game(ctx, game, None)
+            });
+            assert!(output.viewport_output.values().all(|v| {
+                v.commands
+                    .iter()
+                    .all(|c| !matches!(c, egui::ViewportCommand::Close))
+            }));
+            assert_eq!(game_profile::active(), game);
+            assert_eq!(
+                app.atlas
+                    .as_ref()
+                    .unwrap_or_else(|| panic!(
+                        "{}: {:?}; {:?}",
+                        game.id(),
+                        app.map_error,
+                        app.profile_error
+                    ))
+                    .meta
+                    .is_below_zero(),
+                game == game_profile::Game::BelowZero
+            );
+            assert_eq!(
+                assets::loaded_directory(),
+                Some(storage::data_dir().as_path())
+            );
+            assert_eq!(
+                original_root == storage::data_dir(),
+                game == game_profile::Game::Subnautica
+            );
+            if game == game_profile::Game::Subnautica {
+                assert!(std::ptr::eq(original_catalog, atlas_core::catalog()));
+            } else {
+                assert!(!std::ptr::eq(original_catalog, atlas_core::catalog()));
+            }
+        }
     }
 }

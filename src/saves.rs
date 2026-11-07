@@ -28,6 +28,7 @@ impl Saves {
     fn read(&mut self, ctx: &egui::Context) {
         let folder = self.folder.trim().to_owned();
         self.error = None;
+        let data_root = crate::storage::data_dir();
         self.receiver = Some(crate::worker::spawn(ctx.clone(), move || {
             let script = format!(
                 "{}\n{}",
@@ -42,7 +43,7 @@ impl Saves {
                         "--save",
                         &folder,
                         "--data",
-                        &crate::storage::data_dir().to_string_lossy(),
+                        &data_root.to_string_lossy(),
                     ])
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())

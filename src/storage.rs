@@ -1,6 +1,7 @@
 //! Imported datasets can live on a separate disk; settings and tool runtimes stay
 //! in the application directory. Freeze the path for this process so changing the
 //! saved preference cannot redirect a running import or an already opened cache.
+//! Each game has its own frozen root; switching games selects that game's root.
 use eframe::egui;
 use std::{
     path::{Path, PathBuf},
@@ -12,17 +13,19 @@ struct Config {
     data_directory: PathBuf,
 }
 
-fn configured(home: &Path) -> PathBuf {
-    std::fs::read(home.join(crate::game_profile::active().storage_file()))
+fn configured(home: &Path, game: crate::game_profile::Game) -> PathBuf {
+    std::fs::read(home.join(game.storage_file()))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
         .map(|c| crate::setup::relocated_path(c.data_directory))
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| crate::game_profile::active().state_at(&home).join("data"))
+        .unwrap_or_else(|| game.state_at(&home).join("data"))
 }
 pub fn data_dir() -> PathBuf {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| configured(&crate::setup::app_dir()))
+    static ROOTS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
+    let game = crate::game_profile::active();
+    ROOTS[usize::from(game == crate::game_profile::Game::BelowZero)]
+        .get_or_init(|| configured(&crate::setup::app_dir(), game))
         .clone()
 }
 
@@ -156,15 +159,17 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("atlas-storage-{}", std::process::id()));
         let home = temp.join("home");
         let target = temp.join("external");
-        std::fs::create_dir_all(crate::game_profile::active().state_at(&home).join("data"))
-            .unwrap();
+        std::fs::create_dir_all(crate::game_profile::active().state_at(&home).join("data")).unwrap();
         std::fs::write(home.join("data/original"), "unchanged").unwrap();
         assert_eq!(
-            configured(&home),
+            configured(&home, crate::game_profile::active()),
             crate::game_profile::active().state_at(&home).join("data")
         );
         save_location(&home, &target).unwrap();
-        assert_eq!(configured(&home), target.canonicalize().unwrap());
+        assert_eq!(
+            configured(&home, crate::game_profile::active()),
+            target.canonicalize().unwrap()
+        );
         assert!(home.join("data/original").is_file());
         assert!(save_location(&home, Path::new("relative")).is_err());
         std::fs::write(target.join("unrelated"), "keep").unwrap();
@@ -173,7 +178,10 @@ mod tests {
         save_location(&home, &target).unwrap();
         std::fs::write(target.join("manifest.json"), r#"{"game_id":"below-zero"}"#).unwrap();
         assert!(save_location(&home, &target).is_err());
-        assert_eq!(configured(&home), target.canonicalize().unwrap());
+        assert_eq!(
+            configured(&home, crate::game_profile::active()),
+            target.canonicalize().unwrap()
+        );
         std::fs::remove_dir_all(temp).unwrap();
     }
 }
