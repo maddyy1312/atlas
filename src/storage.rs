@@ -13,12 +13,12 @@ struct Config {
 }
 
 fn configured(home: &Path) -> PathBuf {
-    std::fs::read(home.join("storage.json"))
+    std::fs::read(home.join(crate::game_profile::active().storage_file()))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
         .map(|c| crate::setup::relocated_path(c.data_directory))
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join("data"))
+        .unwrap_or_else(|| crate::game_profile::active().state_at(&home).join("data"))
 }
 pub fn data_dir() -> PathBuf {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -49,7 +49,7 @@ fn save_location(home: &Path, directory: &Path) -> Result<(), String> {
     drop(file);
     std::fs::remove_file(probe).map_err(|e| e.to_string())?;
     crate::persistence::write_json(
-        &home.join("storage.json"),
+        &home.join(crate::game_profile::active().storage_file()),
         &Config {
             data_directory: directory,
         },
@@ -103,7 +103,10 @@ impl Settings {
                 ));
             }
             if ui.button("Default").clicked() {
-                self.path = crate::setup::app_dir().join("data").display().to_string();
+                self.path = crate::game_profile::state_dir()
+                    .join("data")
+                    .display()
+                    .to_string();
             }
         });
         ui.label(egui::RichText::new("Choose an empty folder or an existing Atlas data folder. Existing data stays where it is. Tools and preferences stay in the application folder.").small().weak());
@@ -147,9 +150,13 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("atlas-storage-{}", std::process::id()));
         let home = temp.join("home");
         let target = temp.join("external");
-        std::fs::create_dir_all(home.join("data")).unwrap();
+        std::fs::create_dir_all(crate::game_profile::active().state_at(&home).join("data"))
+            .unwrap();
         std::fs::write(home.join("data/original"), "unchanged").unwrap();
-        assert_eq!(configured(&home), home.join("data"));
+        assert_eq!(
+            configured(&home),
+            crate::game_profile::active().state_at(&home).join("data")
+        );
         save_location(&home, &target).unwrap();
         assert_eq!(configured(&home), target.canonicalize().unwrap());
         assert!(home.join("data/original").is_file());

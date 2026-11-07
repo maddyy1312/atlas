@@ -104,6 +104,7 @@ pub struct Planner {
     icons: crate::icon_cache::Cache,
     view: View,
     next_id: u64,
+    workspace_path: PathBuf,
     dirty: bool,
     invalidated: bool,
     renaming_base: Option<(u64, String)>,
@@ -118,7 +119,11 @@ impl Planner {
             daylight: 1.,
             ..Default::default()
         };
-        let next_id = 1;
+        let workspace_path = state_dir.join("planner-workspace.json");
+        let (plan, next_id) = std::fs::read(&workspace_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<(Plan, u64)>(&b).ok())
+            .unwrap_or((plan, 1));
         let mut app = Self {
             power_simulation: Default::default(),
             view: View::new(root.clone()),
@@ -148,6 +153,7 @@ impl Planner {
             message: None,
             icons: Default::default(),
             next_id,
+            workspace_path,
             dirty: false,
             invalidated: false,
             renaming_base: None,
@@ -157,6 +163,14 @@ impl Planner {
         };
         app.reload();
         app
+    }
+    pub fn checkpoint_workspace(&self) -> Result<(), String> {
+        crate::persistence::write_json(&self.workspace_path, &(&self.plan, self.next_id))
+    }
+    pub fn checkpoint_if_resumed(&self) {
+        if self.workspace_path.is_file() {
+            crate::persistence::save(&self.workspace_path, &(&self.plan, self.next_id));
+        }
     }
     pub fn reload(&mut self) {
         *self.derived.borrow_mut() = DerivedCache::default();

@@ -270,7 +270,7 @@ impl Setup {
     pub fn new(error: Option<String>) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
-            game: std::fs::read(app_dir().join("import-path.json"))
+            game: std::fs::read(crate::game_profile::state_dir().join("import-path.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
                 .or_else(|| {
@@ -374,7 +374,10 @@ impl Setup {
             Err(error) => self.error = Some(error),
             Ok(game) => {
                 if !deletion {
-                    crate::persistence::save(&app_dir().join("import-path.json"), &self.game);
+                    crate::persistence::save(
+                        &crate::game_profile::state_dir().join("import-path.json"),
+                        &self.game,
+                    );
                 }
                 self.running = true;
                 self.queued = true;

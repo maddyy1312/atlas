@@ -225,7 +225,7 @@ pub(crate) fn landmark(e: &Entity) -> bool {
     .any(|s| p.contains(s))
 }
 pub(crate) fn state_path() -> Option<std::path::PathBuf> {
-    Some(setup::app_dir().join("visited.json"))
+    Some(game_profile::state_dir().join("visited.json"))
 }
 
 #[derive(serde::Deserialize)]

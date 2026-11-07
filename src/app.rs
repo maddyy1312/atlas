@@ -158,7 +158,7 @@ impl DistributionApp {
     }
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let preferences = std::fs::read(setup::app_dir().join("preferences.json"))
+        let preferences = std::fs::read(game_profile::state_dir().join("preferences.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .unwrap_or_default();
@@ -177,7 +177,14 @@ impl DistributionApp {
         configure_reading_text(&cc.egui_ctx, text_size);
         let data = storage::data_dir();
         let (mut atlas, mut error) = if data.join("manifest.json").is_file() {
-            match assets::load_directory(&data) {
+            match std::fs::read(data.join("manifest.json"))
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string())
+                })
+                .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
+                .and_then(|_| assets::load_directory(&data))
+            {
                 Ok(()) => (Some(Atlas::from_context(&cc.egui_ctx)), None),
                 Err(error) => (None, Some(error)),
             }
@@ -206,7 +213,8 @@ impl DistributionApp {
             selected_map_profile = "legacy".into();
         }
         let selected_root = map_imports::root_for(&data, &selected_map_profile);
-        let show_setup = !data.join("manifest.json").is_file();
+        let show_setup = !data.join("manifest.json").is_file()
+            && game_profile::active() == game_profile::Game::Subnautica;
         let initial_screen =
             if unfinished.map_3d && atlas.is_none() && data.join("mesh3d/terrain.bin").is_file() {
                 AppScreen::Map3d
@@ -217,10 +225,10 @@ impl DistributionApp {
             atlas,
             map3d: map3d::Viewer::new(selected_root),
             encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
-            crafting: crafting::Crafting::new(data.clone(), setup::app_dir()),
+            crafting: crafting::Crafting::new(data.clone(), game_profile::state_dir()),
             planning_tools: Default::default(),
             companion: Default::default(),
-            base_planner: base_planner::Planner::new(data.clone(), setup::app_dir()),
+            base_planner: base_planner::Planner::new(data.clone(), game_profile::state_dir()),
             events: events::Events::new(data),
             text_size,
             marker_scale,
@@ -474,6 +482,30 @@ impl DistributionApp {
             self.select_profile(ctx, &selected);
         }
     }
+    fn switch_game(&mut self, ctx: &egui::Context, game: game_profile::Game) {
+        if let Err(error) = self
+            .base_planner
+            .checkpoint_workspace()
+            .and_then(|_| game_profile::select(game))
+        {
+            self.map_error = Some(format!("Cannot switch game: {error}"));
+            return;
+        }
+        eframe::App::on_exit(self, None);
+        match std::env::current_exe().and_then(|exe| crate::process::command(exe).spawn()) {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(error) => {
+                let rollback = game_profile::select(game_profile::active());
+                self.map_error = Some(format!(
+                    "Cannot switch game: {error}{}",
+                    rollback
+                        .err()
+                        .map(|e| format!("; cannot restore selected game: {e}"))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    }
     pub(crate) fn restart(&mut self, ctx: &egui::Context) {
         // Persist state before the replacement process reads it.
         eframe::App::on_exit(self, None);
@@ -565,6 +597,55 @@ impl DistributionApp {
             })
         {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        let mut selected_game = game_profile::active();
+        let switching_busy = self.setup.is_running()
+            || self.background_imports.iter().any(setup::Setup::is_running)
+            || self.map3d.exports_busy()
+            || self.data_manager.is_busy();
+        egui::TopBottomPanel::top("game_switch").show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_enabled_ui(!switching_busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let width = ui.spacing().item_spacing.x
+                            + ["Subnautica", "Below Zero"]
+                                .iter()
+                                .map(|s| {
+                                    ui.painter()
+                                        .layout_no_wrap(
+                                            (*s).into(),
+                                            egui::TextStyle::Button.resolve(ui.style()),
+                                            Color32::WHITE,
+                                        )
+                                        .size()
+                                        .x
+                                        + ui.spacing().button_padding.x * 2.0
+                                })
+                                .sum::<f32>();
+                        ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                        ui.selectable_value(
+                            &mut selected_game,
+                            game_profile::Game::Subnautica,
+                            "Subnautica",
+                        );
+                        ui.selectable_value(
+                            &mut selected_game,
+                            game_profile::Game::BelowZero,
+                            "Below Zero",
+                        );
+                    });
+                })
+                .response
+                .on_disabled_hover_text(
+                    "Wait for imports and exports to finish before switching games.",
+                );
+            });
+        });
+        if selected_game != game_profile::active() {
+            self.switch_game(ctx, selected_game);
+        }
+        if game_profile::active() == game_profile::Game::BelowZero {
+            return;
         }
         let previous = self.screen;
         egui::TopBottomPanel::top("application_tabs").show(ctx, |ui| {
@@ -667,6 +748,16 @@ impl eframe::App for DistributionApp {
             self.screen = AppScreen::Map;
         }
         self.tabs(ctx);
+        if game_profile::active() == game_profile::Game::BelowZero {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Below Zero");
+                ui.label("This game has its own data and settings. Import support is being added.");
+                if let Some(error) = &self.map_error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+            });
+            return;
+        }
         if let Some((key, Ok(()))) = self.data_manager.poll() {
             self.changed_data(ctx, data_manager::affects_map(&key));
         }
@@ -909,8 +1000,9 @@ impl eframe::App for DistributionApp {
             setup.cancel();
         }
         self.crafting.save();
+        self.base_planner.checkpoint_if_resumed();
         persistence::save(
-            &setup::app_dir().join("preferences.json"),
+            &game_profile::state_dir().join("preferences.json"),
             &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
         );
         persistence::report_errors();

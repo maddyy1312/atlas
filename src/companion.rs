@@ -135,7 +135,7 @@ impl Default for Dashboard {
             include_unknown: false,
             manual: Default::default(),
             manual_loaded: false,
-            manual_path: crate::setup::app_dir().join("completion.json"),
+            manual_path: crate::game_profile::state_dir().join("completion.json"),
             event_filter: String::new(),
             site_radius: 300.,
             site_receiver: None,
