@@ -444,20 +444,31 @@ pub fn inventory(
     max_y: f32,
 ) -> Inventory {
     let regions: Vec<u16> = grid.iter().map(|v| *v as u16).collect();
-    inventory_for_regions(
-        meta,
-        &regions,
-        meta.biomes.len(),
-        objects,
-        slots,
-        min_y,
-        max_y,
-    )
+    inventory_for_regions(meta, &regions, &meta.biomes, objects, slots, min_y, max_y)
+}
+fn biome_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+// Match the game's own region vocabulary to its authored spawn habitat. Prefer
+// the longest prefix so e.g. a deep/shallow subregion keeps its specific name.
+pub fn authored_region<'a>(raw: &str, names: &'a [String]) -> Option<&'a String> {
+    let raw = biome_key(raw);
+    names
+        .iter()
+        .filter(|name| {
+            let key = biome_key(name);
+            !key.is_empty() && key != "unassigned" && raw.starts_with(&key)
+        })
+        .max_by_key(|name| biome_key(name).len())
 }
 pub fn inventory_for_regions(
     meta: &Metadata,
     regions: &[u16],
-    region_count: usize,
+    region_names: &[String],
     objects: &[Placement],
     slots: &[Slot],
     min_y: f32,
@@ -466,7 +477,7 @@ pub fn inventory_for_regions(
     inventory_for_regions_matching(
         meta,
         regions,
-        region_count,
+        region_names,
         objects,
         slots,
         [min_y, max_y],
@@ -476,14 +487,14 @@ pub fn inventory_for_regions(
 pub fn inventory_for_regions_matching(
     meta: &Metadata,
     regions: &[u16],
-    region_count: usize,
+    region_names: &[String],
     objects: &[Placement],
     slots: &[Slot],
     range: [f32; 2],
     allowed: impl Fn(usize) -> bool,
 ) -> Inventory {
     let [min_y, max_y] = range;
-    let mut out: Inventory = (0..region_count).map(|_| BTreeMap::new()).collect();
+    let mut out: Inventory = (0..region_names.len()).map(|_| BTreeMap::new()).collect();
     for p in objects {
         if p.position[1] < min_y || p.position[1] > max_y || !allowed(p.entity) {
             continue;
@@ -500,11 +511,26 @@ pub fn inventory_for_regions_matching(
         }
     }
     let mut slot_counts: BTreeMap<(usize, u32, u32), usize> = BTreeMap::new();
+    let authored: BTreeMap<u32, usize> = meta
+        .slot_biomes
+        .iter()
+        .filter_map(|(id, raw)| {
+            let name = authored_region(raw, region_names)?;
+            Some((
+                id.parse().ok()?,
+                region_names.iter().position(|n| n == name)?,
+            ))
+        })
+        .collect();
     for s in slots {
         if s.position[1] < min_y || s.position[1] > max_y || s.density <= 0.0 {
             continue;
         }
-        if let Some(b) = region_at(meta, regions, s.position[0], s.position[2]) {
+        if let Some(b) = authored
+            .get(&s.biome)
+            .copied()
+            .or_else(|| region_at(meta, regions, s.position[0], s.position[2]))
+        {
             *slot_counts.entry((b, s.biome, s.mask)).or_default() += 1;
         }
     }
@@ -603,15 +629,28 @@ mod biome_tests {
             density: 1.0,
             source: 0,
         }];
-        let filtered =
-            inventory_for_regions_matching(&meta, &[0; 4], 1, &objects, &slots, [-1.0, 1.0], |i| {
-                i == 0
-            });
+        let filtered = inventory_for_regions_matching(
+            &meta,
+            &[0; 4],
+            &["Test".into()],
+            &objects,
+            &slots,
+            [-1.0, 1.0],
+            |i| i == 0,
+        );
         let row = &filtered[0][&Kind::Other]["Shared"];
         assert_eq!(row.placements, 1);
         assert_eq!(row.slots, 1);
         assert_eq!(row.entities, std::collections::BTreeSet::from([0]));
-        let all = inventory_for_regions(&meta, &[0; 4], 1, &objects, &slots, -1.0, 1.0);
+        let all = inventory_for_regions(
+            &meta,
+            &[0; 4],
+            &["Test".into()],
+            &objects,
+            &slots,
+            -1.0,
+            1.0,
+        );
         let row = &all[0][&Kind::Other]["Shared"];
         assert_eq!(row.placements, 2);
         assert_eq!(row.slots, 1);

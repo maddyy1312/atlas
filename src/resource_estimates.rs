@@ -9,6 +9,13 @@ pub struct Yield {
 fn numeric(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str()?.parse().ok())
 }
+/// Empty TechTypes occur on authored drillable prefabs (including kyanite).
+pub fn is_deposit(info: &Value, tech: &str) -> bool {
+    tech.starts_with("Drillable")
+        || info["Acquisition method"] == "Drilling"
+        || info.get("Deposit resources").is_some()
+        || info.get("Yield per broken piece").is_some()
+}
 /// Compatibility path for already imported tech-info tables. Labels are resolved
 /// through the game's localization table, never through English resource guesses.
 pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield> {
@@ -50,6 +57,14 @@ pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield
         return None;
     }
     let tech = resolve(resource)?;
+    if let Some(parameters) = info["Deposit chance parameters"].as_str() {
+        let (name, chance) = parameters.split_once(':')?;
+        let chance = chance.trim().parse::<f64>().ok()?;
+        if parameters.contains(';') || resolve(name)? != tech || !chance.is_finite() || chance < 1.
+        {
+            return None;
+        }
+    }
     let range = info["Whole deposit yield"].as_str()?;
     let (low, high) = range.split_once('–')?;
     let (low, high) = (low.parse::<f64>().ok()?, high.parse::<f64>().ok()?);
@@ -96,10 +111,11 @@ pub fn for_entity(
         return None;
     }
     from_info(info, names).or_else(|| {
-        (kind == atlas_core::Kind::Material && !tech.is_empty() && !tech.starts_with("Drillable"))
-            .then(|| Yield {
+        (kind == atlas_core::Kind::Material && !tech.is_empty() && !is_deposit(info, tech)).then(
+            || Yield {
                 outputs: BTreeMap::from([(tech.into(), 1.)]),
-            })
+            },
+        )
     })
 }
 
@@ -176,5 +192,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(y.outputs["Titanium"], 12.);
+    }
+    #[test]
+    fn serialized_deposit_chance_guards_mean_and_empty_tech_equipment() {
+        let names = BTreeMap::from([("Crystal".into(), "Crystal".into())]);
+        let mut info = json!({"Deposit resources":"Crystal","Whole deposit yield":"6–12","Deposit chance parameters":"Crystal: 1"});
+        assert!(is_deposit(&info, ""));
+        assert_eq!(from_info(&info, &names).unwrap().outputs["Crystal"], 9.);
+        info["Deposit chance parameters"] = json!("Crystal: 0.35");
+        assert!(from_info(&info, &names).is_none());
+        assert!(for_entity(&info, &names, "Crystal", atlas_core::Kind::Material).is_none());
     }
 }

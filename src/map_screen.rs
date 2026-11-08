@@ -365,7 +365,7 @@ impl Atlas {
         let biome_inventory = inventory_for_regions(
             &meta,
             &maps[1].regions,
-            maps[1].names.len(),
+            &maps[1].names,
             &layer_objects,
             &layer_slots,
             -2200.0,
@@ -803,7 +803,7 @@ impl Atlas {
             self.biome_inventory = inventory_for_regions_matching(
                 &self.meta,
                 &map.regions,
-                map.names.len(),
+                &map.names,
                 &objects,
                 &slots,
                 [self.min_y, self.max_y],

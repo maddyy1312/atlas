@@ -344,28 +344,16 @@ for entity in META["types"]:
                 "fallback": scalar(s, "defaultPrefabTechType"),
             }
         if cname == "Drillable":
-            resources = re.findall(
-                r"SInt32 techType = (\d+)\n\t{4}float chance = ([\d.eE-]+)", s
+            from drillable_rules import drillable_fields
+
+            fields, evidence = drillable_fields(
+                s, ROOT / "work/tech-drillables" / stem, name
             )
-            add(info, "Deposit resources", ", ".join(name(t) for t, c in resources))
-            low = scalar(s, "minResourcesToSpawn")
-            high = scalar(s, "maxResourcesToSpawn")
-            upper = max(low, high - 1)
-            add(info, "Yield per broken piece", f"{low}–{upper}")
-            add(info, "Health per drillable piece", 200)
-            geometry = ROOT / "work/tech-drillables" / stem
-            count = len(list(geometry.rglob("MeshRenderer*.txt")))
-            if count:
-                add(info, "Deposit mesh pieces", count)
-                if resources and all(float(c) >= 1 for t, c in resources):
-                    add(info, "Whole deposit yield", f"{low * count}–{upper * count}")
+            for key, value in fields.items():
+                add(info, key, value)
             used.add(p)
-            raw[p.name] = {
-                "resources": resources,
-                "min": low,
-                "max_exclusive": high,
-                "mesh_pieces": count,
-            }
+            raw[p.name] = evidence
+
     if info:
         BYENTITY[entity["id"]] = info
         EVIDENCE[entity["id"]] = {"prefab": entity["prefab"], "component_values": raw}

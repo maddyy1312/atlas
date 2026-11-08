@@ -180,6 +180,12 @@ impl Dashboard {
                                         ("Fruit interval", duration(food.fruit_interval)),
                                         (
                                             "Fruit capacity",
+                                            food.fruit_capacity
+                                                .map(|n| n.to_string())
+                                                .unwrap_or_else(|| "Unknown".into()),
+                                        ),
+                                        (
+                                            "Items per harvest",
                                             food.harvest_count
                                                 .map(|v| v.to_string())
                                                 .unwrap_or_else(|| "—".into()),
@@ -443,7 +449,11 @@ impl Dashboard {
                             ui.selectable_value(output, f.tech.clone(), &f.name);
                         }
                     });
-                let quantity = self.farm.harvests.entry(tech.clone()).or_insert(1);
+                let quantity = self
+                    .farm
+                    .harvests
+                    .entry(tech.clone())
+                    .or_insert(crop.harvest_count.unwrap_or(1));
                 ui.horizontal(|ui| {
                     ui.label("Food at first harvest");
                     ui.add(egui::DragValue::new(quantity).range(1..=100000));

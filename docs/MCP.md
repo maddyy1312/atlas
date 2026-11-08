@@ -144,12 +144,22 @@ not the same thing as renewable harvest production over time.
 
 `atlas_biomes` includes layers, layer region IDs and authored spawn-biome names.
 `atlas_region_at {position:[x,y,z]}` exposes the surface biome, selected layer,
-region attribution and sampled terrain height. Location filtering uses its
-layer-aware region and retains authored spawn-biome evidence separately. These
-are imported region-raster approximations, not exact volumetric biome membership;
+region attribution and sampled terrain height. Location and inventory queries
+prefer authored spawn habitats matched against the selected layer's imported
+region names. Fixed placements and unmatched habitats fall back to the region
+raster; locations retain the raster label separately as `raster_biome`. These
+are static authored/raster evidence, not exact volumetric biome membership;
 unresolved points remain labeled as such. A missing region is not evidence that
 a resource is absent. Safety comparisons use static attack-damage evidence, not
 a promise that every attack-capable creature is hostile or that a route is safe.
+
+New imports retain drilling requirements, serialized deposit chances and the
+basis of whole-deposit yields, including prefabs with no TechType. Non-guaranteed
+deposit chances are not converted to a midpoint estimate. Crop growth follows
+authored seed/plant identities. Fruit capacity is separate from per-event yield:
+newly grown fruit plants can refill one fruit per interval rather than producing
+their entire capacity at each harvest. Refresh Food and Resource Renewal to
+upgrade older crop imports; its prefab dependency is refreshed automatically.
 
 `atlas_companion {game,view:"sites"}` opens Base Locations and reads its saved
 sites/radius. Other views include food, garden, resources, fuel and blueprints;

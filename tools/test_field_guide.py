@@ -21,6 +21,10 @@ class FieldGuideTests(unittest.TestCase):
                 "return Mathf.Max(foodValue - age * kDecayRate, -12f); return Mathf.Max(waterValue - age * kDecayRate, -12f);",
                 encoding="utf-8",
             )
+            (code / "FruitPlant.cs").write_text(
+                "fruits[i].SetPickedState(newPickedState: true); timeNextFruit = DayNightCycle.main.timePassedAsFloat;",
+                encoding="utf-8",
+            )
             (root / "planning.json").write_text(
                 json.dumps({"names": {"Fruit": "Test fruit"}, "tech_ids": {"Tree": 4}}),
                 encoding="utf-8",
@@ -67,7 +71,8 @@ class FieldGuideTests(unittest.TestCase):
             self.assertEqual(fruit["name"], "Test fruit")
             self.assertEqual(fruit["growth_seconds"], 400)
             self.assertEqual(fruit["fruit_interval"], 60)
-            self.assertEqual(fruit["harvest_count"], 3)
+            self.assertEqual(fruit["harvest_count"], 1)
+            self.assertEqual(fruit["fruit_capacity"], 3)
             self.assertEqual(fruit["water"], -3)
             mature = next(
                 r
@@ -181,7 +186,15 @@ class FieldGuideTests(unittest.TestCase):
                 json.dumps(
                     {
                         "by_tech": {
-                            "Seed": {"scalars": {"Plantable": {"plantTechType": 3}}},
+                            "Seed": {
+                                "scalars": {
+                                    "Plantable": {"plantTechType": 3},
+                                    "GrowingPlant": {
+                                        "plantTechType": 3,
+                                        "growthDuration": 800,
+                                    },
+                                }
+                            },
                             "Fruit": {
                                 "scalars": {
                                     "Plantable": {"plantTechType": 4},
@@ -214,6 +227,8 @@ class FieldGuideTests(unittest.TestCase):
             }
             self.assertEqual(rows["Seed"]["map_tech"], "Plant")
             self.assertEqual(rows["Fruit"]["map_tech"], "Plant")
+            self.assertEqual(rows["Fruit"]["plant_tech"], "Plant")
+            self.assertEqual(rows["Fruit"]["growth_seconds"], 800)
             self.assertEqual(rows["Cutting"]["map_tech"], "Cluster")
 
     def test_missing_reference_data_reports_import_requirement(self):

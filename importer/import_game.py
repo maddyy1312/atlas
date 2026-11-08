@@ -1973,7 +1973,10 @@ class Importer:
             keep = self.args.keep_work
             self.args.keep_work = True
             try:
-                if not (self.output / "encyclopedia-prefab-data.json").is_file():
+                prefabs = sections.read(
+                    self.output, "encyclopedia-prefab-data.json", {}
+                )
+                if prefabs.get("extraction_version", 0) < 6:
                     self.execute_addon("encyclopedia")
                 if not (self.output / "planning.json").is_file():
                     self.execute_addon("planning")

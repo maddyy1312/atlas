@@ -304,7 +304,7 @@ pub fn locations(app: &DistributionApp, args: &Value) -> Result<Value, String> {
         })
         .collect();
     Ok(
-        json!({"game":game_profile::active().id(),"dataset_revision":revision,"query":query,"near":near,"total":total,"returned":rows.len(),"expected_entity_count_full_query":expected_total,"truncated":remaining>n,"next_cursor":next,"locations":rows,"limitations":"Static installed-game evidence. expected_count is probability times group size, NOT a percentage. Biome attribution is layer-aware raster evidence, not an exact 3D biome probe. Keep query arguments identical when passing a cursor."}),
+        json!({"game":game_profile::active().id(),"dataset_revision":revision,"query":query,"near":near,"total":total,"returned":rows.len(),"expected_entity_count_full_query":expected_total,"truncated":remaining>n,"next_cursor":next,"locations":rows,"limitations":"Static installed-game evidence. expected_count is probability times group size, NOT a percentage. Biome attribution prefers authored spawn habitats, with layer-aware raster fallback; it is not an exact 3D biome probe. Keep query arguments identical when passing a cursor."}),
     )
 }
 pub fn biomes(app: &DistributionApp, args: &Value) -> Result<Value, String> {

@@ -140,6 +140,27 @@ class ReferenceTests(unittest.TestCase):
             self.assertNotIn("LiveMixinData", values)
             self.assertEqual(values["LiveMixin"]["health"], 12)
 
+    def test_authored_prefab_name_resolves_mature_plant_without_techtag(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            component = root / "component.txt"
+            component.write_text(
+                "MonoBehaviour Base\n\tfloat fruitSpawnInterval = 150\n"
+            )
+            (root / "asset-index.json").write_text(
+                json.dumps(
+                    [
+                        [1, "authored_plant", "GameObject", "CAB-plant", None],
+                        [2, "FruitPlant", "MonoBehaviour", "CAB-plant", str(component)],
+                    ]
+                )
+            )
+            self.assertFalse(read_components(root, "TreeType", 9)[1])
+            _, values, _ = read_components(
+                root, "TreeType", 9, prefab_name="authored_plant"
+            )
+            self.assertEqual(values["FruitPlant"]["fruitSpawnInterval"], 150)
+
     def fixture(self, root):
         dump = root / "dump"
         meshes = root / "meshes"

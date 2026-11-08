@@ -21,6 +21,7 @@ pub struct Food {
     pub seedling: Option<bool>,
     pub fruit_interval: Option<f64>,
     pub harvest_count: Option<u32>,
+    pub fruit_capacity: Option<u32>,
     pub growth_variants: Vec<f64>,
 }
 #[derive(Default, Deserialize, Clone)]

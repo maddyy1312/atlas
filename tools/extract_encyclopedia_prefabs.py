@@ -88,7 +88,7 @@ def index(folder):
     return rows
 
 
-def prefab_root(assets, tech, numeric):
+def prefab_root(assets, tech, numeric, prefab_name=None):
     """Some generated identifiers/TechTags have no readable dump in this Unity build.
     Resolve the same authored prefab by its root GameObject or typed gameplay component.
     """
@@ -118,10 +118,27 @@ def prefab_root(assets, tech, numeric):
     for ident, name, kind, src, path in assets:
         if kind == "GameObject" and name.casefold() == tech.casefold():
             return ident, src
+    # EntTechData is the authoritative name-to-TechType join. Mature plants
+    # often have no TechTag and their GameObject names differ from TechType.
+    if prefab_name:
+        sources = {
+            src
+            for _, name, kind, src, _ in assets
+            if kind == "GameObject" and name.casefold() == prefab_name.casefold()
+        }
+        if len(sources) == 1:
+            source = next(iter(sources))
+            for ident, name, kind, src, _ in assets:
+                if (
+                    src == source
+                    and kind == "GameObject"
+                    and name.casefold() == prefab_name.casefold()
+                ):
+                    return ident, src
     return None, None
 
 
-def read_components(folder, tech, numeric, links=None):
+def read_components(folder, tech, numeric, links=None, prefab_name=None):
     assets = index(folder)
     primary = (
         (folder / "primary-source").read_text(encoding="utf-8-sig")
@@ -129,7 +146,10 @@ def read_components(folder, tech, numeric, links=None):
         else None
     )
     root, source = prefab_root(
-        [r for r in assets if r[3] == primary] if primary else assets, tech, numeric
+        [r for r in assets if r[3] == primary] if primary else assets,
+        tech,
+        numeric,
+        prefab_name,
     )
     health_ids = set()
     for ident, name, kind, src, path in assets:
@@ -696,7 +716,7 @@ def extract(
     cache = work / ("parsed-models" if models else "parsed-prefabs")
     cache.mkdir(exist_ok=True)
     fingerprint = hashlib.sha256(
-        b"encyclopedia-prefab-format-5"
+        b"encyclopedia-prefab-format-6"
         + enttech.read_bytes()
         + enum_path.read_bytes()
         + json.dumps(
@@ -754,6 +774,7 @@ def extract(
         cached = cache / (tech + ".json")
         if cached.is_file():
             data = json.loads(cached.read_text(encoding="utf-8-sig"))
+            data["prefab_count"] = len(records)
             if not data.get("model") or (output / data["model"]).is_file():
                 return tech, data
         sections = []
@@ -777,7 +798,7 @@ def extract(
                 links = batch_cache.view(names, folder, record["prefab"])
                 resolved_links = source_links(folder, links)
                 parsed, values, texts = read_components(
-                    folder, tech, enum[tech], resolved_links
+                    folder, tech, enum[tech], resolved_links, prefab_name=stem
                 )
                 sections.extend(parsed)
                 for k, v in values.items():
@@ -845,7 +866,9 @@ def extract(
             if not use_old:
                 run(["-m", "dump", "--load-all"], folder / "dump")
             dump = old if use_old else folder / "dump"
-            parsed, values, texts = read_components(dump, tech, enum[tech])
+            parsed, values, texts = read_components(
+                dump, tech, enum[tech], prefab_name=stem
+            )
             sections.extend(parsed)
             for k, v in values.items():
                 scalars.setdefault(k, {}).update(v)
@@ -944,6 +967,7 @@ def extract(
                     folder
                 )  # No duplicated raw game exports retained in completed cache.
         data = dict(
+            prefab_count=len(records),
             sections=sections,
             scalars=scalars,
             documents=documents,
@@ -954,7 +978,7 @@ def extract(
         cached.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
         return tech, data
 
-    result = {"schema_version": 1, "by_tech": {}}
+    result = {"schema_version": 1, "extraction_version": 6, "by_tech": {}}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         for completed, (tech, data) in enumerate(
             pool.map(export, sorted(mapping.items())), 1

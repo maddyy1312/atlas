@@ -56,6 +56,7 @@ pub(super) fn norm(s: &str) -> String {
 fn matches(value: &str, query: &str) -> bool {
     norm(value).contains(&norm(query))
 }
+use atlas_core::authored_region;
 fn category(kind: Kind) -> &'static str {
     match kind {
         Kind::Material | Kind::Outcrop => "mineral",
@@ -113,6 +114,7 @@ struct World {
     crafting: Vec<Value>,
     conversions: Vec<Conversion>,
     small_caves: BTreeMap<([u32; 3], Option<u32>), String>,
+    authored_regions: BTreeMap<(usize, u32), String>,
 }
 #[derive(Clone)]
 struct Region {
@@ -144,14 +146,15 @@ impl World {
             if let Some(own)=tech_info["by_entity"][&e.id].as_object(){fields.extend(own.clone());}
             let info=Value::Object(fields);let info=&info;
             let kind=atlas_core::kind(e);
+            let deposit=crate::resource_estimates::is_deposit(info,&e.tech);
             let recovered=crate::resource_estimates::from_info(info,&names);
-            let direct=kind==Kind::Material && !e.tech.is_empty() && !e.tech.starts_with("Drillable");
+            let direct=kind==Kind::Material && !e.tech.is_empty() && !deposit;
             let outputs=crate::resource_estimates::for_entity(info,&names,&e.tech,kind).map(|y|y.outputs).unwrap_or_default();
             let conditional=recovered.is_some()&&matches!(kind,Kind::Fauna|Kind::Eggs);
             let acquisition=if conditional{"conditional_or_repeatable_drop_event"}else if recovered.is_some(){"recovered_drop_or_deposit"}else if direct{"direct_pickup"}else{"entity_population"};
             let harvest=info["Harvest output"].as_str();
             let attack=info.as_object().map(|m|m.iter().filter(|(k,_)|{let k=k.to_lowercase();k.contains("damage")&&(k.contains("bite")||k.contains("attack")||k.contains("melee"))}).map(|(k,v)|(k.clone(),v.clone())).collect::<serde_json::Map<_,_>>()).unwrap_or_default();
-            Entity {tech:e.tech.clone(),name:atlas_core::display_name(e).into(),kind,unknown:outputs.is_empty() && (kind==Kind::Outcrop || e.tech.starts_with("Drillable") || harvest.is_some() || conditional),outputs:outputs.clone(),source:json!({"prefab_id":e.id,"tech":e.tech,"name":atlas_core::display_name(e),"record_type":"catalog","category":category(kind),"attack_damage_evidence":attack,"acquisition":acquisition,"expected_outputs_per_entity":outputs,"recovered_outputs_per_event":recovered.as_ref().map(|r|&r.outputs),"event_frequency_known":if conditional{Some(false)}else{None},"harvest_output":info["Harvest output"],"harvest_output_tech":harvest.and_then(|s|crate::resource_estimates::resolve_name(s,&names)),"food_and_growing_evidence":guide["foods"].as_array().and_then(|v|v.iter().find(|r|r["tech"]==e.tech || r["map_tech"]==e.tech)),"harvest_method":info["Harvest method"],"harvest_quantity":"Unknown unless supplied by an explicit recovered yield rule; population is not harvest output","whole_deposit_yield":info["Whole deposit yield"],"drop_chance_parameters":info["Drop chance parameters"],"drop_rolls":info["Drop rolls"],"equipment_requirement":if e.tech.starts_with("Drillable"){Some("Drilling required")}else{None},"renewable_rule":guide["resources"].as_array().and_then(|v|v.iter().find(|r|r["tech"]==e.tech)),"provenance":format!("tech-info.json/by_entity/{}",e.id)})}
+            Entity {tech:e.tech.clone(),name:atlas_core::display_name(e).into(),kind,unknown:outputs.is_empty() && (kind==Kind::Outcrop || deposit || harvest.is_some() || conditional),outputs:outputs.clone(),source:json!({"prefab_id":e.id,"tech":e.tech,"name":atlas_core::display_name(e),"record_type":"catalog","category":category(kind),"attack_damage_evidence":attack,"acquisition":acquisition,"expected_outputs_per_entity":outputs,"recovered_outputs_per_event":recovered.as_ref().map(|r|&r.outputs),"event_frequency_known":if conditional{Some(false)}else{None},"harvest_output":info["Harvest output"],"harvest_output_tech":harvest.and_then(|s|crate::resource_estimates::resolve_name(s,&names)),"food_and_growing_evidence":guide["foods"].as_array().and_then(|v|v.iter().find(|r|r["tech"]==e.tech || r["map_tech"]==e.tech)),"harvest_method":info["Harvest method"],"harvest_quantity":"Unknown unless supplied by an explicit recovered yield rule; population is not harvest output","whole_deposit_yield":info["Whole deposit yield"],"drop_chance_parameters":info["Drop chance parameters"],"drop_rolls":info["Drop rolls"],"deposit_chance_parameters":info["Deposit chance parameters"],"deposit_yield_basis":info["Deposit yield basis"],"equipment_requirement":if deposit{Some("Drilling required")}else{None},"renewable_rule":guide["resources"].as_array().and_then(|v|v.iter().find(|r|r["tech"]==e.tech)),"provenance":format!("tech-info.json/by_entity/{}",e.id)})}
         }).collect();
         let mut areas = BTreeMap::<String, f64>::new();
         let pixel = (a.meta.world_size / a.meta.width as f32) as f64;
@@ -241,6 +244,19 @@ impl World {
         }
         let known_yield_source_types = entities.iter().filter(|e| !e.outputs.is_empty()).count();
         Self {
+            authored_regions: a
+                .maps
+                .iter()
+                .enumerate()
+                .flat_map(|(layer, map)| {
+                    a.meta.slot_biomes.iter().filter_map(move |(id, raw)| {
+                        Some((
+                            (layer, id.parse().ok()?),
+                            authored_region(raw, &map.names)?.clone(),
+                        ))
+                    })
+                })
+                .collect(),
             small_caves,
             crafting,
             conversions,
@@ -267,7 +283,7 @@ impl World {
                 .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                 .map(|v| v["rules"]["energy"]["solar"].clone())
                 .unwrap_or_default(),
-            coverage: json!({"reference_directory":reference_root,"map_directory":a.map_data_root,"localization_available":!names.is_empty(),"known_yield_source_types":known_yield_source_types,"yield_rules_available":tech_info["by_entity"].as_object().is_some_and(|v|!v.is_empty()),"source_assembly_sha256":manifest["source_assembly_sha256"],"calculation_version":1,"field_guide":guide["coverage"],"fixed_records":a.objects.len(),"spawn_slots":a.slots.len(),"entity_types":a.meta.types.len(),"provenance":"manifest.json, metadata.json, objects.bin, slots.bin, tech-info.json, planning.json","scope":"Installed static initial-world expectations; renewable production and remaining live-save resources are not finite population totals"}),
+            coverage: json!({"reference_directory":reference_root,"map_directory":a.map_data_root,"localization_available":!names.is_empty(),"known_yield_source_types":known_yield_source_types,"yield_rules_available":tech_info["by_entity"].as_object().is_some_and(|v|!v.is_empty()),"source_assembly_sha256":manifest["source_assembly_sha256"],"calculation_version":2,"field_guide":guide["coverage"],"fixed_records":a.objects.len(),"spawn_slots":a.slots.len(),"entity_types":a.meta.types.len(),"provenance":"manifest.json, metadata.json, objects.bin, slots.bin, tech-info.json, planning.json","scope":"Installed static initial-world expectations; renewable production and remaining live-save resources are not finite population totals"}),
             planning,
         }
     }
@@ -282,6 +298,15 @@ impl World {
                 name: name.clone(),
                 layer,
                 method: "authored_spawn_biome_or_vertical_cave_interval",
+                resolved: true,
+            };
+        }
+        if let Some(name) = spawn.and_then(|id| self.authored_regions.get(&(layer, id))) {
+            return Region {
+                id: format!("layer{layer}:{}", norm(name)),
+                name: name.clone(),
+                layer,
+                method: "authored_spawn_biome",
                 resolved: true,
             };
         }
@@ -308,6 +333,7 @@ impl World {
 }
 #[derive(Default)]
 struct Tally {
+    attribution_methods: BTreeSet<&'static str>,
     fixed: u64,
     slots: u64,
     expected: f64,
@@ -442,6 +468,7 @@ fn scan(
             }
             regions.entry(region.id.clone()).or_insert(region.clone());
             let t = rows.entry((region.id, entity)).or_default();
+            t.attribution_methods.insert(region.method);
             if fixed {
                 t.fixed += 1
             } else {
@@ -519,6 +546,7 @@ fn scan(
         dst.unknown += t.unknown;
         dst.prefabs.extend(t.prefabs);
         dst.raw_biomes.extend(t.raw_biomes);
+        dst.attribution_methods.extend(t.attribution_methods);
         for (k, v) in t.outputs {
             *dst.outputs.entry(k).or_default() += v;
         }
@@ -554,7 +582,7 @@ fn scan(
                 }
             }
         }
-        result.push(json!({"record_type":"entity","region_id":region,"biome":r.name,"layer":r.layer,"layer_name":world.meta.layer_name(r.layer),"attribution_method":r.method,"category":category(e.kind),"tech":tech,"name":e.name,"fixed_entities":t.fixed,"candidate_records":t.slots,"expected_spawned_entities":t.expected,"expected_total_entities":t.fixed as f64+t.expected,"expected_outputs":t.outputs,"unknown_yield_entities":t.unknown,"spawn_biomes":t.raw_biomes,"sources":t.prefabs.iter().map(|id|world.entities[*id].source.clone()).collect::<Vec<_>>()}));
+        result.push(json!({"record_type":"entity","region_id":region,"biome":r.name,"layer":r.layer,"layer_name":world.meta.layer_name(r.layer),"attribution_method":if t.attribution_methods.len()==1{t.attribution_methods.first().copied().unwrap()}else{"mixed_authored_and_raster"},"attribution_methods":t.attribution_methods,"category":category(e.kind),"tech":tech,"name":e.name,"fixed_entities":t.fixed,"candidate_records":t.slots,"expected_spawned_entities":t.expected,"expected_total_entities":t.fixed as f64+t.expected,"expected_outputs":t.outputs,"unknown_yield_entities":t.unknown,"spawn_biomes":t.raw_biomes,"sources":t.prefabs.iter().map(|id|world.entities[*id].source.clone()).collect::<Vec<_>>()}));
     }
     for ((region, tech), (fixed, spawn, sources)) in material {
         let r = &regions[&region];
@@ -1006,11 +1034,13 @@ pub(super) fn location_region(
     let region =
         i.and_then(|i| map.and_then(|m| m.regions.get(i).and_then(|r| m.names.get(*r as usize))));
     let small_owned = small.map(str::to_string);
-    let region = small_owned.as_ref().or(region);
+    let authored = raw.and_then(|raw| map.and_then(|m| authored_region(raw, &m.names)));
+    let raster_region = region;
+    let region = small_owned.as_ref().or(authored).or(region);
     let height = i
         .and_then(|i| map.and_then(|m| m.heights.get(i)))
         .filter(|v| v.is_finite());
-    json!({"region_id":format!("layer{layer}:{}",region.map(|s|norm(s)).unwrap_or("unresolved".into())),"biome":region.cloned().unwrap_or("Unresolved".into()),"surface_biome":surface,"layer":layer,"layer_name":a.meta.layer_name(layer),"spawn_biome_id":spawn,"spawn_biome":raw,"attribution_method":if small.is_some(){"authored_spawn_biome_or_vertical_cave_interval"}else if region.is_some(){"layer_region_raster"}else{"unresolved_no_region_evidence"},"confidence":"Horizontal region sampled in independently classified layer, not exact volumetric membership","terrain_height_metres":height})
+    json!({"region_id":format!("layer{layer}:{}",region.map(|s|norm(s)).unwrap_or("unresolved".into())),"biome":region.cloned().unwrap_or("Unresolved".into()),"surface_biome":surface,"raster_biome":raster_region,"layer":layer,"layer_name":a.meta.layer_name(layer),"spawn_biome_id":spawn,"spawn_biome":raw,"attribution_method":if small.is_some(){"authored_spawn_biome_or_vertical_cave_interval"}else if authored.is_some(){"authored_spawn_biome"}else if region.is_some(){"layer_region_raster"}else{"unresolved_no_region_evidence"},"confidence":if authored.is_some(){"Authored spawn habitat matched to this layer's imported region vocabulary"}else{"Horizontal region sampled in independently classified layer, not exact volumetric membership"},"terrain_height_metres":height})
 }
 pub fn region_at(app: &DistributionApp, args: &Value) -> Result<Value, String> {
     let a = atlas(app)?;
@@ -1155,6 +1185,7 @@ mod tests {
             crafting: vec![],
             conversions: vec![],
             small_caves: BTreeMap::new(),
+            authored_regions: BTreeMap::new(),
         }
     }
     #[test]
@@ -1331,5 +1362,27 @@ mod tests {
         assert_eq!(region.layer, 4);
         assert!(!region.resolved);
         assert_eq!(region.name, "Unresolved");
+    }
+    #[test]
+    fn authored_habitat_overrides_boundary_raster_in_reports() {
+        let mut w = fixture();
+        w.meta
+            .slot_biomes
+            .insert("0".into(), "MushroomForest_RockWall".into());
+        w.authored_regions.insert((1, 0), "mushroomForest".into());
+        let r = w.region([0., -25., 0.], 1, Some(0));
+        assert_eq!(r.id, "layer1:mushroomforest");
+        assert_eq!(r.method, "authored_spawn_biome");
+        assert!(!wanted_region(
+            &r,
+            &json!({"biome":"layer1:safeshallows"}),
+            None
+        ));
+        let names = vec!["twistyBridges".into(), "twistyBridges_Shallow".into()];
+        assert_eq!(
+            authored_region("TwistyBridges_Shallow_Plants", &names),
+            Some(&names[1])
+        );
+        assert_eq!(authored_region("Unassigned", &names), None);
     }
 }

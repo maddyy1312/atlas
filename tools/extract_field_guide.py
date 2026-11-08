@@ -176,6 +176,17 @@ def extract(context, code, output, tech_data=None):
         target = tech_id(plant.get("plantTechType")) or tech_id(
             grow.get("plantTechType")
         )
+        # Picked edible variants may plant only through their harvested seed.
+        # Follow authored harvestOutput -> Plantable identities, not item names.
+        visited = {tech}
+        seed = harvest_outputs.get(tech)
+        while seed and seed not in visited and not growth_by_plant.get(target):
+            visited.add(seed)
+            parent = tech_id(components(seed).get("Plantable", {}).get("plantTechType"))
+            if parent and growth_by_plant.get(parent):
+                target = parent
+                break
+            seed = harvest_outputs.get(seed)
         grown = components(target)
         fruit = scalars.get("FruitPlant", {}) or grown.get("FruitPlant", {})
         variants = sorted(set(growth_by_plant.get(target, [])))
@@ -193,6 +204,29 @@ def extract(context, code, output, tech_data=None):
             if found:
                 harvest = int(found[1])
                 break
+        if harvest is None:
+            # Each PickPrefab instantiates one pickTech. Multiple prefab variants
+            # must not be added together as if they were one mature plant.
+            mature = prefabs.get(target, {})
+            picks = mature.get("documents", {}).get("PickPrefab", [])
+            matching = sum(
+                bool(re.search(r"SInt32 pickTech = " + str(enum_id) + r"\b", text))
+                for enum_id in [next((n for n, t in enum.items() if t == tech), -1)]
+                for text in picks
+            )
+            if matching == 1 or (matching and mature.get("prefab_count") == 1):
+                harvest = matching
+        fruit_capacity = harvest if fruit else None
+        # OnGrown starts with all fruit picked and schedules one immediate fruit;
+        # fruits.Length is capacity, not the number returned every interval.
+        fruit_code = code_text(code, "FruitPlant")
+        staggered_fruit = bool(
+            fruit
+            and re.search(r"SetPickedState\(\s*newPickedState:\s*true\s*\)", fruit_code)
+            and "timeNextFruit = DayNightCycle.main.timePassedAsFloat;" in fruit_code
+        )
+        if staggered_fruit:
+            harvest = 1
         if eat or plant or grow:
             foods.append(
                 dict(
@@ -213,6 +247,7 @@ def extract(context, code, output, tech_data=None):
                     height_factor=number(grow.get("heightProgressFactor")),
                     fruit_interval=number(fruit.get("fruitSpawnInterval")),
                     harvest_count=harvest,
+                    fruit_capacity=fruit_capacity,
                     growth_variants=variants,
                 )
             )
@@ -247,7 +282,7 @@ def extract(context, code, output, tech_data=None):
                 "One missing fruit returns per interval while regrowth is enabled.",
                 dict(
                     interval_seconds=number(fruit.get("fruitSpawnInterval")),
-                    maximum_fruits=harvest,
+                    maximum_fruits=fruit_capacity,
                 ),
                 ["FruitPlant"],
             )

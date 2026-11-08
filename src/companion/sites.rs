@@ -109,13 +109,17 @@ fn compare(
         let mut materials = BTreeMap::<String, f64>::new();
         for (entity, count) in counts {
             let e = &entities[entity];
-            if e.tech.is_empty() {
+            if e.tech.is_empty() && !yields.contains_key(&entity) {
                 continue;
             }
-            let row =
-                by_tech
-                    .entry(e.tech.clone())
-                    .or_insert((e.name.clone(), 0., BTreeMap::new()));
+            let identity = if e.tech.is_empty() {
+                format!("prefab:{entity}")
+            } else {
+                e.tech.clone()
+            };
+            let row = by_tech
+                .entry(identity)
+                .or_insert((e.name.clone(), 0., BTreeMap::new()));
             row.1 += count;
             if let Some(yield_rule) = yields.get(&entity) {
                 for (tech, per_object) in &yield_rule.outputs {
