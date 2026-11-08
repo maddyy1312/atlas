@@ -33,7 +33,7 @@ impl Planner {
                         .contains(&query)
             })
             .collect();
-        json!({"game":crate::game_profile::active().id(),"source":"base-planner.json","catalog_error":self.error,"total":pieces.len(),"offset":offset,"pieces":pieces.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"rules":self.data.rules,"limitations":"Imported offline placement rules and estimates. Live terrain obstruction, foundation support, Unity physics and exact connection variants require visual/in-game inspection. Positions are local metres; depth is the plan datum below sea level."})
+        json!({"game":crate::game_profile::active().id(),"source":"base-planner.json","cell_size_metres":rules::CELL_SIZE,"catalog_error":self.error,"total":pieces.len(),"offset":offset,"pieces":pieces.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"rules":self.data.rules,"limitations":"Imported offline placement rules and estimates. Live terrain obstruction, foundation support, Unity physics and exact connection variants require visual/in-game inspection. Positions are local metres; depth is the plan datum below sea level."})
     }
     pub(crate) fn mcp_state(&self) -> Value {
         json!({"game":crate::game_profile::active().id(),"revision":revision(&self.plan),"plan":self.plan,"summary":summary_value(&self.summary()),"catalog_error":self.error,"workspace":self.workspace_path,"limits":{"pieces_per_request":2000,"coordinates_metres":100000}})

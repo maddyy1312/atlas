@@ -334,6 +334,7 @@ def planner_surface(doc):
             (
                 "x_basewaterfog",
                 "x_waterplane",
+                "waterplane",
                 "waterspray",
                 "underflood",
                 "waterrunonwall",
@@ -764,6 +765,11 @@ def extract(args):
         if "Corridor" in t:
             cells[t] = "Corridor"
     variant_templates = {
+        "BaseFiltrationMachine": {
+            "Room": "RoomFiltrationMachine",
+            "LargeRoom": "LargeRoomFiltrationMachine",
+            "LargeRoomShort": "LargeRoomFiltrationMachineShort",
+        },
         "BasePlanter": {
             "ControlRoom": "ControlRoomPlanterSide",
             "Room": "RoomPlanterSide",

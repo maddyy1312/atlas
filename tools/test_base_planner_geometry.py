@@ -25,6 +25,8 @@ class PlannerGeometryTests(unittest.TestCase):
         for name, shader in [
             ("x_BaseWaterFog_BaseRoom", "FX/WBOIT-BaseCylinderFogVolume"),
             ("WaterPlaneBaseRoomObs", "FX/WBOIT-WaterPlane"),
+            ("WaterPlaneBase", ""),
+            ("WaterPlaneBaseCorridor", ""),
             ("GlassExteriorWaterFix", "UWE/GlassExteriorWaterFix"),
             ("UnderFloodSpray", ""),
         ]:
@@ -32,6 +34,7 @@ class PlannerGeometryTests(unittest.TestCase):
                 self.assertFalse(
                     planner_surface({"m_Name": name, "m_Shader": {"Name": shader}})
                 )
+        self.assertTrue(planner_surface({"m_Name":"Water_Filtration_Machine_glass"}))
         self.assertTrue(
             planner_surface(
                 {"m_Name": "BaseGlass", "m_Shader": {"Name": "UWE/MarmosetUBER"}}

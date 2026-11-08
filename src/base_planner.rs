@@ -1396,23 +1396,33 @@ impl Planner {
                     .collect();
                 // Only the same room footprint replaces a stacked roof/floor;
                 // an unrelated piece one layer above must not open the room.
+                let cells = rules::occupied_cells(piece, p);
                 let stacked = |direction: f32| {
-                    self.plan.placements.iter().any(|other| {
-                        other.id != p.id
-                            && rules::find_piece(&self.data.pieces, &other.tech)
-                                .is_some_and(|other_piece| other_piece.cell_type == piece.cell_type)
-                            && matches!(piece.cell_type.as_str(), "Room" | "LargeRoom")
-                            && other.yaw % 2 == p.yaw % 2
-                            && (other.position[0] - p.position[0]).abs() < 0.1
-                            && (other.position[2] - p.position[2]).abs() < 0.1
-                            && (other.position[1] - p.position[1] - direction * rules::CELL_SIZE[1])
+                    matches!(
+                        piece.cell_type.as_str(),
+                        "Room" | "LargeRoom" | "LargeRoomRotated"
+                    ) && self.plan.placements.iter().any(|other| {
+                        if other.id == p.id
+                            || (other.position[1] - p.position[1] - direction * rules::CELL_SIZE[1])
                                 .abs()
-                                < 0.1
+                                >= 0.1
+                        {
+                            return false;
+                        }
+                        let Some(other_piece) = rules::find_piece(&self.data.pieces, &other.tech)
+                        else {
+                            return false;
+                        };
+                        if other_piece.cell_type != piece.cell_type {
+                            return false;
+                        }
+                        let mut aligned = other.clone();
+                        aligned.position[1] = p.position[1];
+                        rules::occupied_cells(other_piece, &aligned) == cells
                     })
                 };
                 let above = stacked(1.);
                 let below = stacked(-1.);
-                let cells = rules::occupied_cells(piece, p);
                 let foundation_below = self
                     .plan
                     .placements
@@ -1448,11 +1458,18 @@ impl Planner {
                                                 matches!(
                                                     p.occupancy.as_str(),
                                                     "wall" | "bulkhead" | "console"
-                                                ) && (p.key() != "BasePlanter"
-                                                    || p.extra
-                                                        .get("wall_replacement")
-                                                        .and_then(|v| v.as_bool())
-                                                        == Some(true))
+                                                ) && (p.key() != "BaseFiltrationMachine"
+                                                    || piece.cell_type == "Room"
+                                                    || Self::attachment_mesh(
+                                                        p,
+                                                        Some(piece),
+                                                        a.wall_slot,
+                                                    ) != p.mesh)
+                                                    && (p.key() != "BasePlanter"
+                                                        || p.extra
+                                                            .get("wall_replacement")
+                                                            .and_then(|v| v.as_bool())
+                                                            == Some(true))
                                             })
                                 })
                         });
@@ -1489,6 +1506,9 @@ impl Planner {
                                 if let Some(mesh) =
                                     part["connection_mesh"].as_str().filter(|s| !s.is_empty())
                                 {
+                                    meshes.push(mesh);
+                                } else if let Some(mesh) = part["mesh"].as_str() {
+                                    // Keep the wall if an old export has no collar.
                                     meshes.push(mesh);
                                 }
                             }
@@ -2560,6 +2580,32 @@ mod tests {
         assert!(names.contains("base-planner-models/roof.bin"));
         assert!(!names.contains("base-planner-models/wall0.bin"));
         assert!(!names.contains("base-planner-models/full.bin"));
+        let mut pieces = app.data.pieces.to_vec();
+        pieces[0].cell_type = "LargeRoom".into();
+        pieces[0].walls = vec![rules::Connector {
+            normal: [0, 0, -1],
+            ..Default::default()
+        }];
+        pieces[1].tech = "BaseFiltrationMachine".into();
+        app.plan.attachments[0].tech = "BaseFiltrationMachine".into();
+        app.data.pieces = pieces.clone().into();
+        assert!(
+            app.build_instances()
+                .iter()
+                .any(|i| i.mesh == "base-planner-models/wall0.bin")
+        );
+        pieces[1].extra.insert(
+            "mesh_variants".into(),
+            serde_json::json!({"LargeRoom":"large-filter"}),
+        );
+        app.data.pieces = pieces.into();
+        let scene = app.build_instances();
+        assert!(
+            !scene
+                .iter()
+                .any(|i| i.mesh == "base-planner-models/wall0.bin")
+        );
+        assert!(scene.iter().any(|i| i.mesh == "large-filter"));
     }
     #[test]
     fn stacked_rooms_keep_interiors_and_hide_only_joining_outer_shells() {
@@ -2603,6 +2649,30 @@ mod tests {
         assert_eq!(count("outer-bottom"), 1);
         assert_eq!(count("inside-top"), 2);
         assert_eq!(count("inside-bottom"), 2);
+        // Match the actual rotated footprint, not just yaw parity/origin.
+        for kind in ["LargeRoom", "LargeRoomRotated"] {
+            let mut pieces = app.data.pieces.to_vec();
+            pieces[0].cell_type = kind.into();
+            pieces[0].grid_cells = vec![[0, 0, 0], [1, 0, 0]];
+            app.data.pieces = pieces.into();
+            app.plan.placements[1].yaw = 2;
+            app.plan.placements[1].position[0] = 0.;
+            assert_eq!(
+                app.build_instances()
+                    .iter()
+                    .filter(|i| i.mesh == "outer-top")
+                    .count(),
+                2
+            );
+            app.plan.placements[1].position[0] = 5.;
+            assert_eq!(
+                app.build_instances()
+                    .iter()
+                    .filter(|i| i.mesh == "outer-top")
+                    .count(),
+                1
+            );
+        }
     }
     #[test]
     fn underwater_face_variant_matches_parent_and_short_wall() {
@@ -2687,6 +2757,16 @@ mod tests {
         let scene = app.instances();
         assert!(scene.iter().any(|i| i.mesh == "collar"));
         assert!(!scene.iter().any(|i| i.mesh == "wall"));
+        // Old catalogs without collar geometry retain the panel instead of
+        // deleting a complete wall. Reimport supplies the open connection.
+        let mut pieces = app.data.pieces.to_vec();
+        pieces[0].extra.get_mut("mesh_parts").unwrap()[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("connection_mesh");
+        app.data.pieces = pieces.into();
+        let scene = app.build_instances();
+        assert!(scene.iter().any(|i| i.mesh == "wall"));
     }
     #[test]
     fn imported_planner_catalog_and_operating_rules_when_fixture_is_supplied() {

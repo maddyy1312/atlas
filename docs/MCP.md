@@ -30,7 +30,8 @@ invented game information.
 
 For base design, read `atlas_base_catalog` and `atlas_base_state`. Build a plan
 using imported TechTypes, local XYZ metres, quarter-turn yaw, unique positive IDs
-and attachment parent IDs/slots. Depth is the datum below sea level; it is not a
+and attachment parent IDs/slots. Base cells must use the imported grid (5 m in X/Z,
+3.5 m in Y); off-grid designs are rejected instead of validating rounded occupancy. Depth is the datum below sea level; it is not a
 world-space location or a terrain-support calculation. Include operating
 assumptions such as sunlight, thermal temperature and charging. Preview with
 `atlas_base_apply` using `apply:false`. Inspect costs, integrity, power, unknowns

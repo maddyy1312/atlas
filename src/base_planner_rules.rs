@@ -430,6 +430,18 @@ pub fn validate(
     if piece.is_interior() {
         return Err("Select a base piece to add this component".into());
     }
+    // Rendering and socket positions use metres; occupancy uses integer cells.
+    // Never let rounding validate a different geometry than we will render.
+    if piece.is_cell()
+        && candidate
+            .position
+            .iter()
+            .zip(CELL_SIZE)
+            .any(|(p, step)| (p - (p / step).round_ties_even() * step).abs() > 0.01)
+    {
+        return Err("Base cells must align to the 5 m horizontal / 3.5 m vertical grid".into());
+    }
+
     let at = Placement {
         position: candidate.position,
         yaw: candidate.yaw,
@@ -1928,6 +1940,38 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn cell_validation_rejects_rounded_occupancy_that_does_not_match_render_geometry() {
+        let piece = cell_piece("BaseLargeRoom", "LargeRoom", [6, 1, 3]);
+        let pieces = vec![piece.clone()];
+        for position in [[0., 5., 0.], [1., 0., 0.], [0., 0., 2.5]] {
+            assert!(
+                validate(
+                    &piece,
+                    &pieces,
+                    &[],
+                    &Candidate {
+                        position,
+                        ..Default::default()
+                    }
+                )
+                .unwrap_err()
+                .contains("grid")
+            );
+        }
+        assert!(
+            validate(
+                &piece,
+                &pieces,
+                &[],
+                &Candidate {
+                    position: [0., 3.5, 0.],
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
     }
     fn room() -> Piece {
         let mut r = cell_piece("BaseRoom", "Room", [3, 1, 3]);

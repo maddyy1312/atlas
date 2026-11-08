@@ -622,7 +622,16 @@ fn hit_box(origin: V3, direction: V3, instance: &Instance) -> Option<f32> {
 fn planner_material_policy(name: &str, shader: &str, mut policy: MaterialPolicy) -> MaterialPolicy {
     let name = name.to_ascii_lowercase();
     let shader = shader.to_ascii_lowercase();
-    policy.hidden |= name.contains("waterfix") || shader.contains("waterfix");
+    // Older BZ sidecars can lack shader names. These are animated flood/fog
+    // volumes, not opaque building panels or actual aquarium/filter surfaces.
+    policy.hidden |= name.contains("waterfix")
+        || shader.contains("waterfix")
+        || name.starts_with("waterplane")
+        || name.starts_with("x_waterplane")
+        || name.starts_with("x_basewaterfog")
+        || name.starts_with("underflood")
+        || shader.contains("fogvolume")
+        || shader.contains("waterplane");
     if preview_glass(&name, policy.hidden) {
         policy.alpha_mode = 2;
         policy.blend_src = 5;
@@ -1624,6 +1633,26 @@ mod native_tests {
 
 #[cfg(test)]
 mod material_policy_tests {
+    #[test]
+    fn old_below_zero_flood_materials_are_hidden_without_hiding_real_water_equipment() {
+        for name in [
+            "WaterPlaneBase",
+            "WaterPlaneBaseCorridor",
+            "WaterPlaneBaseRoomObs",
+            "x_BaseWaterFog_BaseRoom",
+        ] {
+            assert!(super::planner_material_policy(name, "", Default::default()).hidden);
+        }
+        for name in [
+            "Water_Filtration_Machine",
+            "Water_Filtration_Machine_glass",
+            "Large_room_exterior_glass",
+            "WaterPark_glass",
+        ] {
+            assert!(!super::planner_material_policy(name, "", Default::default()).hidden);
+        }
+    }
+
     use super::*;
     #[test]
     fn glass_uses_tint_opacity_without_additive_white_or_cutout() {
