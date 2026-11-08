@@ -178,6 +178,23 @@ impl Crafting {
             Err(e) => self.error = Some(e),
         }
     }
+    pub(crate) fn mcp_select(
+        &mut self,
+        selected: std::collections::BTreeMap<String, u64>,
+    ) -> Result<(), String> {
+        if selected.len() > 100 || selected.values().any(|n| *n == 0 || *n > 100000) {
+            return Err("Use at most 100 recipe IDs with quantities 1–100000".into());
+        }
+        if let Some(id) = selected
+            .keys()
+            .find(|id| !self.catalog.items.contains_key(*id))
+        {
+            return Err(format!("Unknown recipe ID: {id}"));
+        }
+        self.plan.selected = selected;
+        self.save();
+        Ok(())
+    }
     pub fn save(&self) {
         crate::persistence::save(&self.state_file, &self.plan);
     }

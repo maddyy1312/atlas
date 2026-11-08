@@ -265,7 +265,6 @@ impl Catalog {
         }
         out
     }
-    #[cfg(test)]
     pub fn totals(nodes: &[Node]) -> BTreeMap<String, u64> {
         fn add(node: &Node, totals: &mut BTreeMap<String, u64>) {
             if node.children.is_empty() {

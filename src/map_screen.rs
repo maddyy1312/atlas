@@ -10,7 +10,7 @@ pub(crate) enum Pick {
     SaveObject(usize),
     SaveSlot(usize),
 }
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CustomPin {
     pub(crate) name: String,
     pub(crate) position: [f32; 2],

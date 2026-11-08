@@ -71,6 +71,35 @@ impl Planner {
         self.next_id = self.next_id.max(max.saturating_add(1));
         self.dirty = true;
     }
+    pub(super) fn automation_history(&mut self, redo: bool) -> Result<(), String> {
+        let plan = if redo {
+            self.history.redo.pop_back().ok_or("Nothing to redo")?
+        } else {
+            self.history.undo.pop_back().ok_or("Nothing to undo")?
+        };
+        let before = self.plan.clone();
+        let next_id = self.next_id;
+        self.restore_history(plan);
+        if let Err(error) = self.checkpoint_workspace() {
+            let restore = self.plan.clone();
+            if redo {
+                self.history.redo.push_back(restore)
+            } else {
+                self.history.undo.push_back(restore)
+            }
+            self.restore_history(before);
+            self.next_id = next_id;
+            return Err(format!(
+                "History edit was not applied because its checkpoint failed: {error}"
+            ));
+        }
+        if redo {
+            self.history.undo.push_back(before)
+        } else {
+            self.history.redo.push_back(before)
+        }
+        Ok(())
+    }
     pub(super) fn history_shortcuts(&mut self, ctx: &egui::Context) {
         if text_editing(ctx) {
             return;

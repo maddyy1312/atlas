@@ -159,7 +159,8 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("atlas-storage-{}", std::process::id()));
         let home = temp.join("home");
         let target = temp.join("external");
-        std::fs::create_dir_all(crate::game_profile::active().state_at(&home).join("data")).unwrap();
+        std::fs::create_dir_all(crate::game_profile::active().state_at(&home).join("data"))
+            .unwrap();
         std::fs::write(home.join("data/original"), "unchanged").unwrap();
         assert_eq!(
             configured(&home, crate::game_profile::active()),

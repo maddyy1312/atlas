@@ -269,6 +269,8 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
     let mut atlas = Atlas::from_context(&ctx);
     atlas.center = [123.0, -456.0];
     let mut app = DistributionApp {
+        ai_control: Default::default(),
+        ai_control_status: String::new(),
         atlas: Some(atlas),
         map3d: map3d::Viewer::new(std::env::temp_dir().join("atlas-no-3d")),
         encyclopedia: encyclopedia::Encyclopedia::new(

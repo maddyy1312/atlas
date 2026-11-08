@@ -115,15 +115,18 @@ impl Encyclopedia {
         result.reload();
         result
     }
-    #[cfg(all(debug_assertions, feature = "game-data-tests"))]
-    pub fn review_select(&mut self, id: &str) {
+    pub fn select_entry(&mut self, id: &str) -> bool {
         let selected = self.entries.iter().position(|e| e.id == id);
+        if selected.is_none() {
+            return false;
+        }
         if self.selected != selected {
             self.player.stop();
             self.image = None;
             self.enlarged = false;
             self.selected = selected;
         }
+        selected.is_some()
     }
     pub fn stop_audio(&mut self) {
         self.player.stop();

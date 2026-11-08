@@ -1,0 +1,130 @@
+//! Optional local AI control: standard MCP over stdio, attached to the live GUI.
+mod capture;
+mod protocol;
+mod queries;
+mod tools;
+mod transport;
+use crate::{app::DistributionApp, game_profile, storage};
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub enabled: bool,
+    pub allow_changes: bool,
+}
+impl Config {
+    pub fn load() -> Self {
+        std::fs::read(crate::setup::app_dir().join("ai-control.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self) {
+        crate::persistence::save(&crate::setup::app_dir().join("ai-control.json"), self)
+    }
+}
+pub fn stdio() -> Result<(), String> {
+    protocol::stdio()
+}
+pub struct Application {
+    inner: DistributionApp,
+    service: Option<transport::Service>,
+    error: Option<String>,
+    attempted: bool,
+    captures: capture::Captures,
+}
+impl Application {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self {
+            inner: DistributionApp::new(cc),
+            service: None,
+            error: None,
+            attempted: false,
+            captures: Default::default(),
+        }
+    }
+}
+impl eframe::App for Application {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.captures.poll(ctx);
+        if self.inner.ai_control.enabled && self.service.is_none() && !self.attempted {
+            self.attempted = true;
+            match transport::Service::start(ctx.clone()) {
+                Ok(s) => {
+                    self.service = Some(s);
+                    self.error = None
+                }
+                Err(e) => self.error = Some(e),
+            }
+        } else if !self.inner.ai_control.enabled {
+            self.service = None;
+            self.attempted = false;
+            self.error = None
+        }
+        if let Some(service) = &self.service {
+            for _ in 0..8 {
+                let Ok(request) = service.receiver.try_recv() else {
+                    break;
+                };
+                let result = if std::time::Instant::now() >= request.deadline {
+                    Err("Request expired before execution".into())
+                } else {
+                    tools::dispatch(
+                        &mut self.inner,
+                        ctx,
+                        frame.gl().map(|g| g.as_ref()),
+                        &request.method,
+                        request.params,
+                        &mut self.captures,
+                    )
+                };
+                let _ = request.reply.send(result);
+            }
+        }
+        self.inner.ai_control_status = if let Some(error) = &self.error {
+            error.clone()
+        } else if self.service.is_some() {
+            "Listening locally; MCP clients attach to this window.".into()
+        } else {
+            "Disabled".into()
+        };
+        self.inner.update(ctx, frame);
+    }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.service = None;
+        self.inner.on_exit(gl)
+    }
+}
+fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 1024)
+        .ok_or_else(|| format!("{key} must be a nonempty string of at most 1024 characters"))
+}
+fn limit(v: &Value) -> usize {
+    v["limit"].as_u64().unwrap_or(25).clamp(1, 100) as usize
+}
+fn expected_game(v: &Value) -> Result<(), String> {
+    if string(v, "game")? != game_profile::active().id() {
+        Err("Game changed: call atlas_status and retry using the active game".into())
+    } else {
+        Ok(())
+    }
+}
+pub(crate) fn point(v: &Value) -> Result<[f32; 3], String> {
+    let a = v
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or("Expected [x,y,z] world metres")?;
+    let mut p = [0.; 3];
+    for i in 0..3 {
+        p[i] = a[i]
+            .as_f64()
+            .filter(|f| f.is_finite() && f.abs() <= 100000.)
+            .ok_or("Invalid world coordinate")? as f32;
+    }
+    Ok(p)
+}

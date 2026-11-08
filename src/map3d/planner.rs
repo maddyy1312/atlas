@@ -148,6 +148,35 @@ impl View {
             transparency: true,
         }
     }
+    pub(crate) fn automation_view(
+        &mut self,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if let Some(first) = args["first_person"].as_bool() {
+            self.camera.set_first_person(first);
+        }
+        if let Some(p) = args.get("target") {
+            self.camera.target = crate::mcp::point(p)?;
+        }
+        if let Some(n) = args["distance"].as_f64() {
+            self.camera.distance = n as f32;
+        }
+        if let Some(n) = args["yaw"].as_f64() {
+            self.camera.yaw = n as f32;
+        }
+        if let Some(n) = args["pitch"].as_f64() {
+            self.camera.pitch = n as f32;
+        }
+        if let Some(v) = args["textures"].as_bool() {
+            self.textures = v;
+        }
+        if let Some(v) = args["transparency"].as_bool() {
+            self.transparency = v;
+        }
+        Ok(
+            serde_json::json!({"target":self.camera.target,"distance":self.camera.distance,"yaw":self.camera.yaw,"pitch":self.camera.pitch,"first_person":self.camera.first_person,"textures":self.textures,"transparency":self.transparency,"render_error":self.error,"loading_models":self.pending.len(),"failed_models":self.failed,"render_ready":self.gpu.is_some()&&self.pending.is_empty()&&self.failed.is_empty()}),
+        )
+    }
     pub fn reset(&mut self) {
         self.camera = Camera {
             target: [0.; 3],
@@ -174,7 +203,10 @@ impl View {
         }
         self.camera.target = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
         self.camera.distance = (0..3).map(|i| hi[i] - lo[i]).fold(40., f32::max) * 1.5;
-        self.camera.position = add(self.camera.target, [0., 10., 30.]);
+        self.camera.position = add(
+            self.camera.target,
+            mul(self.camera.forward(), -self.camera.distance),
+        );
     }
     pub fn invalidate(&mut self, gl: Option<&glow::Context>) {
         if let Some(gl) = gl {

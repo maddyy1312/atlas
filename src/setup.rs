@@ -386,6 +386,17 @@ impl Setup {
             None
         }
     }
+    pub(crate) fn mcp_configure(&mut self, game_path: Option<&str>) -> Result<(), String> {
+        if let Some(path) = game_path {
+            let game = normalize_game(Path::new(path))?;
+            self.game = game.to_string_lossy().into_owned();
+        }
+        Ok(())
+    }
+    pub(crate) fn mcp_status(&self) -> serde_json::Value {
+        let (label, progress, info, remaining) = self.footer();
+        serde_json::json!({"label":label,"progress":progress,"info":info,"remaining":remaining,"running":self.running,"queued":self.queued,"ready":self.ready,"cancelled":self.cancelled.load(Ordering::Acquire),"cancelling":self.cancelling,"error":self.error,"logs":self.logs.iter().rev().take(20).collect::<Vec<_>>()})
+    }
     pub fn start_saved(&mut self, ctx: &egui::Context) -> bool {
         self.start(ctx);
         self.running

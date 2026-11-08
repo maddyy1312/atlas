@@ -87,7 +87,7 @@ impl Library {
         library.refresh();
         library
     }
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         match std::fs::read_dir(&self.folder) {
             Ok(entries) => {
                 self.files = entries
@@ -111,7 +111,7 @@ impl Library {
     pub(super) fn begin_save(&mut self, name: String, plan: Plan) {
         self.save = Some(SaveDraft { name, plan });
     }
-    fn write_save(&mut self, name: &str, plan: &Plan) -> Result<PathBuf, String> {
+    pub(super) fn write_save(&mut self, name: &str, plan: &Plan) -> Result<PathBuf, String> {
         let stem: String = name
             .trim()
             .chars()
@@ -182,6 +182,25 @@ impl Library {
         };
         validate(&plan)?;
         Ok((name, plan))
+    }
+    pub(super) fn automation_list(&mut self) -> serde_json::Value {
+        self.refresh();
+        serde_json::json!({"saves":self.files.iter().filter(|p|!p.is_symlink()).map(|p|serde_json::json!({"file":p.file_name().map(|n|n.to_string_lossy()),"name":p.file_stem().map(|n|n.to_string_lossy())})).collect::<Vec<_>>()})
+    }
+    pub(super) fn automation_read(&mut self, file: &str) -> Result<Plan, String> {
+        self.refresh();
+        if file.contains(['/', '\\']) || file == "." || file == ".." {
+            return Err("Choose a filename from atlas_base_library".into());
+        }
+        let matches: Vec<_> = self
+            .files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == file) && !p.is_symlink())
+            .collect();
+        if matches.len() != 1 {
+            return Err("Saved design not found or its filename is ambiguous".into());
+        }
+        Self::read_plan(matches[0]).map(|(_, plan)| plan)
     }
     fn open(&mut self, path: &Path) -> Result<(), String> {
         let (name, plan) = Self::read_plan(path)?;

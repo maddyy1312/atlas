@@ -34,6 +34,7 @@ mod map3d;
 mod map_imports;
 mod map_profile_view;
 mod maps;
+mod mcp;
 mod overlays;
 mod persistence;
 mod planning;
@@ -54,10 +55,25 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use std::collections::{BTreeMap, BTreeSet};
 mod app;
 mod map_screen;
+#[cfg(test)]
 use app::*;
 use map_screen::*;
 
 fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == "--mcp") {
+        if let Err(error) = mcp::stdio() {
+            eprintln!("{error}");
+        }
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == "--enable-mcp") {
+        let mut config = mcp::Config::load();
+        config.enabled = true;
+        if std::env::args().any(|a| a == "--mcp-allow-changes") {
+            config.allow_changes = true;
+        }
+        config.save();
+    }
     if std::env::args().nth(1).as_deref() == Some("--atlas-base-benchmark") {
         if let Err(error) = base_planner::benchmark_cpu(
             std::env::args_os()
@@ -97,7 +113,7 @@ fn main() -> eframe::Result {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(DistributionApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(mcp::Application::new(cc)))),
     )
 }
 

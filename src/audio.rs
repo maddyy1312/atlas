@@ -53,7 +53,7 @@ impl Player {
         self.error = None;
     }
     // Create playback resources on demand, allowing the rest of the app to run without an audio device.
-    fn play(&mut self, root: &Path, track: &Track) -> Result<(), String> {
+    pub(crate) fn play(&mut self, root: &Path, track: &Track) -> Result<(), String> {
         self.stop();
         let decoder = decode(root, &track.path)?;
         let duration = decoder.total_duration();

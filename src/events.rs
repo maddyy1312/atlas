@@ -69,12 +69,36 @@ impl Events {
         result.reload();
         result
     }
-    #[cfg(all(debug_assertions, feature = "game-data-tests"))]
-    pub fn review_select(&mut self, id: &str) {
-        self.selected = self
+    pub fn select_entry(&mut self, id: &str) -> bool {
+        let selected = self
             .document
             .as_ref()
             .and_then(|d| d.events.iter().position(|e| e.id == id));
+        if let Some(index) = selected {
+            self.selected = Some(index);
+            true
+        } else {
+            false
+        }
+    }
+    pub(crate) fn mcp_audio(&mut self, id: Option<&str>, index: usize) -> Result<(), String> {
+        self.stop_audio();
+        if let Some(id) = id {
+            let row = self
+                .document
+                .as_ref()
+                .and_then(|d| d.events.iter().position(|e| e.id == id))
+                .ok_or("Unknown event")?;
+            let track = self.document.as_ref().unwrap().events[row]
+                .audio
+                .get(index)
+                .ok_or("No audio track at that index")?
+                .clone();
+            self.player.play(&self.data_dir, &track)?;
+            self.selected = Some(row);
+            self.playing_entry = Some(row);
+        }
+        Ok(())
     }
     pub fn stop_audio(&mut self) {
         self.player.stop();

@@ -2,6 +2,8 @@
 //! are read-only; plans, checklists and operating assumptions are user data.
 #[path = "base_planner_edit.rs"]
 mod edit;
+#[path = "base_planner_mcp.rs"]
+mod mcp;
 #[path = "base_planner_saves.rs"]
 mod saves;
 #[path = "base_planner_tracked.rs"]

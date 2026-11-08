@@ -1,6 +1,6 @@
 //! Application coordination, navigation, imports and preferences.
 use super::*;
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// The selected top-level view. Keep screen state in its owning module when switching tabs.
 pub(crate) enum AppScreen {
     BasePlanning,
@@ -44,6 +44,8 @@ pub(crate) struct Unfinished {
 }
 /// Coordinates independent screens and app-wide import/preferences state.
 pub(crate) struct DistributionApp {
+    pub(crate) ai_control: crate::mcp::Config,
+    pub(crate) ai_control_status: String,
     pub(crate) atlas: Option<Atlas>,
     pub(crate) map3d: map3d::Viewer,
     pub(crate) encyclopedia: encyclopedia::Encyclopedia,
@@ -260,6 +262,8 @@ impl DistributionApp {
                 AppScreen::Map
             };
         Self {
+            ai_control: crate::mcp::Config::load(),
+            ai_control_status: String::new(),
             atlas,
             map3d: map3d::Viewer::new(selected_root),
             encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
@@ -284,6 +288,12 @@ impl DistributionApp {
             saves: Default::default(),
             storage: Default::default(),
         }
+    }
+    pub(crate) fn save_preferences(&self) {
+        persistence::save(
+            &game_profile::state_dir().join("preferences.json"),
+            &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
+        );
     }
     // Refresh independent tabs after import; an already loaded map may require a restart.
     pub(crate) fn open_setup(&mut self, next: setup::Setup) {
@@ -521,13 +531,13 @@ impl DistributionApp {
             self.select_profile(ctx, &selected);
         }
     }
-    fn switching_busy(&self) -> bool {
+    pub(crate) fn switching_busy(&self) -> bool {
         self.setup.is_running()
             || self.background_imports.iter().any(setup::Setup::is_running)
             || self.map3d.exports_busy()
             || self.data_manager.is_busy()
     }
-    fn switch_game(
+    pub(crate) fn switch_game(
         &mut self,
         ctx: &egui::Context,
         game: game_profile::Game,
@@ -570,6 +580,18 @@ impl DistributionApp {
         let mut restart = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Settings");
+            ui.collapsing("AI control (MCP)", |ui| {
+                let mut changed = ui.checkbox(&mut self.ai_control.enabled, "Enable local AI control").changed();
+                changed |= ui.add_enabled(self.ai_control.enabled, egui::Checkbox::new(&mut self.ai_control.allow_changes, "Allow changes to plans, markers, settings and imports")).changed();
+                if changed { self.ai_control.save(); }
+                ui.label(&self.ai_control_status);
+                ui.weak("MCP connects to this window only. Start the MCP client with the Atlas executable and --mcp. Disabling AI control disconnects clients.");
+                if ui.button("Copy MCP client configuration").clicked() {
+                    if let Ok(exe) = std::env::current_exe() {
+                        ui.ctx().copy_text(serde_json::json!({"mcpServers":{"atlas":{"command":exe,"args":["--mcp"],"env":{"ATLAS_HOME":setup::app_dir()}}}}).to_string());
+                    }
+                }
+            });
             ui.add_space(12.0);
             restart = self.storage.ui(ui, busy);
             ui.add_space(16.0);
@@ -696,11 +718,11 @@ impl eframe::App for DistributionApp {
                     match value["screen"].as_str().unwrap_or("tools") {
                         "encyclopedia" => {
                             self.screen = AppScreen::Encyclopedia;
-                            self.encyclopedia.review_select(id);
+                            self.encyclopedia.select_entry(id);
                         }
                         "events" => {
                             self.screen = AppScreen::Events;
-                            self.events.review_select(id);
+                            self.events.select_entry(id);
                         }
                         "crafting" => {
                             self.screen = AppScreen::Crafting;
@@ -1014,10 +1036,7 @@ impl eframe::App for DistributionApp {
         }
         self.crafting.save();
         self.base_planner.checkpoint_if_resumed();
-        persistence::save(
-            &game_profile::state_dir().join("preferences.json"),
-            &serde_json::json!({"text_size":self.text_size,"marker_scale":self.marker_scale,"display":self.display,"unfinished":self.unfinished,"selected_map_profile":self.selected_map_profile,"render_floating_island":self.atlas.as_ref().is_none_or(|a| a.render_floating_island),"terrain_lod":self.atlas.as_ref().is_none_or(|a| a.terrain_lod)}),
-        );
+        self.save_preferences();
         persistence::report_errors();
     }
 }
