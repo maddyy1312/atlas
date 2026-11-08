@@ -1,7 +1,7 @@
 use super::*;
 use atlas_core::{Kind, Placement, Slot};
 use std::collections::BTreeMap;
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub(super) struct SiteResult {
     site: Site,
     biome: String,
@@ -16,6 +16,7 @@ pub(super) struct SiteResult {
     resources: Vec<(String, String, f64, Vec<(String, String, f64)>)>,
     materials: Vec<(String, String, f64)>,
 }
+#[derive(serde::Serialize)]
 pub(super) struct Comparison {
     results: Vec<SiteResult>,
     radius: f32,
@@ -121,7 +122,7 @@ fn compare(
                     *row.2.entry(tech.clone()).or_default() += count * per_object;
                     *materials.entry(tech.clone()).or_default() += count * per_object;
                 }
-            } else if e.kind == Kind::Material {
+            } else if e.kind == Kind::Material && !e.tech.starts_with("Drillable") {
                 *materials.entry(e.tech.clone()).or_default() += count;
             }
         }
@@ -226,7 +227,8 @@ impl Dashboard {
             .enumerate()
             .filter_map(|(index, e)| {
                 let info = &atlas.tech_info["by_entity"][&e.id];
-                crate::resource_estimates::from_info(info, &names).map(|y| (index, y))
+                crate::resource_estimates::for_entity(info, &names, &e.tech, atlas_core::kind(e))
+                    .map(|y| (index, y))
             })
             .collect();
         let background = sites

@@ -35,6 +35,44 @@ impl Planner {
             .collect();
         json!({"game":crate::game_profile::active().id(),"source":"base-planner.json","cell_size_metres":rules::CELL_SIZE,"catalog_error":self.error,"total":pieces.len(),"offset":offset,"pieces":pieces.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"rules":self.data.rules,"limitations":"Imported offline placement rules and estimates. Live terrain obstruction, foundation support, Unity physics and exact connection variants require visual/in-game inspection. Positions are local metres; depth is the plan datum below sea level."})
     }
+    pub(crate) fn mcp_options(&self, parent_id: u64) -> Result<Value, String> {
+        let placement = self
+            .plan
+            .placements
+            .iter()
+            .find(|p| p.id == parent_id)
+            .ok_or("Unknown parent_id")?;
+        let owner = rules::find_piece(&self.data.pieces, &placement.tech)
+            .ok_or("Missing parent metadata")?;
+        let blocked = rules::blocked_walls(&self.data.pieces, &self.plan.placements, parent_id);
+        let walls=(0..rules::wall_count(owner)).map(|slot| {
+            let transform=rules::wall_transform(owner,placement,slot);
+            let allowed=self.data.pieces.iter().filter(|p|p.is_interior() && rules::interior_allowed(&self.data.pieces,&self.plan.placements,&self.plan.attachments,parent_id,p,Some(slot)).is_ok()).map(|p|p.key()).collect::<Vec<_>>();
+            json!({"slot":slot,"world_position":transform.map(|t|t.0),"normal":transform.map(|t|t.1),"connected":blocked.contains(&slot),"attachments":self.plan.attachments.iter().filter(|a|a.parent_id==parent_id && a.wall_slot==Some(slot)).map(|a|a.id).collect::<Vec<_>>(),"allowed_techs":allowed})
+        }).collect::<Vec<_>>();
+        let sockets=owner.connectors.iter().map(|c|json!({"position":rules::world(c.position,placement),"normal":rules::rotate(c.normal.map(|v|v as f32),placement.yaw),"kind":c.kind})).collect::<Vec<_>>();
+        let free = self
+            .data
+            .pieces
+            .iter()
+            .filter(|p| {
+                p.is_interior()
+                    && rules::interior_allowed(
+                        &self.data.pieces,
+                        &self.plan.placements,
+                        &self.plan.attachments,
+                        parent_id,
+                        p,
+                        None,
+                    )
+                    .is_ok()
+            })
+            .map(|p| p.key())
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"game":crate::game_profile::active().id(),"revision":revision(&self.plan),"parent_id":parent_id,"wall_slots":walls,"connectors":sockets,"allowed_without_wall_slot":free,"cell_size_metres":rules::CELL_SIZE,"limitations":"Authored socket and slot restrictions; does not certify live terrain or Unity collision clearance."}),
+        )
+    }
     pub(crate) fn mcp_state(&self) -> Value {
         json!({"game":crate::game_profile::active().id(),"revision":revision(&self.plan),"plan":self.plan,"summary":summary_value(&self.summary()),"catalog_error":self.error,"workspace":self.workspace_path,"limits":{"pieces_per_request":2000,"coordinates_metres":100000}})
     }

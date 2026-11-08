@@ -36,8 +36,105 @@ fn tool(
 ) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":destructive,"idempotentHint":read,"openWorldHint":false}})
 }
+fn report_scope() -> Value {
+    json!({"biome":text(),"layer":integer(0,16),"query":text(),"category":{"type":"string","enum":["all","mineral","flora","fauna","food","eggs","other"]},"min_depth":number(0.,10000.),"max_depth":number(0.,10000.),"include_fixed":boolean(),"include_slots":boolean(),"include_conversions":boolean()})
+}
 pub fn definitions() -> Vec<Value> {
+    let scope = report_scope();
+    let mut rank_scope = scope.clone();
+    rank_scope["metric"] = json!({"type":"string","enum":["quantity","density","diversity"]});
+    let mut sites = scope.clone();
+    sites["sites"] = json!({"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"name":text(),"position":position()},"required":["position"],"additionalProperties":false}});
+    sites["radius"] = number(1., 10000.);
     vec![
+        tool(
+            "atlas_resource_inventory",
+            "Start a complete asynchronous biome/layer resource census. Sums all fixed and expected spawns BEFORE pagination, including entity populations and known pickup/outcrop/drillable yields. Poll atlas_report_get.",
+            scope.clone(),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_resource_catalog",
+            "Start an acquisition catalog report including direct pickups, harvest metadata, recovered yields, unknown quantities and renewable evidence. Poll atlas_report_get.",
+            scope.clone(),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_resource_rank",
+            "Start per-material biome abundance rankings by known expected collectible units. Unknown yields remain explicit; this is not a safety ranking. Poll atlas_report_get.",
+            rank_scope,
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_site_compare",
+            "Compare up to eight XYZ sites within a true 3D radius, returning expected resources, fauna, thermal/wreck proximity and environmental estimates without editing saved sites. Poll atlas_report_get.",
+            sites,
+            &["sites"],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_reports",
+            "List retained report snapshots and their status.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_report_get",
+            "Poll/read a resource report. Results are snapshot-stable, paginated, and rejected after a game/dataset change. Only four reports retained.",
+            json!({"report_id":text(),"offset":integer(0,10000000),"limit":integer(1,100),"record_type":{"type":"string","enum":["entity","material","rank","site","catalog"]}}),
+            &["report_id"],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_report_export",
+            "Export a completed report as JSON or CSV into Atlas's private mcp-reports folder. No arbitrary file paths. Requires Allow changes.",
+            json!({"game":game(),"report_id":text(),"format":{"type":"string","enum":["json","csv"]}}),
+            &["game", "report_id"],
+            false,
+            false,
+        ),
+        tool(
+            "atlas_region_at",
+            "Inspect layer-aware region evidence at XYZ, including surface biome, nearest terrain and authored spawn-biome evidence. Approximation, not a live volumetric probe.",
+            json!({"position":position(),"layer":integer(0,16),"slot_biome":integer(0,1000000)}),
+            &["position"],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_spawn_rules",
+            "Inspect a spawn slot and ALL competitors, weights, mask, density, empty outcome, group size, selection probabilities and expected entity counts. slot_index comes from atlas_find_locations.",
+            json!({"slot_index":integer(0,100000000),"offset":integer(0,1000000),"limit":integer(1,100)}),
+            &["slot_index"],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_companion",
+            "Read saved companion planning state and calculated food/garden output, or navigate a Tools subview. Does not edit plans.",
+            json!({"game":game(),"view":{"type":"string","enum":["food","garden","completion","sites","timeline","resources","save-bases","sharing","blueprints","fuel"]},"hours":number(0.,10000.),"crops":quantities(),"packed":quantities()}),
+            &["game"],
+            true,
+            false,
+        ),
+        tool(
+            "atlas_base_options",
+            "Read a room's authored world-space sockets, blocked/free wall slots and eligible attachments, with current plan revision. No edits.",
+            json!({"parent_id":integer(1,u64::MAX)}),
+            &["parent_id"],
+            true,
+            false,
+        ),
         tool(
             "atlas_status",
             "Inspect the existing window, active game, errors, imports, writable capability and current data. Start here.",
@@ -97,7 +194,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "atlas_find_locations",
             "Find fixed resource placements and possible spawn slots, optionally by biome and nearest world XYZ. Slots are not guaranteed live resources.",
-            json!({"query":text(),"biome":text(),"near":position(),"include_slots":boolean(),"limit":integer(1,100)}),
+            json!({"query":text(),"biome":text(),"near":position(),"include_slots":boolean(),"limit":integer(1,100),"cursor":text(),"layer":integer(0,16),"min_depth":number(0.,10000.),"max_depth":number(0.,10000.)}),
             &["query"],
             true,
             false,
@@ -364,7 +461,8 @@ fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
 fn requires_write(name: &str, args: &Value) -> bool {
     matches!(
         name,
-        "atlas_crafting_set"
+        "atlas_report_export"
+            | "atlas_crafting_set"
             | "atlas_marker_add"
             | "atlas_marker_remove"
             | "atlas_base_save"
@@ -427,6 +525,7 @@ pub fn dispatch(
     name: &str,
     args: Value,
     captures: &mut super::capture::Captures,
+    reports: &mut super::reports::Reports,
 ) -> Result<Value, String> {
     if !app.ai_control.enabled {
         return Err("AI control is disabled in Settings".into());
@@ -437,7 +536,7 @@ pub fn dispatch(
         .ok_or_else(|| format!("Unknown Atlas tool: {name}"))?;
     validate(&spec["inputSchema"], &args, "arguments")?;
     check_access(app.ai_control, app.switching_busy(), name, &args)?;
-    let result = execute(app, ctx, gl, name, &args, captures)?;
+    let result = execute(app, ctx, gl, name, &args, captures, reports)?;
     if serde_json::to_vec(&result)
         .map_err(|e| e.to_string())?
         .len()
@@ -455,8 +554,30 @@ fn execute(
     name: &str,
     args: &Value,
     captures: &mut super::capture::Captures,
+    reports: &mut super::reports::Reports,
 ) -> Result<Value, String> {
     match name {
+        "atlas_resource_inventory" => reports.start(app, ctx, "inventory", args),
+        "atlas_resource_catalog" => reports.start(app, ctx, "catalog", args),
+        "atlas_resource_rank" => reports.start(app, ctx, "rank", args),
+        "atlas_site_compare" => reports.start(app, ctx, "sites", args),
+        "atlas_report_get" => reports.get(app, args),
+        "atlas_reports" => Ok(reports.list()),
+        "atlas_report_export" => reports.export(app, args),
+        "atlas_region_at" => super::reports::region_at(app, args),
+        "atlas_spawn_rules" => super::reports::spawn_rules(app, args),
+        "atlas_companion" => {
+            expected_game(args)?;
+            let value = app.companion.mcp_state(args, &storage::data_dir())?;
+            if args.get("view").is_some() {
+                app.show_setup = false;
+                app.screen = AppScreen::PlanningTools;
+            }
+            Ok(value)
+        }
+        "atlas_base_options" => app
+            .base_planner
+            .mcp_options(args["parent_id"].as_u64().unwrap()),
         "atlas_status" => Ok(
             json!({"application":"Atlas","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"game":game_profile::active().id(),"screen":screen_id(app.screen),"data_directory":storage::data_dir(),"map_loaded":app.atlas.is_some(),"map_reload_required":app.map_restart,"busy":app.switching_busy(),"ai_control":{"enabled":app.ai_control.enabled,"allow_changes":app.ai_control.allow_changes},"map_error":app.map_error,"profile_error":app.profile_error,"imports":std::iter::once(&app.setup).chain(app.background_imports.iter()).map(|s|s.mcp_status()).collect::<Vec<_>>(),"deferred_below_zero":["save files","3D world map","Map Object Renders"]}),
         ),
@@ -470,7 +591,7 @@ fn execute(
             if game_profile::active() != game {
                 return Err(app.map_error.clone().unwrap_or("Switch failed".into()));
             }
-            execute(app, ctx, gl, "atlas_status", &json!({}), captures)
+            execute(app, ctx, gl, "atlas_status", &json!({}), captures, reports)
         }
         "atlas_open_screen" => {
             expected_game(args)?;
@@ -779,6 +900,19 @@ mod permission_tests {
     use super::*;
     #[test]
     fn explicit_write_permission_game_guards_and_busy_guards_are_enforced() {
+        assert!(
+            check_access(
+                Config {
+                    enabled: true,
+                    allow_changes: false
+                },
+                false,
+                "atlas_report_export",
+                &json!({"game":game_profile::active().id()})
+            )
+            .unwrap_err()
+            .contains("Read-only")
+        );
         let args = json!({"game":game_profile::active().id(),"apply":true});
         assert!(check_access(Config::default(), false, "atlas_base_apply", &args).is_err());
         assert!(

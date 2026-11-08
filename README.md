@@ -185,4 +185,7 @@ biomes and temperature, crafting, import progress/cancellation, event audio,
 renderer snapshots, and base design/validation/edit/save/load/undo. Base edits
 use the same imported rules and material/power calculations as the UI, support
 preview, and reject stale plan revisions. No game data is embedded or uploaded
-by Atlas. See [MCP usage and limits](docs/MCP.md) for configuration and examples.
+by Atlas. MCP also exposes complete asynchronous biome inventories, region-aware
+location pagination, spawn rules, site comparisons, acquisition catalogs,
+abundance rankings, report export, companion scenarios and valid room slots.
+See [MCP usage and limits](docs/MCP.md) for configuration and examples.

@@ -248,6 +248,12 @@ impl DistributionApp {
             selected_map_profile = "legacy".into();
         }
         let selected_root = map_imports::root_for(&data, &selected_map_profile);
+        if let Some(atlas) = &mut atlas
+            && let Ok(bytes) = std::fs::read(data.join("tech-info.json"))
+            && let Ok(info) = serde_json::from_slice(&bytes)
+        {
+            atlas.tech_info = info;
+        }
         let show_setup = !data.join("manifest.json").is_file();
         let initial_screen =
             if game_profile::active() == game_profile::Game::BelowZero && atlas.is_none() {

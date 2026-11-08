@@ -98,3 +98,76 @@ processes running as that user. Atlas does not expose a public/LAN HTTP server.
 Disabling local AI control stops the endpoint. Write access cannot be enabled
 by MCP itself. Windows verification of this new interface is pending user
 confirmation; macOS has been exercised through the official MCP client SDK.
+
+## Complete resource reports
+
+Use these read-only tools instead of summing the first page of location search:
+
+- `atlas_resource_inventory`: full fixed/spawn scan by region, layer, depth,
+  category and optional resource query. Entity populations and material yields
+  are separate rows. Categories include minerals, flora, fauna, food and eggs.
+- `atlas_resource_catalog`: recovered acquisition, drop/deposit, harvesting,
+  growing/renewable and equipment evidence. Missing quantities stay unknown.
+- `atlas_resource_rank`: per-material expected known units (`metric:"quantity"`)
+  or density per projected km² (`metric:"density"`), or region material diversity
+  (`metric:"diversity"`). Lower attack-capable fauna
+  density alternatives include the evidence and limitations of that comparison.
+- `atlas_site_compare`: up to eight `{name,position:[x,y,z]}` sites and a `radius`
+  in metres, using a 3D sphere. Returns separate site summaries and resource rows.
+
+These start an asynchronous, cached snapshot and return a `report_id`. Poll
+`atlas_report_get {report_id,offset:0,limit:100}` until `status:"ready"`; follow
+`next_offset` until null. `record_type` can select entity, material, site or rank
+rows. Filtering pages never changes the full-scan calculation. `atlas_reports`
+lists retained snapshots; only the latest four are kept. A game/dataset change
+invalidates old reports. MCP resource pages use `atlas://reports/{report_id}/0`.
+With **Allow changes**, `atlas_report_export {game,report_id,format:"json"}` (or
+`csv`) writes a complete report to Atlas's private `mcp-reports` directory.
+No arbitrary destination path is accepted. CSV includes nested evidence as JSON
+cells; JSON preserves the complete report and its metadata.
+
+Location queries now return `next_cursor`, `total`, `returned`, `truncated` and a
+`dataset_revision`. Repeat the identical query with that cursor for the next page.
+Ties use stable record IDs. `atlas_spawn_rules {slot_index}` exposes ALL eligible
+competitors, even when the original resource search selected just one of them.
+The chance is normalized with all competitors, including an empty outcome:
+
+`p = (weight / density) / max(1, sum(all compatible weights / density))`
+
+`expected_entities = p * spawn_group_count`
+
+Thus `expected_count` is not necessarily a percentage or at most one. Expected
+material yield multiplies expected entities by the recovered per-entity yield.
+Fixed placements and direct pickups are counted separately. Unknown deposit or
+harvest yields do not become zero or an assumed one-item pickup. Population is
+not the same thing as renewable harvest production over time.
+
+`atlas_biomes` includes layers, layer region IDs and authored spawn-biome names.
+`atlas_region_at {position:[x,y,z]}` exposes the surface biome, selected layer,
+region attribution and sampled terrain height. Location filtering uses its
+layer-aware region and retains authored spawn-biome evidence separately. These
+are imported region-raster approximations, not exact volumetric biome membership;
+unresolved points remain labeled as such. A missing region is not evidence that
+a resource is absent. Safety comparisons use static attack-damage evidence, not
+a promise that every attack-capable creature is hostile or that a route is safe.
+
+`atlas_companion {game,view:"sites"}` opens Base Locations and reads its saved
+sites/radius. Other views include food, garden, resources, fuel and blueprints;
+the result includes current farm state and extracted food/renewable rules.
+`atlas_base_options {parent_id}` returns world-space sockets, connected/occupied
+wall slots and currently eligible attachments with the plan revision. These
+queries do not modify saved designs.
+
+For salvage and similar conversions, opt into `include_conversions:true` on an
+inventory/rank/site request. Only recovered single-input raw-material recipes
+are included, with recipe provenance in the source breakdown. Converted outputs
+are not additional wild objects: do not add their input and output rows together.
+The acquisition catalog also lists active crafting recipes and their ingredients.
+
+Food/garden scenarios can be queried without editing the UI plan:
+`atlas_companion {game:"subnautica",hours:8,crops:{Melon:4}}`.
+Use the exact TechTypes returned by that tool; the example crop may differ by
+game/import. Optional `packed` quantities use the GUI's meal decay helper. The
+result distinguishes current farm state, hypothetical scenario and known/unknown
+harvest or nutrition values. Existing GUI site comparisons are included with
+running/error state when available.

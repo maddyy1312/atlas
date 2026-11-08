@@ -1,6 +1,6 @@
 //! Bounded access to imported reference data and authored/probabilistic locations.
 use super::*;
-use atlas_core::{biome_at, display_name, expected_candidates};
+use atlas_core::display_name;
 use std::collections::{BTreeSet, BinaryHeap};
 pub const DATASETS: &[(&str, &str)] = &[
     ("encyclopedia", "encyclopedia.json"),
@@ -119,7 +119,7 @@ struct Hit {
 }
 impl PartialEq for Hit {
     fn eq(&self, o: &Self) -> bool {
-        self.distance == o.distance
+        self.cmp(o) == std::cmp::Ordering::Equal
     }
 }
 impl Eq for Hit {}
@@ -130,7 +130,11 @@ impl PartialOrd for Hit {
 }
 impl Ord for Hit {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.distance.total_cmp(&o.distance)
+        self.distance.total_cmp(&o.distance).then_with(|| {
+            self.value["record_id"]
+                .as_str()
+                .cmp(&o.value["record_id"].as_str())
+        })
     }
 }
 fn keep(heap: &mut BinaryHeap<Hit>, value: Value, distance: f32, n: usize) {
@@ -141,21 +145,43 @@ fn keep(heap: &mut BinaryHeap<Hit>, value: Value, distance: f32, n: usize) {
 }
 pub fn locations(app: &DistributionApp, args: &Value) -> Result<Value, String> {
     if app.map_restart {
-        return Err(
-            "The map import changed. Reload Atlas before querying current locations.".into(),
-        );
+        return Err("The map import changed; reload Atlas before querying locations".into());
     }
     let atlas = app
         .atlas
         .as_ref()
         .ok_or("Import and load the 2D map first")?;
     let query = string(args, "query")?.to_lowercase();
-    let near = if args.get("near").is_some() {
-        point(&args["near"])?
-    } else {
-        [0.; 3]
-    };
-    let biome = args["biome"].as_str().unwrap_or("").to_lowercase();
+    let near = args.get("near").map(point).transpose()?.unwrap_or([0.; 3]);
+    let biome = args["biome"].as_str().unwrap_or("");
+    let revision = super::reports::revision(atlas);
+    let mut signature = args.clone();
+    signature.as_object_mut().unwrap().remove("cursor");
+    let signature = super::reports::hash(&signature.to_string());
+    let cursor = args["cursor"]
+        .as_str()
+        .map(|s| serde_json::from_str::<Value>(s).map_err(|_| "Invalid location cursor"))
+        .transpose()?;
+    if cursor
+        .as_ref()
+        .is_some_and(|c| c["revision"] != revision || c["signature"] != signature)
+    {
+        return Err("Cursor is for another query/game/dataset revision; restart pagination".into());
+    }
+    let after = cursor
+        .as_ref()
+        .map(|c| -> Result<(f32, String), String> {
+            let bits = c["distance_bits"]
+                .as_u64()
+                .filter(|n| *n <= u32::MAX as u64)
+                .ok_or("Invalid cursor distance")? as u32;
+            let d = f32::from_bits(bits);
+            if !d.is_finite() {
+                return Err("Invalid cursor distance".into());
+            }
+            Ok((d, string(c, "record_id")?.into()))
+        })
+        .transpose()?;
     let ids: BTreeSet<_> = atlas
         .meta
         .types
@@ -170,77 +196,115 @@ pub fn locations(app: &DistributionApp, args: &Value) -> Result<Value, String> {
         .collect();
     let mut heap = BinaryHeap::new();
     let mut total = 0;
+    let mut remaining = 0;
     let n = limit(args);
+    let mut expected_total = 0.;
     let mut add = |entity: usize,
                    pos: [f32; 3],
-                   kind: &str,
-                   expected: Option<f64>,
+                   fixed: bool,
+                   expected: f64,
                    source: usize,
-                   slot_biome: Option<u32>| {
-        let name = biome_at(&atlas.meta, &atlas.map_biomes, pos[0], pos[2])
-            .and_then(|i| atlas.meta.biomes.get(i))
-            .cloned()
-            .unwrap_or_default();
-        if !biome.is_empty() && !matches_text(&name, &biome) {
+                   spawn: Option<u32>,
+                   layer: usize,
+                   id: String,
+                   probability: Option<f64>,
+                   group: Option<u32>,
+                   slot: Option<usize>| {
+        if !pos.iter().all(|p| p.is_finite()) {
             return;
         }
-        let distance = (0..3).map(|i| (pos[i] - near[i]).powi(2)).sum::<f32>();
+        let depth = (-pos[1]).max(0.) as f64;
+        if args["min_depth"].as_f64().is_some_and(|v| depth < v)
+            || args["max_depth"].as_f64().is_some_and(|v| depth > v)
+        {
+            return;
+        }
+        let region = super::reports::location_region(atlas, pos, layer, spawn);
+        if args["layer"].as_u64().is_some_and(|v| region["layer"] != v) {
+            return;
+        }
+        if !biome.is_empty()
+            && region["region_id"] != biome
+            && !matches_text(region["biome"].as_str().unwrap_or(""), biome)
+            && !matches_text(region["spawn_biome"].as_str().unwrap_or(""), biome)
+        {
+            return;
+        }
         total += 1;
-        if heap.len() == n && heap.peek().is_some_and(|h: &Hit| h.distance <= distance) {
+        expected_total += expected;
+        let distance = (0..3).map(|i| (pos[i] - near[i]).powi(2)).sum::<f32>();
+        if after.as_ref().is_some_and(|(d, k)| {
+            distance.total_cmp(d).then(id.cmp(k)) != std::cmp::Ordering::Greater
+        }) {
             return;
         }
+        remaining += 1;
         let e = &atlas.meta.types[entity];
-        keep(
-            &mut heap,
-            json!({"tech":e.tech,"name":display_name(e),"prefab_id":e.id,"position_xyz":pos,"depth_metres":(-pos[1]).max(0.),"biome":name,"kind":kind,"expected_count":expected,"distance_metres":distance.sqrt(),"source":if kind=="fixed_placement"{"objects.bin"}else{"slots.bin + metadata.json/candidates"},"source_batch":atlas.meta.sources.get(source),"slot_biome":slot_biome}),
-            distance,
-            n,
-        );
+        let mut row = json!({"record_id":id,"tech":e.tech,"name":display_name(e),"prefab_id":e.id,"position_xyz":pos,"depth_metres":depth,"kind":if fixed{"fixed_placement"}else{"possible_spawn_slot"},"fixed_count":if fixed{1}else{0},"expected_count":expected,"selection_probability":probability,"spawn_group_count":group,"slot_index":slot,"distance_metres":distance.sqrt(),"source":if fixed{"objects.bin"}else{"slots.bin + metadata.json/candidates"},"source_batch":atlas.meta.sources.get(source),"slot_biome":spawn,"distance_bits":distance.to_bits()});
+        for (k, v) in region.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        keep(&mut heap, row, distance, n);
     };
-    for o in &atlas.objects {
+    for (i, o) in atlas.objects.iter().enumerate() {
         if ids.contains(&o.entity) {
             add(
                 o.entity,
                 o.position,
-                "fixed_placement",
-                None,
+                true,
+                1.,
                 o.source,
                 None,
-            )
+                *atlas.object_layers.get(i).unwrap_or(&1),
+                format!("object:{i:012}"),
+                None,
+                None,
+                None,
+            );
         }
     }
     if args["include_slots"].as_bool().unwrap_or(true) {
-        let groups: BTreeSet<u32> = atlas
-            .meta
-            .candidates
-            .iter()
-            .filter(|(_, c)| c.iter().any(|c| ids.contains(&c.entity)))
-            .filter_map(|(k, _)| k.parse().ok())
-            .collect();
-        for s in &atlas.slots {
-            if !groups.contains(&s.biome) {
-                continue;
-            }
+        for (i, s) in atlas.slots.iter().enumerate() {
             if let Some(c) = atlas.meta.candidates.get(&s.biome.to_string()) {
-                for (c, expected) in expected_candidates(c, s) {
+                if !c.iter().any(|c| ids.contains(&c.entity)) {
+                    continue;
+                }
+                for (j, (c, p)) in super::reports::probabilities(c, s).into_iter().enumerate() {
                     if ids.contains(&c.entity) {
                         add(
                             c.entity,
                             s.position,
-                            "possible_spawn_slot",
-                            Some(expected),
+                            false,
+                            p * c.count as f64,
                             s.source,
                             Some(s.biome),
-                        )
+                            *atlas.slot_layers.get(i).unwrap_or(&1),
+                            format!("slot:{i:012}:{j:06}"),
+                            Some(p),
+                            Some(c.count),
+                            Some(i),
+                        );
                     }
                 }
             }
         }
     }
     let mut hits = heap.into_vec();
-    hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    hits.sort();
+    let next = if remaining > n {
+        hits.last().map(|h|json!({"revision":revision,"signature":signature,"distance_bits":h.distance.to_bits(),"record_id":h.value["record_id"]}).to_string())
+    } else {
+        None
+    };
+    let rows: Vec<_> = hits
+        .into_iter()
+        .map(|mut h| {
+            h.value.as_object_mut().unwrap().remove("distance_bits");
+            h.value
+        })
+        .collect();
     Ok(
-        json!({"game":game_profile::active().id(),"query":query,"near":near,"total":total,"locations":hits.into_iter().map(|h|h.value).collect::<Vec<_>>(),"limitations":"Static installed-game data. Fixed placements are authored locations, not a check of the player's save. Spawn slots are probabilistic; expected_count is not a guarantee. Coordinates are world XYZ metres."}),
+        json!({"game":game_profile::active().id(),"dataset_revision":revision,"query":query,"near":near,"total":total,"returned":rows.len(),"expected_entity_count_full_query":expected_total,"truncated":remaining>n,"next_cursor":next,"locations":rows,"limitations":"Static installed-game evidence. expected_count is probability times group size, NOT a percentage. Biome attribution is layer-aware raster evidence, not an exact 3D biome probe. Keep query arguments identical when passing a cursor."}),
     )
 }
 pub fn biomes(app: &DistributionApp, args: &Value) -> Result<Value, String> {
@@ -279,7 +343,7 @@ pub fn biomes(app: &DistributionApp, args: &Value) -> Result<Value, String> {
         })
         .collect();
     Ok(
-        json!({"game":game_profile::active().id(),"source":"metadata.json + biomes.bin","biomes":rows,"layers":(0..6).map(|i|atlas.meta.layer_name(i)).collect::<Vec<_>>(),"limitations":"Raster biome boundaries are horizontal samples. Use location/temperature tools and inspect the chosen site; this does not validate base support or collision."}),
+        json!({"game":game_profile::active().id(),"source":"metadata.json + biomes.bin","biomes":rows,"layers":atlas.maps.iter().enumerate().map(|(i,_)|json!({"id":i,"name":atlas.meta.layer_name(i)})).collect::<Vec<_>>(),"regions":atlas.maps.iter().enumerate().flat_map(|(layer,m)|m.names.iter().filter(|name|matches_text(name,&query)).map(move|name|json!({"id":format!("layer{layer}:{}",super::reports::norm(name)),"name":name,"layer":layer,"layer_name":atlas.meta.layer_name(layer),"attribution_method":"layer_region_raster"}))).collect::<Vec<_>>(),"spawn_biomes":atlas.meta.slot_biomes.iter().filter(|(_,name)|matches_text(name,&query)).map(|(id,name)|json!({"id":id,"name":name})).collect::<Vec<_>>(),"limitations":"Raster biome boundaries are horizontal samples. Use location/temperature tools and inspect the chosen site; this does not validate base support or collision."}),
     )
 }
 pub fn crafting(args: &Value) -> Result<Value, String> {
@@ -402,6 +466,17 @@ mod tests {
         let r = records(&v);
         assert_eq!(r[0].0, "entries/0");
         assert_eq!(r[1].0, "names/Peeper");
+    }
+    #[test]
+    fn equidistant_locations_have_stable_record_id_order() {
+        let mut h = BinaryHeap::new();
+        for id in ["slot:3", "object:2", "object:1"] {
+            keep(&mut h, json!({"record_id":id}), 4., 2);
+        }
+        let mut rows = h.into_vec();
+        rows.sort();
+        assert_eq!(rows[0].value["record_id"], "object:1");
+        assert_eq!(rows[1].value["record_id"], "object:2");
     }
     #[test]
     fn nearest_hits_are_bounded_and_sorted() {

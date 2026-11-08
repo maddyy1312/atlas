@@ -12,27 +12,7 @@ fn numeric(v: &Value) -> Option<f64> {
 /// Compatibility path for already imported tech-info tables. Labels are resolved
 /// through the game's localization table, never through English resource guesses.
 pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield> {
-    let resolve = |name: &str| {
-        let name = name.trim();
-        // Deposit TechTypes share localized names with their loose materials.
-        // Prefer a literal TechType; localized resource labels resolve only to
-        // a unique non-deposit item, never the first alphabetical match.
-        if let Some((tech, _)) = names
-            .iter()
-            .find(|(tech, _)| tech.eq_ignore_ascii_case(name))
-        {
-            return Some(tech.clone());
-        }
-        let mut matches = names.iter().filter(|(tech, title)| {
-            !tech.starts_with("Drillable") && title.eq_ignore_ascii_case(name)
-        });
-        let (tech, _) = matches.next()?;
-        if matches.next().is_some() {
-            None
-        } else {
-            Some(tech.clone())
-        }
-    };
+    let resolve = |name: &str| resolve_name(name, names);
     if let Some(parameters) = info["Drop chance parameters"].as_str() {
         let mut remaining = 1.;
         let mut outputs = BTreeMap::new();
@@ -81,6 +61,83 @@ pub fn from_info(info: &Value, names: &BTreeMap<String, String>) -> Option<Yield
         outputs: BTreeMap::from([(tech, expected)]),
     })
 }
+pub fn resolve_name(name: &str, names: &BTreeMap<String, String>) -> Option<String> {
+    let name = name.trim();
+    // Deposit TechTypes share localized names with their loose materials.
+    // Prefer a literal TechType; localized resource labels resolve only to
+    // a unique non-deposit item, never the first alphabetical match.
+    if let Some((tech, _)) = names
+        .iter()
+        .find(|(tech, _)| tech.eq_ignore_ascii_case(name))
+    {
+        return Some(tech.clone());
+    }
+    let mut matches = names
+        .iter()
+        .filter(|(tech, title)| !tech.starts_with("Drillable") && title.eq_ignore_ascii_case(name));
+    let (tech, _) = matches.next()?;
+    if matches.next().is_some() {
+        None
+    } else {
+        Some(tech.clone())
+    }
+}
+
+/// The common GUI/MCP expected-yield boundary. Unknown deposits are not pickups.
+pub fn for_entity(
+    info: &Value,
+    names: &BTreeMap<String, String>,
+    tech: &str,
+    kind: atlas_core::Kind,
+) -> Option<Yield> {
+    // A creature's drop rule describes an event (walking, damage, death), not
+    // a finite guaranteed yield for each initial member of its population.
+    if matches!(kind, atlas_core::Kind::Fauna | atlas_core::Kind::Eggs) {
+        return None;
+    }
+    from_info(info, names).or_else(|| {
+        (kind == atlas_core::Kind::Material && !tech.is_empty() && !tech.starts_with("Drillable"))
+            .then(|| Yield {
+                outputs: BTreeMap::from([(tech.into(), 1.)]),
+            })
+    })
+}
+
+#[cfg(test)]
+mod acquisition_tests {
+    use super::*;
+    #[test]
+    fn missing_deposit_yield_is_not_silently_one_loose_pickup() {
+        let names = BTreeMap::new();
+        assert!(
+            for_entity(
+                &Value::Null,
+                &names,
+                "DrillableCopper",
+                atlas_core::Kind::Material
+            )
+            .is_none()
+        );
+        assert_eq!(
+            for_entity(&Value::Null, &names, "Copper", atlas_core::Kind::Material)
+                .unwrap()
+                .outputs["Copper"],
+            1.
+        );
+        assert!(for_entity(&Value::Null, &names, "Peeper", atlas_core::Kind::Fauna).is_none());
+        let names = BTreeMap::from([("Gold".into(), "Gold".into())]);
+        assert!(
+            for_entity(
+                &serde_json::json!({"Drop chance parameters":"fallback: Gold","Drop rolls":"1"}),
+                &names,
+                "SeaTreader",
+                atlas_core::Kind::Fauna
+            )
+            .is_none()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

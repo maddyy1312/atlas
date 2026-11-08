@@ -18,7 +18,7 @@ mod timeline;
 use crate::companion_data::{Cache, Knowledge, label, pretty};
 use crate::companion_model::{Farm, SharedPlan, Site};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -529,3 +529,59 @@ fn duration(seconds: Option<f64>) -> String {
 #[cfg(test)]
 #[path = "companion/tests.rs"]
 mod tests;
+
+impl Dashboard {
+    pub(crate) fn mcp_state(&mut self, args: &Value, root: &Path) -> Result<Value, String> {
+        if let Some(view) = args["view"].as_str() {
+            self.view = match view {
+                "food" => View::Food,
+                "garden" => View::Garden,
+                "completion" => View::Completion,
+                "sites" => View::Sites,
+                "timeline" => View::Timeline,
+                "resources" => View::Resources,
+                "save-bases" => View::SaveBases,
+                "sharing" => View::Sharing,
+                "blueprints" => View::Blueprints,
+                "fuel" => View::Fuel,
+                _ => return Err("Unknown companion view".into()),
+            };
+        }
+        let guide: Value = std::fs::read(root.join("field-guide.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut scenario = self.farm.clone();
+        if let Some(hours) = args["hours"].as_f64() {
+            scenario.hours = hours;
+        }
+        for (key, target) in [
+            ("crops", &mut scenario.crops),
+            ("packed", &mut scenario.packed),
+        ] {
+            if let Some(value) = args.get(key) {
+                *target = serde_json::from_value(value.clone())
+                    .map_err(|_| "Invalid scenario quantities")?;
+            }
+        }
+        let selected = scenario.crops.keys().chain(scenario.packed.keys());
+        for tech in selected {
+            if !guide["foods"]
+                .as_array()
+                .is_some_and(|foods| foods.iter().any(|f| f["tech"] == *tech))
+            {
+                return Err(format!("Unknown food/crop TechType: {tech}"));
+            }
+        }
+        let food=guide["foods"].as_array().into_iter().flatten().map(|f| {
+            let tech=f["tech"].as_str().unwrap_or("");let growth=f["growth_seconds"].as_f64();let interval=f["fruit_interval"].as_f64();
+            let harvests=crate::companion_model::harvests(growth,interval,scenario.hours);
+            let packed=scenario.packed.get(tech).copied().unwrap_or(0);let plants=scenario.crops.get(tech).copied().unwrap_or(0);
+            let nutrient=|field:&str|crate::companion_model::meal_nutrition(f[field].as_f64(),f["decay_rate"].as_f64(),f["decomposes"].as_bool().unwrap_or(true),self.age*60.,scenario.hours*3600.,packed,guide["survival"]["decay_floor"].as_f64());
+            json!({"tech":f["tech"],"name":f["name"],"harvests_per_plant":harvests,"plants":plants,"harvest_count":f["harvest_count"],"projected_harvest_items":harvests.zip(f["harvest_count"].as_u64()).and_then(|(n,y)|(n as u64).checked_mul(y)?.checked_mul(plants as u64)),"packed":packed,"projected_packed_food":nutrient("food"),"projected_packed_water":nutrient("water"),"food_per_item":f["food"],"water_per_item":f["water"],"growth_seconds":growth,"fruit_interval":interval})
+        }).collect::<Vec<_>>();
+        Ok(
+            json!({"game":crate::game_profile::active().id(),"view":self.view.title(),"sites":self.sites,"site_radius":self.site_radius,"site_comparison":self.comparison,"site_comparison_running":self.site_receiver.is_some(),"site_comparison_error":self.site_error,"current_farm":self.farm,"scenario":scenario,"food_projection_hours":scenario.hours,"garden_projection_hours":self.garden_hours,"food_age_minutes":self.age,"starting_food":self.starting_food,"starting_water":self.starting_water,"foods":food,"survival_rules":guide["survival"],"renewable_rules":guide["resources"],"coverage":guide["coverage"],"limitations":"Same harvest-cycle helper as the GUI; projections assume the supplied growing rules and do not count wild populations. Missing rates stay unknown."}),
+        )
+    }
+}

@@ -2,7 +2,7 @@
 pub mod assets;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Metadata {
     #[serde(default)]
     pub game_id: String,
@@ -31,7 +31,7 @@ impl Metadata {
             .unwrap_or_else(|| LAYER_NAMES.get(index).copied().unwrap_or("Map"))
     }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Entity {
     pub id: String,
     pub name: String,
@@ -112,7 +112,7 @@ pub fn unproject(screen: [f32; 2], center: [f32; 2], scale: f32) -> [f32; 2] {
 /// CSVEntitySpawner.GetPrefabForSlot divides each compatible weight by density,
 /// preserving an empty outcome below total 1 and normalizing above it. All
 /// competitors must be supplied, even if the caller only displays resources.
-pub fn expected_candidates<'a>(
+pub fn spawn_probabilities<'a>(
     candidates: &'a [Candidate],
     slot: &Slot,
 ) -> Vec<(&'a Candidate, f64)> {
@@ -122,21 +122,25 @@ pub fn expected_candidates<'a>(
     let eligible = |c: &&Candidate| {
         c.slot < 32 && slot.mask & (1u32 << c.slot) != 0 && c.weight.is_finite() && c.weight > 0.
     };
-    let sum: f64 = candidates
+    let denominator = candidates
         .iter()
         .filter(eligible)
         .map(|c| c.weight as f64 / slot.density as f64)
-        .sum();
-    let denominator = sum.max(1.);
+        .sum::<f64>()
+        .max(1.);
     candidates
         .iter()
         .filter(eligible)
-        .map(|c| {
-            (
-                c,
-                c.weight as f64 / slot.density as f64 / denominator * c.count as f64,
-            )
-        })
+        .map(|c| (c, c.weight as f64 / slot.density as f64 / denominator))
+        .collect()
+}
+pub fn expected_candidates<'a>(
+    candidates: &'a [Candidate],
+    slot: &Slot,
+) -> Vec<(&'a Candidate, f64)> {
+    spawn_probabilities(candidates, slot)
+        .into_iter()
+        .map(|(c, p)| (c, p * c.count as f64))
         .collect()
 }
 // A slot is a possible spawn: compatibility does not imply the object exists in a save.

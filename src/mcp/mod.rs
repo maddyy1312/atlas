@@ -2,6 +2,7 @@
 mod capture;
 mod protocol;
 mod queries;
+mod reports;
 mod tools;
 mod transport;
 use crate::{app::DistributionApp, game_profile, storage};
@@ -35,6 +36,7 @@ pub struct Application {
     error: Option<String>,
     attempted: bool,
     captures: capture::Captures,
+    reports: reports::Reports,
 }
 impl Application {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -44,12 +46,14 @@ impl Application {
             error: None,
             attempted: false,
             captures: Default::default(),
+            reports: Default::default(),
         }
     }
 }
 impl eframe::App for Application {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.captures.poll(ctx);
+        self.reports.poll(ctx);
         if self.inner.ai_control.enabled && self.service.is_none() && !self.attempted {
             self.attempted = true;
             match transport::Service::start(ctx.clone()) {
@@ -79,6 +83,7 @@ impl eframe::App for Application {
                         &request.method,
                         request.params,
                         &mut self.captures,
+                        &mut self.reports,
                     )
                 };
                 let _ = request.reply.send(result);
