@@ -171,21 +171,3 @@ No game content or decompiled game code is bundled. Imported maps, textures, mod
 Atlas is provided without warranty under its MIT license. Back up your own data. See DISCLAIMER.md and the third-party notices included with the application.
 
 Settings and default data now live in the **Atlas** application-data folder. Close older copies before updating. An existing legacy folder is renamed when no Atlas folder exists; folders are never merged. Custom data locations remain selected. If the old folder cannot be renamed, Atlas keeps using it to preserve access to your data.
-
-### AI control through MCP
-
-Atlas can expose its existing window to an AI client using standard MCP over
-stdio. Enable **Settings → AI control (MCP)** and copy the client configuration
-there. The command is the Atlas executable with `--mcp`; keep Atlas running.
-Reference queries and view controls are available without editing permission.
-Enable **Allow changes** for plans, markers, settings and imports.
-
-Tools cover live status/navigation, imported-data search, resource coordinates,
-biomes and temperature, crafting, import progress/cancellation, event audio,
-renderer snapshots, and base design/validation/edit/save/load/undo. Base edits
-use the same imported rules and material/power calculations as the UI, support
-preview, and reject stale plan revisions. No game data is embedded or uploaded
-by Atlas. MCP also exposes complete asynchronous biome inventories, region-aware
-location pagination, spawn rules, site comparisons, acquisition catalogs,
-abundance rankings, report export, companion scenarios and valid room slots.
-See [MCP usage and limits](docs/MCP.md) for configuration and examples.
