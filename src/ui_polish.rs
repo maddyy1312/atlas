@@ -39,39 +39,27 @@ pub fn stat(ui: &mut egui::Ui, label: &str, value: impl Into<String>, color: Col
     let value = value.into();
     let width = ui.available_width();
     let height = ui.spacing().interact_size.y;
-    // Fixed split of the row: label truncates on the left, value is
-    // right-aligned and truncates rather than leaving the panel.
-    let label_width = (width * 0.45).max(0.);
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, height),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            // Exact rects: a truncating label otherwise expands to fill
-            // all available width and pushes the value out of the panel.
-            ui.allocate_ui_with_layout(
-                egui::vec2(label_width, height),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(label).color(MUTED))
-                            .truncate()
-                            .halign(egui::Align::Min),
-                    );
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2((width - label_width - 8.).max(0.), height),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(value).strong().color(color))
-                            .truncate()
-                            .halign(egui::Align::Max),
-                    );
-                },
-            );
-        },
+    let gap = 8.;
+    // Value is measured and shown in full; the label takes whatever is
+    // left and only truncates when genuinely out of room. (A fixed 45/55
+    // split truncated "Total integrity" beside a short number.)
+    let value_width = (text_width(ui, &value) + 2.).min((width - gap - 40.).max(0.));
+    let label_width = (width - value_width - gap).max(0.);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    paint_truncated(
+        ui,
+        egui::Rect::from_min_size(rect.min, egui::vec2(label_width, height)),
+        RichText::new(label).color(MUTED),
+        false,
+    );
+    paint_truncated(
+        ui,
+        egui::Rect::from_min_size(
+            egui::pos2(rect.right() - value_width, rect.top()),
+            egui::vec2(value_width, height),
+        ),
+        RichText::new(value).strong().color(color),
+        true,
     );
 }
 
@@ -90,12 +78,14 @@ pub fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 /// Paint one line of text inside `rect`, truncating with an ellipsis.
 /// Manual painting: `allocate_ui_at_rect` with a right-to-left layout
 /// does not constrain the child width, so labels escape their rect.
-pub fn paint_truncated(ui: &egui::Ui, rect: egui::Rect, text: &str, color: Color32, right: bool) {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_owned(),
-        egui::TextFormat::simple(font, color),
+pub fn paint_truncated(ui: &egui::Ui, rect: egui::Rect, text: RichText, right: bool) {
+    let color = ui.style().visuals.text_color();
+    let job = egui::WidgetText::from(text).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Style(egui::TextStyle::Body),
+        egui::Align::Center,
     );
+    let mut job = (*job).clone();
     job.wrap.max_width = rect.width().max(0.);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -138,13 +128,7 @@ pub fn bar_row(
     if let Some(label) = label {
         let label_rect =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(label_width, height));
-        paint_truncated(
-            ui,
-            label_rect,
-            label,
-            ui.style().visuals.text_color(),
-            false,
-        );
+        paint_truncated(ui, label_rect, RichText::new(label), false);
         x += label_width + gap;
     }
     let bar_rect = egui::Rect::from_min_size(
@@ -161,13 +145,7 @@ pub fn bar_row(
         egui::pos2(rect.right() - status_width, rect.top()),
         egui::vec2(status_width, height),
     );
-    paint_truncated(
-        ui,
-        status_rect,
-        status,
-        ui.style().visuals.text_color(),
-        true,
-    );
+    paint_truncated(ui, status_rect, RichText::new(status), true);
 }
 
 /// Slider whose rail flexes so rail + value + text fit the available width.
@@ -243,7 +221,11 @@ pub fn sidebar_scroll<R>(
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.spacing_mut().text_edit_width = (width - 24.).max(24.);
             ui.spacing_mut().slider_width = (width - 190.).clamp(32., 160.);
-            content(ui)
+            let result = content(ui);
+            // The floating game switcher overlays the bottom-right; pad
+            // the scroll content so the last rows can scroll clear of it.
+            ui.add_space(crate::game_profile::switcher_clearance());
+            result
         })
         .inner
 }
@@ -309,12 +291,20 @@ pub fn resizable_section<R>(
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.), egui::Sense::drag());
             let hovered = response.hovered() || response.dragged();
+            // This line IS the section separator (callers must not add
+            // ui.separator() between resizable sections): separator
+            // colour/weight normally, accent and thicker on hover/drag.
+            let separator = ui.style().visuals.widgets.noninteractive.bg_stroke;
             ui.painter().line_segment(
                 [
                     egui::pos2(rect.left(), rect.center().y),
                     egui::pos2(rect.right(), rect.center().y),
                 ],
-                egui::Stroke::new(if hovered { 2.5_f32 } else { 1. }, MUTED),
+                if hovered {
+                    egui::Stroke::new(2.5_f32, ACCENT)
+                } else {
+                    separator
+                },
             );
             if hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -380,6 +370,7 @@ mod tests {
                                 10,
                             );
                             card(ui, |ui| {
+                                stat(ui, "Total integrity", "12.34", GREEN);
                                 stat(ui, "Production", "1234.56 /s", GREEN);
                                 stat(ui, "Consumption", "9876.54 /s", GOLD);
                                 stat(ui, "Capacity", "100000 power", ACCENT);
@@ -400,6 +391,15 @@ mod tests {
             &shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "100000 power"
         )));
+        // Label takes the space the measured value leaves: no truncation
+        // beside a short value even in a narrow sidebar.
+        assert!(
+            output.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "Total integrity"
+            )),
+            "label truncated despite room"
+        );
     }
 
     #[test]

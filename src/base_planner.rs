@@ -1133,15 +1133,12 @@ impl Planner {
             80.,
             |ui| self.component_tree(ui),
         );
-        ui.separator();
         crate::ui_polish::resizable_section(ui, "base-interior", "Interior", 220., 80., |ui| {
             self.interior_panel(ui)
         });
-        ui.separator();
         crate::ui_polish::resizable_section(ui, "base-materials", "Materials", 260., 80., |ui| {
             self.materials(ui)
         });
-        ui.separator();
         crate::ui_polish::resizable_section(
             ui,
             "base-structural",
@@ -1192,7 +1189,6 @@ impl Planner {
                 }
             },
         );
-        ui.separator();
         crate::ui_polish::resizable_section(ui, "base-energy", "Energy", 420., 100., |ui| {
             self.dirty |= crate::ui_polish::slider(
                 ui,
