@@ -2,7 +2,7 @@
 use eframe::egui;
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -254,7 +254,7 @@ fn import_queue() -> &'static mpsc::Sender<QueuedImport> {
                 } else {
                     let _ = job.sender.send(Message::Started);
                     job.context.request_repaint();
-                    run_import(job.options, &job.sender)
+                    run_import(job.options, &job.sender, &job.cancelled)
                 };
                 let _ = job.sender.send(Message::Finished(result));
                 job.context.request_repaint();
@@ -402,6 +402,9 @@ impl Setup {
         self.running
     }
     fn start(&mut self, ctx: &egui::Context) {
+        if self.running {
+            return;
+        }
         if matches!(self.mode, ImportMode::Full) && self.setup_maps.is_empty() {
             self.error = Some("Select at least one map import.".into());
             return;
@@ -849,9 +852,34 @@ fn send_script_progress(event: &serde_json::Value, tx: &mpsc::Sender<Message>) -
     true
 }
 
+fn read_lines_lossy<R: Read + Send + 'static>(reader: R) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        loop {
+            let mut bytes = Vec::new();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
+                        bytes.pop();
+                    }
+                    // Invalid UTF-8 must not stop pipe draining: a child
+                    // blocked on a full pipe would hang the import queue.
+                    if tx.send(String::from_utf8_lossy(&bytes).into_owned()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
 fn run_command(
     command: &mut Command,
     tx: &mpsc::Sender<Message>,
+    cancelled: &Arc<AtomicBool>,
 ) -> Result<Vec<serde_json::Value>, String> {
     // Python's Windows locale can be cp1252. Every worker and its children
     // must agree with Rust's UTF-8 JSON/log readers.
@@ -859,6 +887,7 @@ fn run_command(
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8");
     let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -866,58 +895,124 @@ fn run_command(
             format!("Could not start extraction tool: {e}. Check the Python/tool locations.")
         })?;
     let stderr = child.stderr.take().ok_or("Missing stderr pipe")?;
-    let errors = thread::spawn(move || {
-        BufReader::new(stderr)
-            .lines()
-            .map_while(Result::ok)
-            .collect::<Vec<_>>()
-    });
+    let errors_rx = read_lines_lossy(stderr);
     let stdout = child.stdout.take().ok_or("Missing stdout pipe")?;
+    let lines_rx = read_lines_lossy(stdout);
     let mut events = vec![];
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
-            if send_script_progress(&event, tx) {
-                continue;
+    let mut errors: VecDeque<String> = VecDeque::new();
+    let mut stdout_open = true;
+    let mut stderr_open = true;
+    let mut cancel_since: Option<std::time::Instant> = None;
+    let status = loop {
+        let mut progressed = false;
+        while let Ok(line) = lines_rx.try_recv() {
+            progressed = true;
+            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+                if send_script_progress(&event, tx) {
+                    continue;
+                }
+                let message = event
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&line);
+                let _ = tx.send(Message::Log(message.into()));
+                if let Some(progress) = event
+                    .get("progress")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                {
+                    let _ = tx.send(Message::Progress(progress as f32));
+                } else if event
+                    .get("progress")
+                    .is_some_and(serde_json::Value::is_null)
+                {
+                    let _ = tx.send(Message::ProgressUnknown);
+                }
+                // Bound retention: keep the ready event and recent events.
+                if events.len() >= 200
+                    && event.get("event").and_then(|v| v.as_str()) != Some("ready")
+                {
+                    events.remove(0);
+                }
+                events.push(event);
+            } else {
+                let _ = tx.send(Message::Log(line));
             }
-            let message = event
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&line);
-            let _ = tx.send(Message::Log(message.into()));
-            if let Some(progress) = event
-                .get("progress")
-                .and_then(|v| v.as_f64())
-                .filter(|v| v.is_finite())
-            {
-                let _ = tx.send(Message::Progress(progress as f32));
-            } else if event
-                .get("progress")
-                .is_some_and(serde_json::Value::is_null)
-            {
-                let _ = tx.send(Message::ProgressUnknown);
-            }
-            events.push(event);
-        } else {
-            let _ = tx.send(Message::Log(line));
         }
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    let errors = errors.join().unwrap_or_default();
+        while let Ok(line) = errors_rx.try_recv() {
+            progressed = true;
+            if errors.len() >= 200 {
+                errors.pop_front();
+            }
+            errors.push_back(line);
+        }
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => {
+                // Drain whatever the pipes still hold, without blocking on a
+                // grandchild that inherited them.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while std::time::Instant::now() < deadline && (stdout_open || stderr_open) {
+                    match lines_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                        Ok(line) => {
+                            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line)
+                                && !send_script_progress(&event, tx)
+                            {
+                                events.push(event);
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => stdout_open = false,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    match errors_rx.try_recv() {
+                        Ok(line) => {
+                            if errors.len() >= 200 {
+                                errors.pop_front();
+                            }
+                            errors.push_back(line);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => stderr_open = false,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                break status;
+            }
+            None => {
+                if cancelled.load(Ordering::Acquire) {
+                    let since = *cancel_since.get_or_insert_with(std::time::Instant::now);
+                    // The cancel file gives tools a grace period to stop
+                    // cleanly; after that, kill so the queue cannot hang.
+                    if since.elapsed() > std::time::Duration::from_secs(15) {
+                        let _ = child.kill();
+                    }
+                }
+                if !progressed {
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    };
     for line in errors.iter().rev().take(20).rev() {
         let _ = tx.send(Message::Log(line.clone()));
+    }
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Import cancelled. The existing cache, if any, was retained.".into());
     }
     if !status.success() {
         return Err(format!(
             "Import tool stopped ({status}). {}",
             errors
-                .last()
+                .back()
                 .map(String::as_str)
                 .unwrap_or("See the import log for details.")
         ));
     }
     Ok(events)
 }
-fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), String> {
+fn run_import(
+    options: ImportOptions,
+    tx: &mpsc::Sender<Message>,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<(), String> {
     std::fs::create_dir_all(&options.home).map_err(|e| e.to_string())?;
     let cancel = options.cancel_file.clone();
     if cancel.exists() {
@@ -936,9 +1031,11 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
             .arg("-u")
             .arg(&importer)
             .arg("--output")
-            .arg(options.data.clone());
+            .arg(options.data.clone())
+            .arg("--cancel-file")
+            .arg(&cancel);
         profile_arguments(&mut command, request);
-        run_command(&mut command, tx)?;
+        run_command(&mut command, tx, cancelled)?;
         return Ok(());
     }
     let mut command = crate::process::command(&options.python);
@@ -965,7 +1062,7 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
     if !options.dotnet.trim().is_empty() {
         command.arg("--dotnet").arg(&options.dotnet);
     }
-    let events = run_command(&mut command, tx)?;
+    let events = run_command(&mut command, tx, cancelled)?;
     if cancel.exists() {
         return Err("Import cancelled. The existing cache, if any, was retained.".into());
     }
@@ -1040,7 +1137,7 @@ fn run_import(options: ImportOptions, tx: &mpsc::Sender<Message>) -> Result<(), 
     if let ImportMode::Profile(request) = &options.mode {
         profile_arguments(&mut command, request);
     }
-    run_command(&mut command, tx)?;
+    run_command(&mut command, tx, cancelled)?;
     if !options.data.join("manifest.json").is_file() {
         return Err("The importer finished without publishing a complete data manifest.".into());
     }
@@ -1303,7 +1400,7 @@ mod progress_tests {
 print(json.dumps({"event":"script-progress","script_index":2,"script_completed":1,"script_total":3,"script_progress":0.38446601941747577,"script_name":"extract_encyclopedia_prefabs.py","remaining_seconds":38.745381635664884}))
 print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15}))
 "#]);
-        run_command(&mut command, &tx).unwrap();
+        run_command(&mut command, &tx, &Arc::new(AtomicBool::new(false))).unwrap();
         let messages: Vec<_> = rx.try_iter().collect();
         assert!(messages.iter().any(
             |m| matches!(m, Message::Scripts(v) if v["script_index"] == 2 && v["script_total"] == 3)
