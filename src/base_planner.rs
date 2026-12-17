@@ -1125,26 +1125,30 @@ impl Planner {
             .show(ui, |ui| self.categories(ui, &tree, "interior", true));
     }
     fn right(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Base Components")
-            .default_open(true)
-            .show(ui, |ui| self.component_tree(ui));
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-components",
+            "Base Components",
+            260.,
+            80.,
+            |ui| self.component_tree(ui),
+        );
         ui.separator();
-        egui::CollapsingHeader::new("Interior")
-            .default_open(true)
-            .show(ui, |ui| self.interior_panel(ui));
+        crate::ui_polish::resizable_section(ui, "base-interior", "Interior", 220., 80., |ui| {
+            self.interior_panel(ui)
+        });
         ui.separator();
-        egui::CollapsingHeader::new("Materials")
-            .default_open(true)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("base-materials")
-                    .max_height(260.)
-                    .show(ui, |ui| self.materials(ui));
-            });
+        crate::ui_polish::resizable_section(ui, "base-materials", "Materials", 260., 80., |ui| {
+            self.materials(ui)
+        });
         ui.separator();
-        egui::CollapsingHeader::new("Structural Integrity")
-            .default_open(true)
-            .show(ui, |ui| {
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-structural",
+            "Structural Integrity",
+            180.,
+            70.,
+            |ui| {
                 self.dirty |= crate::ui_polish::slider(
                     ui,
                     egui::Slider::new(&mut self.plan.depth, 0.0..=2000.0)
@@ -1186,20 +1190,23 @@ impl Planner {
                 if !summary.integrity_known {
                     ui.weak("Some pieces have no imported integrity rule.");
                 }
-            });
+            },
+        );
         ui.separator();
-        egui::CollapsingHeader::new("Energy")
-            .default_open(true)
-            .show(ui, |ui| {
-                self.dirty |= crate::ui_polish::slider(
-                    ui,
-                    egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"),
-                    8,
-                )
-                .changed();
-                if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
-                    let control_room = self.plan.placements.iter().any(|p| p.tech == "BaseControlRoom");
-                    ui.add_enabled_ui(control_room, |ui| {
+        crate::ui_polish::resizable_section(ui, "base-energy", "Energy", 420., 100., |ui| {
+            self.dirty |= crate::ui_polish::slider(
+                ui,
+                egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"),
+                8,
+            )
+            .changed();
+            if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
+                let control_room = self
+                    .plan
+                    .placements
+                    .iter()
+                    .any(|p| p.tech == "BaseControlRoom");
+                ui.add_enabled_ui(control_room, |ui| {
                         egui::CollapsingHeader::new("Control Room power settings").show(ui, |ui| {
                             ui.weak("Turn room loads off for the power estimate. Generators continue supplying the base.");
                             for index in 0..self.plan.placements.len() {
@@ -1214,111 +1221,123 @@ impl Planner {
                             }
                         });
                     });
-                    if !control_room { ui.weak("Add a Control Room to plan room power settings."); }
+                if !control_room {
+                    ui.weak("Add a Control Room to plan room power settings.");
                 }
-                // Thermal output still depends on the chosen environment;
-                // charging and scanning always use their active consumption.
-                for index in 0..self.plan.placements.len() {
-                    let piece = &self.plan.placements[index];
-                    if crate::base_planner_energy::is_vehicle_charger(&piece.tech) {
-                        let mut capacity = piece.charging_capacity.unwrap_or(0.0);
-                        let changed = ui.push_id((piece.id, "vehicle-capacity"), |ui| {
+            }
+            // Thermal output still depends on the chosen environment;
+            // charging and scanning always use their active consumption.
+            for index in 0..self.plan.placements.len() {
+                let piece = &self.plan.placements[index];
+                if crate::base_planner_energy::is_vehicle_charger(&piece.tech) {
+                    let mut capacity = piece.charging_capacity.unwrap_or(0.0);
+                    let changed = ui
+                        .push_id((piece.id, "vehicle-capacity"), |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("Charging vehicle battery capacity");
-                                ui.add(egui::DragValue::new(&mut capacity).range(0.0..=10_000.0).speed(10.0).suffix(" energy")).changed()
-                            }).inner
-                        }).inner;
-                        if changed {
-                            self.plan.placements[index].charging_capacity = (capacity > 0.0).then_some(capacity);
-                            self.dirty = true;
-                        }
-                    }
-                    let piece = &self.plan.placements[index];
-                    if crate::base_planner_energy::is_thermal(&piece.tech) {
-                        let name = rules::find_piece(&self.data.pieces, &piece.tech)
-                            .map(|p| p.name.as_str())
-                            .unwrap_or(&piece.tech);
-                        let mut temperature = piece.temperature;
-                        let changed = ui
-                            .push_id(piece.id, |ui| {
-                                ui.label(name);
-                                crate::ui_polish::slider(
-                                    ui,
-                                    egui::Slider::new(&mut temperature, 0.0..=200.0)
-                                        .text("Temperature")
-                                        .suffix(" °C"),
-                                    11,
+                                ui.add(
+                                    egui::DragValue::new(&mut capacity)
+                                        .range(0.0..=10_000.0)
+                                        .speed(10.0)
+                                        .suffix(" energy"),
                                 )
                                 .changed()
                             })
-                            .inner;
-                        if changed {
-                            self.plan.placements[index].temperature = temperature;
-                            self.dirty = true;
-                        }
+                            .inner
+                        })
+                        .inner;
+                    if changed {
+                        self.plan.placements[index].charging_capacity =
+                            (capacity > 0.0).then_some(capacity);
+                        self.dirty = true;
                     }
                 }
-                for index in 0..self.plan.attachments.len() {
-                    let piece = &self.plan.attachments[index];
-                    if crate::base_planner_energy::is_thermal(&piece.tech) {
-                        let mut temperature = piece.temperature;
-                        let changed = ui
-                            .push_id(piece.id, |ui| {
-                                crate::ui_polish::slider(
-                                    ui,
-                                    egui::Slider::new(&mut temperature, 0.0..=200.0)
-                                        .text("Thermal plant temperature")
-                                        .suffix(" °C"),
-                                    25,
-                                )
-                                .changed()
-                            })
-                            .inner;
-                        if changed {
-                            self.plan.attachments[index].temperature = temperature;
-                            self.dirty = true;
-                        }
+                let piece = &self.plan.placements[index];
+                if crate::base_planner_energy::is_thermal(&piece.tech) {
+                    let name = rules::find_piece(&self.data.pieces, &piece.tech)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or(&piece.tech);
+                    let mut temperature = piece.temperature;
+                    let changed = ui
+                        .push_id(piece.id, |ui| {
+                            ui.label(name);
+                            crate::ui_polish::slider(
+                                ui,
+                                egui::Slider::new(&mut temperature, 0.0..=200.0)
+                                    .text("Temperature")
+                                    .suffix(" °C"),
+                                11,
+                            )
+                            .changed()
+                        })
+                        .inner;
+                    if changed {
+                        self.plan.placements[index].temperature = temperature;
+                        self.dirty = true;
                     }
                 }
-                let summary = self.summary();
-                crate::ui_polish::card(ui, |ui| {
-                    crate::ui_polish::stat(
-                        ui,
-                        "Production",
-                        format!("{:.2} /s", summary.production),
-                        crate::ui_polish::GREEN,
-                    );
-                    crate::ui_polish::stat(
-                        ui,
-                        "Consumption",
-                        format!("{:.2} /s", summary.consumption),
-                        crate::ui_polish::GOLD,
-                    );
-                    crate::ui_polish::stat(
-                        ui,
-                        "Capacity",
-                        format!("{:.0} power", summary.capacity),
-                        crate::ui_polish::ACCENT,
-                    );
-                    ui.separator();
-                    crate::ui_polish::stat(
-                        ui,
-                        "Balance",
-                        format!("{:+.2} /s", summary.production - summary.consumption),
-                        if summary.production >= summary.consumption {
-                            crate::ui_polish::GREEN
-                        } else {
-                            crate::ui_polish::RED
-                        },
-                    );
-                });
-                let curves = self.power_curves();
-                self.power_simulation
-                    .ui(ui, &crate::planning::load(&self.root, ui.ctx()), &curves);
-                for unknown in summary.unknown {
-                    ui.weak(unknown);
+            }
+            for index in 0..self.plan.attachments.len() {
+                let piece = &self.plan.attachments[index];
+                if crate::base_planner_energy::is_thermal(&piece.tech) {
+                    let mut temperature = piece.temperature;
+                    let changed = ui
+                        .push_id(piece.id, |ui| {
+                            crate::ui_polish::slider(
+                                ui,
+                                egui::Slider::new(&mut temperature, 0.0..=200.0)
+                                    .text("Thermal plant temperature")
+                                    .suffix(" °C"),
+                                25,
+                            )
+                            .changed()
+                        })
+                        .inner;
+                    if changed {
+                        self.plan.attachments[index].temperature = temperature;
+                        self.dirty = true;
+                    }
                 }
+            }
+            let summary = self.summary();
+            crate::ui_polish::card(ui, |ui| {
+                crate::ui_polish::stat(
+                    ui,
+                    "Production",
+                    format!("{:.2} /s", summary.production),
+                    crate::ui_polish::GREEN,
+                );
+                crate::ui_polish::stat(
+                    ui,
+                    "Consumption",
+                    format!("{:.2} /s", summary.consumption),
+                    crate::ui_polish::GOLD,
+                );
+                crate::ui_polish::stat(
+                    ui,
+                    "Capacity",
+                    format!("{:.0} power", summary.capacity),
+                    crate::ui_polish::ACCENT,
+                );
+                ui.separator();
+                crate::ui_polish::stat(
+                    ui,
+                    "Balance",
+                    format!("{:+.2} /s", summary.production - summary.consumption),
+                    if summary.production >= summary.consumption {
+                        crate::ui_polish::GREEN
+                    } else {
+                        crate::ui_polish::RED
+                    },
+                );
             });
+            let curves = self.power_curves();
+            self.power_simulation
+                .ui(ui, &crate::planning::load(&self.root, ui.ctx()), &curves);
+            for unknown in summary.unknown {
+                ui.weak(unknown);
+            }
+        });
     }
     /// Use a face model authored for its parent room (underwater hatch by
     /// default), including the short end wall of a moonpool or large room.
@@ -1799,9 +1818,13 @@ impl Planner {
         ui.separator();
         self.saved_plans_panel(ui);
         ui.separator();
-        egui::CollapsingHeader::new("Catalog")
-            .default_open(true)
-            .show(ui, |ui| {
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-catalog-section",
+            "Catalog",
+            420.,
+            100.,
+            |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search).hint_text("Search base pieces…"),
                 );
@@ -1820,7 +1843,8 @@ impl Planner {
                 egui::ScrollArea::vertical()
                     .id_salt("base-catalog")
                     .show(ui, |ui| self.categories(ui, &tree, "catalog", false));
-            });
+            },
+        );
         import
     }
     fn sidebars(&mut self, ctx: &egui::Context) -> bool {

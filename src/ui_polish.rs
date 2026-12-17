@@ -174,6 +174,65 @@ pub fn bounded_list_scroll<R>(
     area.show(ui, content).inner
 }
 
+/// A collapsible section whose body height the user can drag-resize.
+/// Height persists in egui memory; the body scrolls internally (bounded
+/// both ways, so content can never widen or black out the panel).
+pub fn resizable_section<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    default_height: f32,
+    min_height: f32,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let height_id = ui.make_persistent_id(("resizable-section-height", id));
+    let mut height = ui
+        .ctx()
+        .data_mut(|data| data.get_persisted::<f32>(height_id))
+        .unwrap_or(default_height)
+        .clamp(min_height, 900.);
+    let mut result = None;
+    egui::CollapsingHeader::new(title)
+        .id_salt(("resizable-section", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            result = Some(
+                egui::ScrollArea::both()
+                    .id_salt(("resizable-section-scroll", id))
+                    .auto_shrink([false, false])
+                    .max_width(ui.available_width())
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 14.).max(24.));
+                        ui.set_max_width((ui.available_width() - 14.).max(24.));
+                        content(ui)
+                    })
+                    .inner,
+            );
+            // Drag divider under the body.
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.), egui::Sense::drag());
+            let hovered = response.hovered() || response.dragged();
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left(), rect.center().y),
+                    egui::pos2(rect.right(), rect.center().y),
+                ],
+                egui::Stroke::new(if hovered { 2.5_f32 } else { 1. }, MUTED),
+            );
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if response.dragged() {
+                height = (height + response.drag_delta().y).clamp(min_height, 900.);
+                ui.ctx()
+                    .data_mut(|data| data.insert_persisted(height_id, height));
+            }
+            response.on_hover_text("Drag to resize section");
+        });
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +281,64 @@ mod tests {
             &shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "100000 power"
         )));
+    }
+
+    #[test]
+    fn resizable_section_divider_drag_changes_height() {
+        let ctx = egui::Context::default();
+        let render = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        resizable_section(ui, "test-a", "Section A", 120., 60., |ui| {
+                            for i in 0..40 {
+                                ui.label(format!("row {i}"));
+                            }
+                        });
+                        ui.label("Section B marker");
+                    });
+                },
+            )
+        };
+        let marker_y = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Section B marker" => {
+                        Some(text.pos.y)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let before = marker_y(&render(vec![]));
+        // Divider sits just under the 120px body, below the header.
+        let start = egui::pos2(180., before - 6.);
+        let end = start + egui::vec2(0., 80.);
+        render(vec![egui::Event::PointerMoved(start)]);
+        render(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        render(vec![egui::Event::PointerMoved(end)]);
+        render(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let after = marker_y(&render(vec![]));
+        assert!(after > before + 40., "marker {before} -> {after}");
     }
 }
