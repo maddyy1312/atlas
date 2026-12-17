@@ -540,9 +540,56 @@ def prepare(args, reporter):
         if fallback.is_file():
             schema = fallback
         else:
-            raise SetupError(
-                "Missing prebuilt SchemaProbe.dll. Rebuild the distribution package; end users do not need an SDK."
+            # Source builds have no packaged SchemaProbe; publish it from the
+            # checked-in project using Mono.Cecil from the AssetStudio tools.
+            project = resource_root / "importer/SchemaProbe/SchemaProbe.csproj"
+            cecil = next(asset.parent.rglob("Mono.Cecil.dll"), None)
+            sdk = None
+            for candidate in dict.fromkeys(
+                filter(None, [dotnet, shutil.which("dotnet")])
+            ):
+                try:
+                    sdks = run(
+                        [candidate, "--list-sdks"],
+                        reporter,
+                        cache / "logs/dotnet-sdks.log",
+                        environment(candidate),
+                    )
+                except Exception:
+                    continue
+                if any(
+                    line.split(".")[0].isdigit() and int(line.split(".")[0]) >= 8
+                    for line in sdks.splitlines()
+                    if line.strip()
+                ):
+                    sdk = candidate
+                    break
+            if not project.is_file() or cecil is None or sdk is None:
+                raise SetupError(
+                    "Missing prebuilt SchemaProbe.dll. Source builds need the "
+                    ".NET 8 SDK (https://dotnet.microsoft.com/download/dotnet/8.0) "
+                    "so Atlas can publish importer/SchemaProbe; packaged "
+                    "releases include it prebuilt."
+                )
+            reporter.emit("tools", "Building SchemaProbe from source")
+            run(
+                [
+                    sdk,
+                    "publish",
+                    str(project),
+                    "-c",
+                    "Release",
+                    "-o",
+                    str(fallback.parent),
+                    "-p:MonoCecilPath=" + str(cecil),
+                ],
+                reporter,
+                cache / "logs/build-schema-probe.log",
+                environment(sdk),
             )
+            if not fallback.is_file():
+                raise SetupError("Building SchemaProbe failed: " + str(fallback))
+            schema = fallback
     terrain = (
         Path(args.terrain_probe).expanduser().resolve()
         if getattr(args, "terrain_probe", None)
