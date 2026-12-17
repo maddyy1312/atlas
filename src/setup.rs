@@ -3,8 +3,10 @@
 mod runner;
 use eframe::egui;
 #[cfg(test)]
+use runner::profile_arguments;
+#[cfg(test)]
 use runner::run_command;
-use runner::{ImportMode, ImportOptions, Message, QueuedImport, import_queue, profile_arguments};
+use runner::{ImportMode, ImportOptions, Message, QueuedImport, import_queue};
 #[cfg(test)]
 use std::process::Command;
 use std::{
@@ -872,7 +874,19 @@ impl Setup {
                             ui.weak("Build an optimized 3D viewing mesh. Full-resolution terrain takes longer to extract.");
                         }
                     }
-                    ui.checkbox(&mut self.download,"Download missing extraction tools and prepare a private Python environment (first time: a few hundred MB)");
+                    ui.checkbox(&mut self.download, concat!(
+                        "Download missing extraction tools and prepare a private Python environment (first time: about ",
+                        // AssetStudio + .NET runtime + Python, exact sizes in
+                        // distribution/tool-catalog.json; packages extra.
+                        cfg_select! {
+                            all(target_os = "macos", target_arch = "aarch64") => "69 MB",
+                            target_os = "macos" => "71 MB",
+                            target_os = "windows" => "79 MB",
+                            target_arch = "aarch64" => "81 MB",
+                            _ => "88 MB",
+                        },
+                        " plus Python packages)"
+                    ));
                     ui.collapsing("Tool locations", |ui| {
                         ui.label("Leave AssetStudio and .NET blank to use the private tools cache or an installed runtime.");
                         egui::Grid::new("setup_tools").show(ui,|ui| {
