@@ -731,6 +731,7 @@ pub struct MapTools {
     opacity: f32,
     scanners: Vec<Scanner>,
     target: String,
+    target_search: String,
     texture: Option<egui::TextureHandle>,
     texture_key: String,
     dirty: bool,
@@ -748,6 +749,7 @@ impl Default for MapTools {
             opacity: 0.55,
             scanners: vec![],
             target: String::new(),
+            target_search: String::new(),
             texture: None,
             texture_key: String::new(),
             dirty: true,
@@ -757,6 +759,32 @@ impl Default for MapTools {
         }
     }
 }
+/// Scanner target choices: unique techs, alphabetical by display name,
+/// filtered by a case-insensitive search over name and tech id.
+fn scanner_targets<'a>(
+    techs: impl Iterator<Item = &'a str>,
+    name: impl Fn(&str) -> String,
+    search: &str,
+) -> Vec<(String, String)> {
+    let query = search.trim().to_lowercase();
+    let mut seen = BTreeSet::new();
+    let mut targets: Vec<(String, String)> = techs
+        .filter(|tech| !tech.is_empty() && seen.insert(*tech))
+        .map(|tech| (tech.to_owned(), name(tech)))
+        .filter(|(tech, label)| {
+            query.is_empty()
+                || label.to_lowercase().contains(&query)
+                || tech.to_lowercase().contains(&query)
+        })
+        .collect();
+    targets.sort_by(|a, b| {
+        a.1.to_lowercase()
+            .cmp(&b.1.to_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    targets
+}
+
 impl MapTools {
     pub fn add(&mut self, position: [f32; 3]) {
         self.scanners.push(Scanner {
@@ -775,9 +803,55 @@ impl MapTools {
    ui.checkbox(&mut self.enabled,"Show scanner coverage");if ui.button("Place scanner on map").clicked(){self.placing=true;}
    if self.placing{ui.label("Click a position on the 2D map.");if ui.button("Cancel placement").clicked(){self.placing=false}}
    if ui.button("Remove all scanners").clicked(){self.scanners.clear();self.dirty=true;}
-   egui::ComboBox::from_id_salt("scanner-target").selected_text(if self.target.is_empty(){"Select resource / object"}else{data.name(&self.target)}).show_ui(ui,|ui|{
-    for tech in meta.types.iter().map(|e|&e.tech).filter(|t|!t.is_empty()).collect::<BTreeSet<_>>(){if ui.selectable_value(&mut self.target,tech.clone(),data.name(tech)).changed(){self.dirty=true;}}
-   });
+   // Alphabetical by display name and searchable: the raw tech list is
+   // hundreds of entries in game-data order.
+   let targets = scanner_targets(
+       meta.types.iter().map(|e| e.tech.as_str()),
+       |tech| data.name(tech).to_owned(),
+       &self.target_search,
+   );
+   egui::ComboBox::from_id_salt("scanner-target")
+       .width(ui.available_width())
+       .selected_text(if self.target.is_empty() {
+           "Select resource / object"
+       } else {
+           data.name(&self.target)
+       })
+       .show_ui(ui, |ui| {
+           let search = ui.add(
+               egui::TextEdit::singleline(&mut self.target_search)
+                   .hint_text("Search…")
+                   .desired_width(240.),
+           );
+           if search.changed() {
+               // Keep the popup open while typing.
+               ui.ctx().request_repaint();
+           }
+           // Enter picks the first match.
+           if search.lost_focus()
+               && ui.input(|i| i.key_pressed(egui::Key::Enter))
+               && let Some((tech, _)) = targets.first()
+           {
+               self.target = tech.clone();
+               self.dirty = true;
+               ui.close();
+           }
+           egui::ScrollArea::vertical()
+               .max_height(320.)
+               .show(ui, |ui| {
+                   for (tech, name) in &targets {
+                       if ui
+                           .selectable_value(&mut self.target, tech.clone(), name)
+                           .changed()
+                       {
+                           self.dirty = true;
+                       }
+                   }
+                   if targets.is_empty() {
+                       ui.weak("No matches.");
+                   }
+               });
+       });
    let capacity=data.scanner.upgrade_slots.unwrap_or(0).min(100) as u32;
    if capacity==0{ui.weak("Reimport Planning rules to read upgrade capacity.");}
    let mut remove=None;
@@ -785,18 +859,20 @@ impl MapTools {
     scanner.range=scanner.range.min(capacity);
     ui.horizontal(|ui|{ui.label(format!("Scanner {}",i+1));if ui.small_button("Remove").clicked(){remove=Some(i);}});
     ui.horizontal(|ui|{for axis in 0..3{ui.label(["X","Y","Z"][axis]);self.dirty|=ui.add(egui::DragValue::new(&mut scanner.position[axis]).speed(1.)).changed();}});
-    self.dirty|=ui.add(egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades")).changed();
-    self.dirty|=ui.add(egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades")).changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
+    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades"), 14).changed();
+    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades"), 14).changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
     if let Some((range,seconds))=data.scan_rules(scanner.range,scanner.speed){ui.weak(format!("{range:.0} m range · {seconds:.0}s scan interval"));}
    });}
    if let Some(i)=remove{self.scanners.remove(i);self.dirty=true;}
    ui.label(format!("Expected in coverage: {}", (self.counts.0 as f64 + self.counts.1 + 1e-7).floor() as u64));
-   ui.weak("Estimated across all depths. Actual scanning also depends on loaded objects and scanner compatibility.");
+   ui.weak("Estimate only.").on_hover_text("Across all depths; actual scanning depends on loaded objects and scanner compatibility.");
   });
         egui::CollapsingHeader::new("Temperature").show(ui,|ui|{
-   ui.checkbox(&mut self.temperature,"Temperature overlay");ui.add(egui::Slider::new(&mut self.hour,0.0..=24.).text("Time of day"));ui.add(egui::Slider::new(&mut self.opacity,0.1..=0.9).text("Opacity"));
-   if let Some(a)=data.temperature["noise_amplitude"].as_f64(){ui.weak(format!("Local noise may vary temperature by ±{:.1}°C",a/2.));}
-   ui.weak("Estimated water temperature at this layer's terrain height. Local heat sources and Perlin variation are excluded.");
+   ui.checkbox(&mut self.temperature,"Temperature overlay")
+       .on_hover_text("Estimated water temperature at this layer's terrain height. Local heat sources and Perlin variation are excluded.");
+   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.hour,0.0..=24.).text("Time of day"), 11);
+   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.opacity,0.1..=0.9).text("Opacity"), 7);
+   if let Some(a)=data.temperature["noise_amplitude"].as_f64(){ui.weak(format!("±{:.1}°C local variation",a/2.));}
    if data.temperature["depth"].as_array().is_none_or(|v|v.is_empty()){ui.weak("Environment curves unavailable: showing biome baseline temperature.");}
    ui.horizontal(|ui|{ui.colored_label(Color32::from_rgb(35,95,230),"Cold");ui.label("0°C → 100°C");ui.colored_label(Color32::from_rgb(255,65,20),"Hot");});
   });
@@ -1061,7 +1137,7 @@ impl PowerSimulation {
    let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import Planning rules in Game data.");return};
    let (Some(rise),Some(set))=(data.day["sunrise"].as_f64(),data.day["sunset"].as_f64()) else{ui.weak("Day/night timing unavailable.");return};
    ui.add(egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"));ui.add(egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"));ui.add(egui::Slider::new(&mut self.days,1..=10).text("Game days"));
-   ui.weak("Estimate: smooth sunrise-to-sunset solar profile, constant active loads and fuelled reactors. Each disconnected base is calculated separately. Actual weather, local lighting, relay order and charging completion may change results.");
+   ui.weak("Estimate only.").on_hover_text("Smooth sunrise-to-sunset solar profile, constant loads, fuelled reactors; each disconnected base separately. Weather, lighting and charging order may change results.");
    for (name,dark,light) in networks{
     ui.strong(name);
     let result=forecast(dark.production,(light.production-dark.production).max(0.),dark.consumption,light.capacity,self.initial,self.start/24.,self.days,seconds as f32,rise as f32,set as f32);
@@ -1081,6 +1157,31 @@ impl PowerSimulation {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn scanner_targets_alphabetical_and_searchable() {
+        let names = [
+            ("zinc", "Zinc"),
+            ("titanium", "Titanium"),
+            ("acid", "Acid mushroom"),
+            ("titanium", "Titanium"),
+            ("", ""),
+        ];
+        let name = |tech: &str| {
+            names
+                .iter()
+                .find(|(t, _)| *t == tech)
+                .map_or_else(|| tech.to_owned(), |(_, n)| (*n).to_owned())
+        };
+        let all = scanner_targets(names.iter().map(|(t, _)| *t), &name, "");
+        assert_eq!(
+            all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
+            ["Acid mushroom", "Titanium", "Zinc"]
+        );
+        let found = scanner_targets(names.iter().map(|(t, _)| *t), &name, "TITAN");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "titanium");
+        assert!(scanner_targets(names.iter().map(|(t, _)| *t), &name, "zzz").is_empty());
+    }
     #[test]
     fn typed_imports_preserve_missing_rules_and_unknown_routes() {
         let data: Data = serde_json::from_value(serde_json::json!({
