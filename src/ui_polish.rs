@@ -150,9 +150,9 @@ pub fn bar_row(
 
 /// Slider whose rail flexes so rail + value + text fit the available width.
 pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>, text_chars: usize) -> egui::Response {
-    let reserved = 90. + text_chars as f32 * 7.;
+    let reserved = 64. + text_chars as f32 * 7.5;
     let previous = ui.spacing().slider_width;
-    ui.spacing_mut().slider_width = (ui.available_width() - reserved).clamp(48., 260.);
+    ui.spacing_mut().slider_width = (ui.available_width() - reserved).clamp(48., 640.);
     let response = ui.add(slider);
     ui.spacing_mut().slider_width = previous;
     response
@@ -207,6 +207,18 @@ pub fn sidebar_scroll<R>(
     id: &str,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    sidebar_scroll_pill(ui, id, true, content)
+}
+
+/// `sidebar_scroll` where `pill_overlaps` says whether the floating
+/// game switcher (bottom-right) can cover this panel's last rows.
+/// Left-hand panels pass false: no clearance gap at their bottom.
+pub fn sidebar_scroll_pill<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    pill_overlaps: bool,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let width = ui.available_width();
     egui::ScrollArea::both()
         .id_salt(id)
@@ -214,17 +226,21 @@ pub fn sidebar_scroll<R>(
         .max_width(width)
         .max_height(ui.available_height())
         .show(ui, |ui| {
-            // Pin content to the viewport (minus scrollbar) so rows size to
-            // the panel instead of widening the scroll content frame by frame.
-            ui.set_width((width - 14.).max(24.));
-            ui.set_max_width((width - 14.).max(24.));
+            // Pin content to the viewport so rows size to the panel
+            // instead of widening the scroll content frame by frame.
+            // Full width: separators and bars span the whole column;
+            // the floating scrollbar overlays the right edge.
+            ui.set_width(width.max(24.));
+            ui.set_max_width(width.max(24.));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.spacing_mut().text_edit_width = (width - 24.).max(24.);
-            ui.spacing_mut().slider_width = (width - 190.).clamp(32., 160.);
+            ui.spacing_mut().slider_width = (width - 150.).clamp(32., 640.);
             let result = content(ui);
-            // The floating game switcher overlays the bottom-right; pad
-            // the scroll content so the last rows can scroll clear of it.
-            ui.add_space(crate::game_profile::switcher_clearance());
+            if pill_overlaps {
+                // The floating game switcher overlays the bottom-right;
+                // pad so the last rows can scroll clear of it.
+                ui.add_space(crate::game_profile::switcher_clearance());
+            }
             result
         })
         .inner
@@ -473,6 +489,58 @@ mod tests {
             )),
             "label truncated despite room"
         );
+    }
+
+    #[test]
+    fn divider_spans_column_and_left_sidebar_has_no_pill_gap() {
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 400.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("test-left")
+                        .exact_width(300.)
+                        .show(ctx, |ui| {
+                            sidebar_scroll_pill(ui, "test-left-scroll", false, |ui| {
+                                resizable_section(ui, "test-span", "Section", 60., 40., |ui| {
+                                    ui.label("body");
+                                });
+                                ui.label("last row");
+                            });
+                        });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        // Divider line spans (nearly) the whole 300px column.
+        let widest = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, .. } => Some((points[1].x - points[0].x).abs()),
+                _ => None,
+            })
+            .fold(0f32, f32::max);
+        assert!(widest > 270., "widest line {widest}");
+        // Last row sits near the top: no switcher-clearance gap below it
+        // is not directly observable, but content must not be pushed
+        // down by clearance padding.
+        let last_y = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "last row" => Some(text.pos.y),
+                _ => None,
+            })
+            .unwrap();
+        assert!(last_y < 200., "last row at {last_y}");
     }
 
     #[test]

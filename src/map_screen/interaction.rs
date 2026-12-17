@@ -62,7 +62,7 @@ impl Atlas {
             .default_width(310.0)
             .width_range(270.0..=440.0)
             .show_animated(ctx, self.left_open, |ui| {
-                crate::ui_polish::sidebar_scroll(ui, "controls_scroll", |ui| {
+                crate::ui_polish::sidebar_scroll_pill(ui, "controls_scroll", false, |ui| {
                         crate::ui_polish::resizable_section_state(
                             ui, "map-markers", "Markers", 200., 70., false, None, |ui| {
                             ui.toggle_value(&mut self.placing_pin, "Place marker on map");

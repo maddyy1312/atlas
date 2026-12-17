@@ -168,7 +168,7 @@ impl Dashboard {
             .width_range(175.0..=280.)
             .resizable(true)
             .show(ctx, |ui| {
-                crate::ui_polish::sidebar_scroll(ui, "planning-navigation", |ui| {
+                crate::ui_polish::sidebar_scroll_pill(ui, "planning-navigation", false, |ui| {
                     for title in ["Plan", "Discover", "Library"] {
                         crate::ui_polish::resizable_section_state(
                             ui,

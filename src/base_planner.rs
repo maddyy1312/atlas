@@ -1848,7 +1848,9 @@ impl Planner {
             .default_width(320.)
             .width_range(240.0..=480.0)
             .show(ctx, |ui| {
-                import = crate::ui_polish::sidebar_scroll(ui, "base-left", |ui| self.left(ui));
+                import = crate::ui_polish::sidebar_scroll_pill(ui, "base-left", false, |ui| {
+                    self.left(ui)
+                });
             });
         egui::SidePanel::right("base-requirements")
             .default_width(360.)

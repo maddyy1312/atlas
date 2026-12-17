@@ -1136,7 +1136,7 @@ impl PowerSimulation {
         egui::CollapsingHeader::new("Day/night power simulation").show(ui,|ui|{
    let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import Planning rules in Game data.");return};
    let (Some(rise),Some(set))=(data.day["sunrise"].as_f64(),data.day["sunset"].as_f64()) else{ui.weak("Day/night timing unavailable.");return};
-   ui.add(egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"));ui.add(egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"));ui.add(egui::Slider::new(&mut self.days,1..=10).text("Game days"));
+   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"), 15);crate::ui_polish::slider(ui, egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"), 10);crate::ui_polish::slider(ui, egui::Slider::new(&mut self.days,1..=10).text("Game days"), 9);
    ui.weak("Estimate only.").on_hover_text("Smooth sunrise-to-sunset solar profile, constant loads, fuelled reactors; each disconnected base separately. Weather, lighting and charging order may change results.");
    for (name,dark,light) in networks{
     ui.strong(name);
