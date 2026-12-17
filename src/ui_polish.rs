@@ -254,7 +254,9 @@ pub fn bounded_list_scroll<R>(
 
 /// A collapsible section whose body height the user can drag-resize.
 /// Height persists in egui memory; the body scrolls internally (bounded
-/// both ways, so content can never widen or black out the panel).
+/// both ways, so content can never widen or black out the panel). The
+/// divider under the section is the separator between stacked sections:
+/// callers must not add `ui.separator()` between resizable sections.
 pub fn resizable_section<R>(
     ui: &mut egui::Ui,
     id: &str,
@@ -263,23 +265,59 @@ pub fn resizable_section<R>(
     min_height: f32,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
+    resizable_section_state(
+        ui,
+        id,
+        title,
+        default_height,
+        min_height,
+        true,
+        None,
+        content,
+    )
+    .0
+}
+
+/// `resizable_section` with explicit default/override open state (for
+/// Expand/Collapse-all controls). Returns the body result and whether
+/// the header was clicked this frame.
+#[allow(clippy::too_many_arguments)]
+pub fn resizable_section_state<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    default_height: f32,
+    min_height: f32,
+    default_open: bool,
+    open: Option<bool>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Option<R>, bool) {
     let height_id = ui.make_persistent_id(("resizable-section-height", id));
     let mut height = ui
         .ctx()
         .data_mut(|data| data.get_persisted::<f32>(height_id))
         .unwrap_or(default_height)
         .clamp(min_height, 900.);
+    // Never let a persisted height push following sections off a
+    // non-scrolling panel; the stored height itself is kept.
+    let available = ui.available_height();
+    let shown_height = if available.is_finite() {
+        height.min((available - 64.).max(min_height))
+    } else {
+        height
+    };
     let mut result = None;
-    egui::CollapsingHeader::new(title)
+    let response = egui::CollapsingHeader::new(title)
         .id_salt(("resizable-section", id))
-        .default_open(true)
+        .default_open(default_open)
+        .open(open)
         .show(ui, |ui| {
             result = Some(
                 egui::ScrollArea::both()
                     .id_salt(("resizable-section-scroll", id))
                     .auto_shrink([false, false])
                     .max_width(ui.available_width())
-                    .max_height(height)
+                    .max_height(shown_height)
                     .show(ui, |ui| {
                         ui.set_width((ui.available_width() - 14.).max(24.));
                         ui.set_max_width((ui.available_width() - 14.).max(24.));
@@ -287,36 +325,34 @@ pub fn resizable_section<R>(
                     })
                     .inner,
             );
-            // Drag divider under the body.
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.), egui::Sense::drag());
-            let hovered = response.hovered() || response.dragged();
-            // This line IS the section separator (callers must not add
-            // ui.separator() between resizable sections): separator
-            // colour/weight normally, accent and thicker on hover/drag.
-            let separator = ui.style().visuals.widgets.noninteractive.bg_stroke;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(rect.left(), rect.center().y),
-                    egui::pos2(rect.right(), rect.center().y),
-                ],
-                if hovered {
-                    egui::Stroke::new(2.5_f32, ACCENT)
-                } else {
-                    separator
-                },
-            );
-            if hovered {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            }
-            if response.dragged() {
-                height = (height + response.drag_delta().y).clamp(min_height, 900.);
-                ui.ctx()
-                    .data_mut(|data| data.insert_persisted(height_id, height));
-            }
-            response.on_hover_text("Drag to resize section");
         });
-    result
+    // Drag divider under the section, rendered whether open or closed so
+    // it can serve as the one separator line between stacked sections.
+    let (rect, divider) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.), egui::Sense::drag());
+    let hovered = divider.hovered() || divider.dragged();
+    let separator = ui.style().visuals.widgets.noninteractive.bg_stroke;
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left(), rect.center().y),
+            egui::pos2(rect.right(), rect.center().y),
+        ],
+        if hovered {
+            egui::Stroke::new(2.5_f32, ACCENT)
+        } else {
+            separator
+        },
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if divider.dragged() {
+        height = (height + divider.drag_delta().y).clamp(min_height, 900.);
+        ui.ctx()
+            .data_mut(|data| data.insert_persisted(height_id, height));
+    }
+    divider.on_hover_text("Drag to resize section");
+    (result, response.header_response.clicked())
 }
 
 #[cfg(test)]

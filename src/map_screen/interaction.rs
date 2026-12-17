@@ -62,10 +62,9 @@ impl Atlas {
             .default_width(310.0)
             .width_range(270.0..=440.0)
             .show_animated(ctx, self.left_open, |ui| {
-                egui::ScrollArea::both().auto_shrink([false, false])
-                    .id_salt("controls_scroll")
-                    .show(ui, |ui| {
-                        ui.collapsing("Markers", |ui| {
+                crate::ui_polish::sidebar_scroll(ui, "controls_scroll", |ui| {
+                        crate::ui_polish::resizable_section_state(
+                            ui, "map-markers", "Markers", 200., 70., false, None, |ui| {
                             ui.toggle_value(&mut self.placing_pin, "Place marker on map");
                             let mut remove = None;
                             for (index, pin) in self.pins.iter_mut().enumerate() {
@@ -94,10 +93,10 @@ impl Atlas {
                             if let Some(index) = remove {
                                 self.pins.remove(index);
                             }
-                        });
-                        egui::CollapsingHeader::new("Go to")
-                            .default_open(false)
-                            .show(ui, |ui| {
+                            },
+                        );
+                        crate::ui_polish::resizable_section_state(
+                            ui, "map-goto", "Go to", 90., 60., false, None, |ui| {
                                 ui.label("X / Z");
                                 ui.horizontal(|ui| {
                                     ui.add(egui::DragValue::new(&mut self.goto[0]));
@@ -109,11 +108,10 @@ impl Atlas {
                                     }
                                     if ui.add_enabled(self.goto_marker.is_some(), egui::Button::new("Clear hitmarker")).clicked() { self.goto_marker = None; }
                                 });
-                            });
-                        ui.separator();
-                        egui::CollapsingHeader::new("Map layer")
-                            .default_open(true)
-                            .show(ui, |ui| {
+                            },
+                        );
+                        crate::ui_polish::resizable_section_state(
+                            ui, "map-layer", "Map layer", 380., 100., true, None, |ui| {
                                 let old_layer = self.layer;
                                 let old_mode = self.small_caves;
                                 let old_cave = self.cave_step;
@@ -274,9 +272,10 @@ impl Atlas {
                                     if self.alien_arches_enabled {self.overlays.arch_controls(ui);}
                                     self.overlays.controls(ui);
                                 });
-                            });
-                        ui.separator();
-                        ui.collapsing("Save Data", |ui| {
+                            },
+                        );
+                        crate::ui_polish::resizable_section_state(
+                            ui, "map-save-data", "Save Data", 280., 80., false, None, |ui| {
                             let active = self.save.is_some();
                             if !active { ui.weak("Load a save in the Saves tab to show saved locations."); }
                             ui.add_enabled_ui(active, |ui| {
@@ -325,11 +324,11 @@ impl Atlas {
                                 if let Some(save) = &self.save { saves::coverage_ui(ui, save); }
                                 ui.weak("Loaded types start unchecked. Category controls above also apply.");
                             });
-                        });
+                            },
+                        );
                         self.filter_panel(ui);
-                        egui::CollapsingHeader::new("Objects")
-                            .default_open(true)
-                            .show(ui, |ui| {
+                        crate::ui_polish::resizable_section_state(
+                            ui, "map-objects", "Objects", 480., 120., true, None, |ui| {
                                 if ui.button("Clear selection").clicked() {
                                     self.selected.clear();
                                     self.selected_biome = None;
@@ -344,10 +343,7 @@ impl Atlas {
                                         .desired_width(f32::INFINITY),
                                 );
                                 let query = self.search.to_lowercase();
-                                egui::ScrollArea::both().auto_shrink([false, false])
-                                    .id_salt("object_list")
-                                    .max_height((ui.available_height() - 35.0).clamp(160.0, 520.0))
-                                    .show(ui, |ui| {
+                                {
                                         for category in Kind::ALL {
                                             let matching: Vec<_> = self
                                                 .groups
@@ -399,42 +395,58 @@ impl Atlas {
                                                 ui, category, &rows, &ids, "objects", false,
                                             );
                                         }
-                                    });
+                                }
                                 ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots").small().weak());
                                 ui.collapsing("Unfilled possible slots", |ui| {
                                     ui.add_enabled_ui(self.save.is_some(), |ui| ui.checkbox(&mut self.save_slots, "Show saved slot locations"));
                                     if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", save["slots"].as_array().map_or(0, Vec::len))); }
                                 });
-                            });
-                    });
+                            },
+                        );
+                });
             });
         egui::SidePanel::right("inspector")
             .default_width(330.0)
             .width_range(270.0..=520.0)
             .show_animated(ctx, self.right_open, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt("inspector_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::CollapsingHeader::new("Biome")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                crate::ui_polish::card(ui, |ui| self.biome_panel(ui))
+                crate::ui_polish::sidebar_scroll(ui, "inspector_scroll", |ui| {
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "map-biome",
+                        "Biome",
+                        260.,
+                        80.,
+                        true,
+                        None,
+                        |ui| crate::ui_polish::card(ui, |ui| self.biome_panel(ui)),
+                    );
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "map-object-data",
+                        "Object Data",
+                        380.,
+                        100.,
+                        true,
+                        None,
+                        |ui| {
+                            crate::ui_polish::card(ui, |ui| {
+                                self.details(ui);
+                                if self.pick.is_some() || self.inspect_entity.is_some() {
+                                    ui.separator();
+                                    self.tech_panel(ui);
+                                }
                             });
-                        ui.separator();
-                        egui::CollapsingHeader::new("Object Data")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                crate::ui_polish::card(ui, |ui| {
-                                    self.details(ui);
-                                    if self.pick.is_some() || self.inspect_entity.is_some() {
-                                        ui.separator();
-                                        self.tech_panel(ui);
-                                    }
-                                });
-                            });
-                        ui.separator();
-                        ui.collapsing("Marker colors", |ui| {
+                        },
+                    );
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "map-marker-colors",
+                        "Marker colors",
+                        260.,
+                        80.,
+                        false,
+                        None,
+                        |ui| {
                             for k in Kind::ALL {
                                 ui.colored_label(kind_color(k), k.label());
                             }
@@ -455,22 +467,32 @@ impl Atlas {
                             .small()
                             .weak(),
                         );
-                        });
-                        ui.collapsing("Biome legend", |ui| {
+                        },
+                    );
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "map-biome-legend",
+                        "Biome legend",
+                        300.,
+                        80.,
+                        false,
+                        None,
+                        |ui| {
                             for (i, name) in self.maps[self.layer].names.iter().enumerate() {
                                 ui.colored_label(color(i), name);
                             }
-                        });
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} placements · {} slots",
-                                self.objects.len(),
-                                self.slots.len()
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                    });
+                        },
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} placements · {} slots",
+                            self.objects.len(),
+                            self.slots.len()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                });
             });
         if self.dirty {
             self.refresh();

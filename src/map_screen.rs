@@ -1051,41 +1051,63 @@ impl Atlas {
         });
     }
     pub(crate) fn filter_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Type filters")
-            .id_salt("type_filters")
-            .show(ui, |ui| {
-                ui.label(egui::RichText::new("Match any selected type. None selected shows all.").small().weak());
+        crate::ui_polish::resizable_section_state(
+            ui,
+            "map-type-filters",
+            "Type filters",
+            280.,
+            80.,
+            false,
+            None,
+            |ui| {
+                ui.label(
+                    egui::RichText::new("Match any selected type. None selected shows all.")
+                        .small()
+                        .weak(),
+                );
                 if ui.button("Clear filters").clicked() {
                     self.filters.selected.clear();
                     self.dirty = true;
                     self.inventory_layer = usize::MAX;
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("filter_options")
-                    .max_height(230.0)
-                    .show(ui, |ui| {
-                        for (key, label) in filters::TypeFilters::options() {
-                            let mut checked = self.filters.selected.contains(key);
-                            let help = match key {
-                                "Item" => "An enabled root Pickupable component exists; scripts may currently prevent pickup.",
-                                "Pickupable" => "The enabled root Pickupable component starts with isPickupable set to true.",
-                                "Scannable" => "Has a matching entry in the game's scanner table. Unknown TechTypes are omitted.",
-                                "Interactive" => "Has an enabled component implementing the game's hand interaction interface.",
-                                "Scenery" | "Technical" => "Browsing classification from the game's prefab paths and extracted components.",
-                                _ => "Match this type in the object browser and biome inventory.",
-                            };
-                            if ui.checkbox(&mut checked, label).on_hover_text(help).changed() {
-                                if checked {
-                                    self.filters.selected.insert(key.into());
-                                } else {
-                                    self.filters.selected.remove(key);
-                                }
-                                self.dirty = true;
-                                self.inventory_layer = usize::MAX;
+                {
+                    for (key, label) in filters::TypeFilters::options() {
+                        let mut checked = self.filters.selected.contains(key);
+                        let help = match key {
+                            "Item" => {
+                                "An enabled root Pickupable component exists; scripts may currently prevent pickup."
                             }
+                            "Pickupable" => {
+                                "The enabled root Pickupable component starts with isPickupable set to true."
+                            }
+                            "Scannable" => {
+                                "Has a matching entry in the game's scanner table. Unknown TechTypes are omitted."
+                            }
+                            "Interactive" => {
+                                "Has an enabled component implementing the game's hand interaction interface."
+                            }
+                            "Scenery" | "Technical" => {
+                                "Browsing classification from the game's prefab paths and extracted components."
+                            }
+                            _ => "Match this type in the object browser and biome inventory.",
+                        };
+                        if ui
+                            .checkbox(&mut checked, label)
+                            .on_hover_text(help)
+                            .changed()
+                        {
+                            if checked {
+                                self.filters.selected.insert(key.into());
+                            } else {
+                                self.filters.selected.remove(key);
+                            }
+                            self.dirty = true;
+                            self.inventory_layer = usize::MAX;
                         }
-                    });
-            });
+                    }
+                }
+            },
+        );
     }
     pub(crate) fn biome_panel(&mut self, ui: &mut egui::Ui) {
         let Some(b) = self.selected_biome else {
