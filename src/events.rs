@@ -191,73 +191,69 @@ impl Events {
                     }
                 });
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("events_list_scroll")
-                    .show(ui, |ui| {
-                        if groups.is_empty() {
-                            ui.label("No matching events.");
-                        }
-                        for (category, indices) in &groups {
-                            let open = !self.closed.contains(category);
-                            let response = egui::CollapsingHeader::new(format!(
-                                "{} ({})",
-                                category,
-                                indices.len()
-                            ))
-                            .id_salt(("event_category", category))
-                            .open(Some(open))
-                            .show(ui, |ui| {
-                                for &index in indices {
-                                    let event = &document.events[index];
-                                    ui.horizontal(|ui| {
-                                        let badge = self
-                                            .save
-                                            .as_ref()
-                                            .map(|save| event_badge(save, &event.id));
-                                        let color = badge
-                                            .as_ref()
-                                            .map(|(_, color)| *color)
-                                            .unwrap_or(ui.visuals().text_color());
-                                        let reserved = badge
-                                            .as_ref()
-                                            .map(|(text, _)| {
-                                                ui.painter()
-                                                    .layout_no_wrap(
-                                                        text.clone(),
-                                                        egui::TextStyle::Small.resolve(ui.style()),
-                                                        color,
-                                                    )
-                                                    .size()
-                                                    .x
-                                                    + 12.0
-                                            })
-                                            .unwrap_or(0.0);
-                                        let width = (ui.available_width() - reserved).max(32.0);
-                                        let response = event_row(
-                                            ui,
-                                            width,
-                                            self.selected == Some(index),
-                                            &event.title,
-                                            color,
-                                        );
-                                        if response.on_hover_text(&event.title).clicked() {
-                                            self.selected = Some(index);
-                                        }
-                                        if let Some((badge, color)) = badge {
-                                            crate::ui_polish::badge(ui, &badge, color);
-                                        }
+                crate::ui_polish::bounded_list_scroll(ui, "events_list_scroll", None, |ui| {
+                    if groups.is_empty() {
+                        ui.label("No matching events.");
+                    }
+                    for (category, indices) in &groups {
+                        let open = !self.closed.contains(category);
+                        let response = egui::CollapsingHeader::new(format!(
+                            "{} ({})",
+                            category,
+                            indices.len()
+                        ))
+                        .id_salt(("event_category", category))
+                        .open(Some(open))
+                        .show(ui, |ui| {
+                            for &index in indices {
+                                let event = &document.events[index];
+                                ui.horizontal(|ui| {
+                                    let badge =
+                                        self.save.as_ref().map(|save| event_badge(save, &event.id));
+                                    let color = badge
+                                        .as_ref()
+                                        .map(|(_, color)| *color)
+                                        .unwrap_or(ui.visuals().text_color());
+                                    let badge_text_width = badge.as_ref().map(|(text, _)| {
+                                        ui.painter()
+                                            .layout_no_wrap(
+                                                text.clone(),
+                                                egui::TextStyle::Small.resolve(ui.style()),
+                                                color,
+                                            )
+                                            .size()
+                                            .x
                                     });
-                                }
-                            });
-                            if response.header_response.clicked() {
-                                if open {
-                                    self.closed.insert(category.clone());
-                                } else {
-                                    self.closed.remove(category);
-                                }
+                                    let width = event_row_width(
+                                        ui.available_width(),
+                                        badge_text_width,
+                                        ui.spacing().item_spacing.x,
+                                    );
+                                    let response = event_row(
+                                        ui,
+                                        width,
+                                        self.selected == Some(index),
+                                        &event.title,
+                                        color,
+                                    );
+                                    if response.on_hover_text(&event.title).clicked() {
+                                        self.selected = Some(index);
+                                    }
+                                    if let Some((badge, color)) = badge {
+                                        crate::ui_polish::badge(ui, &badge, color);
+                                    }
+                                });
+                            }
+                        });
+                        if response.header_response.clicked() {
+                            if open {
+                                self.closed.insert(category.clone());
+                            } else {
+                                self.closed.remove(category);
                             }
                         }
-                    });
+                    }
+                });
             });
         if self.playing_entry != self.selected {
             self.player.stop();
@@ -416,6 +412,18 @@ impl Events {
         }
         import
     }
+}
+/// Width left for the title button beside an optional status badge.
+/// The badge frame padding and the row item spacing must both be reserved:
+/// under-reserving overflows the row, and an overflowing row inside the
+/// sidebar scroll area expands the resizable panel frame, which egui
+/// stores and re-applies wider on the next frame until the detail panel
+/// is squeezed off-screen.
+fn event_row_width(available: f32, badge_text_width: Option<f32>, item_spacing: f32) -> f32 {
+    let reserved = badge_text_width
+        .map(|text| text + crate::ui_polish::BADGE_HORIZONTAL_PADDING + item_spacing)
+        .unwrap_or(0.0);
+    (available - reserved).max(32.0)
 }
 /// Keep a full-width click target while the trailing spacer anchors text left.
 fn event_row(
@@ -641,6 +649,62 @@ mod tests {
         assert!((positions[0] - positions[1]).abs() < 0.1);
         assert!(positions[0] < bounds[0].left() + 15.0);
         assert!(bounds.iter().all(|rect| rect.width() >= 299.0));
+    }
+
+    #[test]
+    fn long_event_names_with_badges_do_not_expand_sidebar_over_detail() {
+        // Regression: badge rows overflowed the sidebar by the badge padding
+        // plus item spacing, the panel frame expanded to the content width,
+        // and egui stored that wider rect for the next frame, pushing the
+        // detail panel off-screen (black) within a few frames.
+        assert_eq!(
+            event_row_width(306.0, Some(53.2), 8.0),
+            306.0 - 53.2 - 14.0 - 8.0
+        );
+        assert_eq!(event_row_width(306.0, None, 8.0), 306.0);
+        assert_eq!(event_row_width(40.0, Some(100.0), 8.0), 32.0);
+        let mut app = Events::new(PathBuf::from("/no-events"));
+        let mut events = String::new();
+        for i in 0..30 {
+            events.push_str(&format!(
+                r#"{{"id":"e{i}","title":"A very long event name number {i} that keeps going and going with lots of words","category":"Radio messages and story events","message":"hello"}},"#
+            ));
+        }
+        events.pop();
+        app.document = Some(
+            serde_json::from_str(&format!(r#"{{"schema_version":1,"events":[{events}]}}"#))
+                .unwrap(),
+        );
+        app.error = None;
+        app.selected = Some(0);
+        // A loaded save adds a status badge beside every name.
+        app.save = Some(std::sync::Arc::new(serde_json::json!({})));
+        let ctx = egui::Context::default();
+        for _ in 0..5 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 750.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.ui(ctx);
+                },
+            );
+            let detail_x = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "hello" => Some(text.pos.x),
+                    _ => None,
+                })
+                .expect("detail message is rendered");
+            // Sidebar is 340 wide by default; detail must stay beside it,
+            // not drift right frame after frame.
+            assert!(detail_x < 420.0, "detail panel pushed to x={detail_x}");
+        }
     }
     #[test]
     fn message_paragraphs_are_left_aligned() {

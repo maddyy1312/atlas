@@ -20,10 +20,15 @@ pub fn card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R
     ui.add_space(8.);
     result
 }
+/// Total horizontal padding a badge adds around its text.
+pub const BADGE_HORIZONTAL_PADDING: f32 = 14.0;
 pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.12))
-        .inner_margin(egui::Margin::symmetric(7, 3))
+        .inner_margin(egui::Margin::symmetric(
+            (BADGE_HORIZONTAL_PADDING / 2.0) as i8,
+            3,
+        ))
         .corner_radius(4.)
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().strong().color(color));
@@ -100,4 +105,26 @@ pub fn sidebar_scroll<R>(
             content(ui)
         })
         .inner
+}
+
+/// A list scroll area whose viewport cannot be widened by its contents.
+/// A vertical-only ScrollArea reports its content width as its minimum
+/// width; inside a resizable SidePanel that lets one overflowing row expand
+/// the panel frame, which egui stores and re-applies wider next frame,
+/// squeezing the central panel. Scrolling both ways caps the viewport at
+/// the available width and leaves any overflow reachable instead.
+pub fn bounded_list_scroll<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    max_height: Option<f32>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let mut area = egui::ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .max_width(ui.available_width());
+    if let Some(max_height) = max_height {
+        area = area.max_height(max_height);
+    }
+    area.show(ui, content).inner
 }
