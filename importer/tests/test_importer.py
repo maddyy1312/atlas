@@ -275,22 +275,24 @@ class ParallelStageTests(unittest.TestCase):
         return imp
 
     def test_parallel_stages_overlap_with_separate_logs(self):
-        import time
+        import threading
 
         with tempfile.TemporaryDirectory() as temp:
             imp = self.importer(Path(temp))
             seen = {}
+            # All three stages must be running at once to pass the barrier;
+            # serial execution would time out with BrokenBarrierError. This
+            # proves overlap without a flaky wall-clock threshold.
+            barrier = threading.Barrier(3)
 
             def make(name):
                 def run():
                     seen[name] = (imp.stage, imp.log.name)
-                    time.sleep(0.3)
+                    barrier.wait(timeout=30)
 
                 return run
 
-            started = time.monotonic()
             imp.parallel_stages([(n, make(n)) for n in ("a", "b", "c")])
-            self.assertLess(time.monotonic() - started, 0.8)
             self.assertEqual(
                 seen,
                 {

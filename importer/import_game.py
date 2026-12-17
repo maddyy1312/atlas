@@ -2653,7 +2653,9 @@ class Importer:
                 errors.append(error)
                 self._abort.set()
 
-        workers = min(4, len(stages), max(1, (os.cpu_count() or 2) // 2))
+        # Stages mostly wait on subprocesses, so thread count need not
+        # track CPU count; cpu//2 serialised stages on small CI runners.
+        workers = min(4, len(stages))
         try:
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=workers
