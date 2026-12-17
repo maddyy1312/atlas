@@ -2,7 +2,7 @@
 
 Atlas is an unofficial Subnautica companion featuring an **Interactive Map**, **Detailed Encyclopedia**, **Base Planning**, a **Raw Materials and Crafting Calculator**, and **Save Data Importing**.
 
-**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero is not supported. Atlas reads your game and save files without changing them.
+**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero is supported for the 2D map, encyclopedia, crafting, base planning, events and companion tools. Atlas reads your game and save files without changing them.
 
 - **Interactive Map:** explore surface and cave layers, find objects and possible spawn locations, add markers, and export maps.
 - **Detailed Encyclopedia:** browse PDA entries and images, game-reference information, statistics, and unlock requirements.
@@ -42,6 +42,17 @@ xattr -dr com.apple.quarantine "/Applications/Atlas.app"
 ```
 
 Then open Atlas again. If it is elsewhere, replace the path with its actual location. This removes the downloaded-file quarantine flag for that copy of Atlas; it does not sign or notarize it.
+
+### What import executes
+
+Atlas does not change your game or save files, but importing is not purely
+passive reading. SchemaProbe reads game metadata without executing game code.
+Full-terrain import, however, loads game assemblies in the TerrainProbe helper
+and calls the game's own voxel mesher in-process, so game static constructors
+can run. Event-audio import loads the game's native FMOD library. Treat a
+modded or untrusted game installation as code execution during import, and only
+import from an installation you trust. Downloaded extraction tools are pinned
+by version and checksum before they are run.
 
 ## Using Atlas
 
