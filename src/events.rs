@@ -51,9 +51,16 @@ pub struct Events {
     closed: HashSet<String>,
     player: crate::audio::Player,
     playing_entry: Option<usize>,
+    loaded: bool,
 }
 impl Events {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_loading(data_dir, true)
+    }
+    pub fn new_lazy(data_dir: PathBuf) -> Self {
+        Self::with_loading(data_dir, false)
+    }
+    fn with_loading(data_dir: PathBuf, load: bool) -> Self {
         let mut result = Self {
             data_dir,
             save: None,
@@ -65,11 +72,23 @@ impl Events {
             closed: HashSet::new(),
             player: Default::default(),
             playing_entry: None,
+            loaded: false,
         };
-        result.reload();
+        if load {
+            result.reload();
+        }
         result
     }
+    pub fn ensure_loaded(&mut self) {
+        if !self.loaded {
+            self.reload();
+        }
+    }
+    pub fn invalidate(&mut self) {
+        self.loaded = false;
+    }
     pub fn select_entry(&mut self, id: &str) -> bool {
+        self.ensure_loaded();
         let selected = self
             .document
             .as_ref()
@@ -82,6 +101,7 @@ impl Events {
         }
     }
     pub(crate) fn mcp_audio(&mut self, id: Option<&str>, index: usize) -> Result<(), String> {
+        self.ensure_loaded();
         self.stop_audio();
         if let Some(id) = id {
             let row = self
@@ -105,6 +125,7 @@ impl Events {
         self.playing_entry = None;
     }
     pub fn reload(&mut self) {
+        self.loaded = true;
         self.stop_audio();
         self.selected = None;
         match load_document(&self.data_dir) {
@@ -120,6 +141,7 @@ impl Events {
     }
     /// Returns true when the user requests extraction from their installation.
     pub fn ui(&mut self, ctx: &egui::Context) -> bool {
+        self.ensure_loaded();
         let Some(document) = &self.document else {
             let mut import = false;
             egui::CentralPanel::default().show(ctx, |ui| {

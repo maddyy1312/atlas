@@ -70,6 +70,7 @@ pub struct Crafting {
     totals: bool,
     categories: bool,
     icons: crate::icon_cache::Cache,
+    loaded: bool,
 }
 impl Crafting {
     /// Resolve crafted food/equipment to gatherable ingredient TechTypes for map links.
@@ -106,6 +107,12 @@ impl Crafting {
         out
     }
     pub fn new(data_dir: PathBuf, state_dir: PathBuf) -> Self {
+        Self::with_loading(data_dir, state_dir, true)
+    }
+    pub fn new_lazy(data_dir: PathBuf, state_dir: PathBuf) -> Self {
+        Self::with_loading(data_dir, state_dir, false)
+    }
+    fn with_loading(data_dir: PathBuf, state_dir: PathBuf, load: bool) -> Self {
         let state_file = state_dir.join("crafting.json");
         let plan = std::fs::read(&state_file)
             .ok()
@@ -138,8 +145,11 @@ impl Crafting {
             totals: false,
             categories: true,
             icons: Default::default(),
+            loaded: false,
         };
-        app.reload();
+        if load {
+            app.reload();
+        }
         app
     }
     #[cfg(all(debug_assertions, feature = "game-data-tests"))]
@@ -153,7 +163,16 @@ impl Crafting {
             self.plan.selected.entry(item.id.clone()).or_insert(1);
         }
     }
+    pub fn ensure_loaded(&mut self) {
+        if !self.loaded {
+            self.reload();
+        }
+    }
+    pub fn invalidate(&mut self) {
+        self.loaded = false;
+    }
     pub fn reload(&mut self) {
+        self.loaded = true;
         self.icons.clear();
         self.stock_key = (0, false, false);
         self.stock_source = None;
@@ -182,6 +201,7 @@ impl Crafting {
         &mut self,
         selected: std::collections::BTreeMap<String, u64>,
     ) -> Result<(), String> {
+        self.ensure_loaded();
         if selected.len() > 100 || selected.values().any(|n| *n == 0 || *n > 100000) {
             return Err("Use at most 100 recipe IDs with quantities 1–100000".into());
         }
@@ -403,6 +423,7 @@ impl Crafting {
         }
     }
     pub fn ui(&mut self, ctx: &egui::Context) -> bool {
+        self.ensure_loaded();
         if self.error.is_some() {
             let mut import = false;
             egui::CentralPanel::default().show(ctx, |ui| {

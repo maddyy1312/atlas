@@ -721,13 +721,14 @@ fn execute(
             }
             markers(app)
         }
-        "atlas_base_catalog" => Ok(app.base_planner.mcp_catalog(
+        "atlas_base_catalog" => { app.base_planner.ensure_loaded(); Ok(app.base_planner.mcp_catalog(
             args["query"].as_str().unwrap_or(""),
             args["offset"].as_u64().unwrap_or(0) as usize,
             limit(args),
-        )),
-        "atlas_base_state" => Ok(app.base_planner.mcp_state()),
+        )) }
+        "atlas_base_state" => { app.base_planner.ensure_loaded(); Ok(app.base_planner.mcp_state()) }
         "atlas_base_apply" => {
+            app.base_planner.ensure_loaded();
             expected_game(args)?;
             let apply = args["apply"].as_bool().unwrap_or(false);
             let result = app.base_planner.mcp_apply(
@@ -742,6 +743,7 @@ fn execute(
             Ok(result)
         }
         "atlas_base_edit" => {
+            app.base_planner.ensure_loaded();
             expected_game(args)?;
             let apply = args["apply"].as_bool().unwrap_or(false);
             let result = app.base_planner.mcp_edit(
@@ -755,8 +757,9 @@ fn execute(
             }
             Ok(result)
         }
-        "atlas_base_library" => Ok(app.base_planner.mcp_library()),
+        "atlas_base_library" => { app.base_planner.ensure_loaded(); Ok(app.base_planner.mcp_library()) }
         "atlas_base_load" => {
+            app.base_planner.ensure_loaded();
             expected_game(args)?;
             let apply = args["apply"].as_bool().unwrap_or(false);
             let result = app.base_planner.mcp_load(
@@ -771,16 +774,18 @@ fn execute(
             Ok(result)
         }
         "atlas_base_save" => {
+            app.base_planner.ensure_loaded();
             if args["expected_revision"] != app.base_planner.mcp_state()["revision"] {
                 return Err("Base changed; read atlas_base_state before saving".into());
             }
             app.base_planner.mcp_save(string(args, "name")?)
         }
-        "atlas_base_history" => app.base_planner.mcp_history(
+        "atlas_base_history" => { app.base_planner.ensure_loaded(); app.base_planner.mcp_history(
             args["direction"] == "redo",
             string(args, "expected_revision")?,
-        ),
+        ) }
         "atlas_base_view" => {
+            app.base_planner.ensure_loaded();
             expected_game(args)?;
             let result = app.base_planner.mcp_view(args)?;
             app.show_setup = false;

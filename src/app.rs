@@ -146,6 +146,7 @@ impl DistributionApp {
                         };
                         let mut selected = select(&targets);
                         if selected.is_empty() {
+                            self.crafting.ensure_loaded();
                             targets = self.crafting.map_ingredients(&tech);
                             selected = select(&targets);
                         }
@@ -202,22 +203,25 @@ impl DistributionApp {
             serde_json::from_value(preferences["unfinished"].clone()).unwrap_or_default();
         configure_reading_text(ctx, text_size);
         let data = storage::data_dir();
-        let profile_error = std::fs::read(data.join("manifest.json"))
+        // Read and parse the manifest once, with a size cap; it is small
+        // metadata, never a dataset.
+        let manifest = std::fs::metadata(data.join("manifest.json"))
             .ok()
-            .and_then(|bytes| {
+            .filter(|meta| meta.len() <= 4 * 1024 * 1024)
+            .and_then(|_| std::fs::read(data.join("manifest.json")).ok())
+            .map(|bytes| {
                 serde_json::from_slice::<serde_json::Value>(&bytes)
                     .map_err(|e| e.to_string())
                     .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
-                    .err()
             });
+        let profile_error = manifest
+            .as_ref()
+            .and_then(|result| result.as_ref().err().cloned());
         let (mut atlas, mut error) =
             if data.join("manifest.json").is_file() && data.join("metadata.json").is_file() {
-                match std::fs::read(data.join("manifest.json"))
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| {
-                        serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string())
-                    })
-                    .and_then(|m| game_profile::validate_manifest(&m, game_profile::active()))
+                match manifest
+                    .clone()
+                    .unwrap_or_else(|| Err("Manifest is missing or too large".into()))
                     .and_then(|_| assets::load_directory(&data))
                 {
                     Ok(()) => (Some(Atlas::from_context(ctx)), None),
@@ -272,12 +276,12 @@ impl DistributionApp {
             ai_control_status: String::new(),
             atlas,
             map3d: map3d::Viewer::new(selected_root),
-            encyclopedia: encyclopedia::Encyclopedia::new(data.clone()),
-            crafting: crafting::Crafting::new(data.clone(), game_profile::state_dir()),
+            encyclopedia: encyclopedia::Encyclopedia::new_lazy(data.clone()),
+            crafting: crafting::Crafting::new_lazy(data.clone(), game_profile::state_dir()),
             planning_tools: Default::default(),
             companion: Default::default(),
-            base_planner: base_planner::Planner::new(data.clone(), game_profile::state_dir()),
-            events: events::Events::new(data),
+            base_planner: base_planner::Planner::new_lazy(data.clone(), game_profile::state_dir()),
+            events: events::Events::new_lazy(data),
             text_size,
             marker_scale,
             display: serde_json::from_value(preferences["display"].clone()).unwrap_or_default(),
@@ -436,10 +440,11 @@ impl DistributionApp {
             atlas.aurora_models = Default::default();
             atlas.base_models = Default::default();
         }
-        self.encyclopedia.reload();
-        self.crafting.reload();
-        self.base_planner.reload();
-        self.events.reload();
+        // Tabs reload lazily on next visit instead of all reloading here.
+        self.encyclopedia.invalidate();
+        self.crafting.invalidate();
+        self.base_planner.invalidate();
+        self.events.invalidate();
         if let Some(atlas) = &mut self.atlas
             && let Ok(bytes) = std::fs::read(storage::data_dir().join("tech-info.json"))
             && let Ok(info) = serde_json::from_slice(&bytes)
@@ -941,6 +946,9 @@ impl eframe::App for DistributionApp {
                     self.companion.view,
                     companion::View::Blueprints | companion::View::Fuel
                 ) {
+                    if self.companion.view == companion::View::Sharing {
+                        self.base_planner.ensure_loaded();
+                    }
                     let share = (self.companion.view == companion::View::Sharing).then(|| {
                         companion::ShareInput {
                             base: self.base_planner.share_plan(),
@@ -956,6 +964,7 @@ impl eframe::App for DistributionApp {
                         self.companion_action(action);
                     }
                 } else {
+                    self.base_planner.ensure_loaded();
                     let base_load = self.base_planner.summary().consumption;
                     if let Some(action) = self.planning_tools.ui(
                         ctx,

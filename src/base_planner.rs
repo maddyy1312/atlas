@@ -113,9 +113,16 @@ pub struct Planner {
     library: saves::Library,
     history: edit::History,
     derived: std::cell::RefCell<DerivedCache>,
+    loaded: bool,
 }
 impl Planner {
     pub fn new(root: PathBuf, state_dir: PathBuf) -> Self {
+        Self::with_loading(root, state_dir, true)
+    }
+    pub fn new_lazy(root: PathBuf, state_dir: PathBuf) -> Self {
+        Self::with_loading(root, state_dir, false)
+    }
+    fn with_loading(root: PathBuf, state_dir: PathBuf, load: bool) -> Self {
         // Plans remain in memory until the user explicitly saves one.
         let plan = Plan {
             daylight: 1.,
@@ -162,8 +169,11 @@ impl Planner {
             library: saves::Library::new(state_dir.join("base-plans")),
             history: edit::History::default(),
             derived: Default::default(),
+            loaded: false,
         };
-        app.reload();
+        if load {
+            app.reload();
+        }
         app
     }
     pub fn checkpoint_workspace(&self) -> Result<(), String> {
@@ -174,7 +184,16 @@ impl Planner {
             crate::persistence::save(&self.workspace_path, &(&self.plan, self.next_id));
         }
     }
+    pub fn ensure_loaded(&mut self) {
+        if !self.loaded {
+            self.reload();
+        }
+    }
+    pub fn invalidate(&mut self) {
+        self.loaded = false;
+    }
     pub fn reload(&mut self) {
+        self.loaded = true;
         *self.derived.borrow_mut() = DerivedCache::default();
         self.icons.clear();
         self.material_key = None;
@@ -546,6 +565,7 @@ impl Planner {
         serde_json::to_value(plan).map_err(|e| e.to_string())
     }
     pub fn load_shared(&mut self, value: serde_json::Value, replace: bool) -> Result<(), String> {
+        self.ensure_loaded();
         let checked = self.check_shared(&value)?;
         if !replace
             && self.plan.placements.len()
@@ -1813,6 +1833,7 @@ impl Planner {
         import
     }
     pub fn ui(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+        self.ensure_loaded();
         // Undo runs before taking the frame snapshot, so it never records itself.
         self.history_shortcuts(ctx);
         let before = self.plan.clone();

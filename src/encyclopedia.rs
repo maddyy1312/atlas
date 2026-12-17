@@ -86,9 +86,17 @@ pub struct Encyclopedia {
     zoom: f32,
     fit: bool,
     details_status: Option<String>,
+    loaded: bool,
 }
 impl Encyclopedia {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_loading(data_dir, true)
+    }
+    /// Constructor for app startup: defer reading the dataset until first use.
+    pub fn new_lazy(data_dir: PathBuf) -> Self {
+        Self::with_loading(data_dir, false)
+    }
+    fn with_loading(data_dir: PathBuf, load: bool) -> Self {
         let mut result = Self {
             data_dir,
             save: None,
@@ -111,11 +119,23 @@ impl Encyclopedia {
             zoom: 1.0,
             fit: true,
             details_status: None,
+            loaded: false,
         };
-        result.reload();
+        if load {
+            result.reload();
+        }
         result
     }
+    pub fn ensure_loaded(&mut self) {
+        if !self.loaded {
+            self.reload();
+        }
+    }
+    pub fn invalidate(&mut self) {
+        self.loaded = false;
+    }
     pub fn select_entry(&mut self, id: &str) -> bool {
+        self.ensure_loaded();
         let selected = self.entries.iter().position(|e| e.id == id);
         if selected.is_none() {
             return false;
@@ -132,6 +152,7 @@ impl Encyclopedia {
         self.player.stop();
     }
     pub fn reload(&mut self) {
+        self.loaded = true;
         self.player.stop();
         self.audio = load_entry_audio(&self.data_dir);
         self.entries.clear();
@@ -214,6 +235,7 @@ impl Encyclopedia {
         ctx: &egui::Context,
         _gl: Option<&std::sync::Arc<eframe::glow::Context>>,
     ) -> bool {
+        self.ensure_loaded();
         let mut import = false;
         if let Some(error) = &self.error {
             egui::CentralPanel::default().show(ctx, |ui| {
