@@ -1145,13 +1145,14 @@ impl Planner {
         egui::CollapsingHeader::new("Structural Integrity")
             .default_open(true)
             .show(ui, |ui| {
-                self.dirty |= ui
-                    .add(
-                        egui::Slider::new(&mut self.plan.depth, 0.0..=2000.0)
-                            .text("Base depth")
-                            .suffix(" m"),
-                    )
-                    .changed();
+                self.dirty |= crate::ui_polish::slider(
+                    ui,
+                    egui::Slider::new(&mut self.plan.depth, 0.0..=2000.0)
+                        .text("Base depth")
+                        .suffix(" m"),
+                    10,
+                )
+                .changed();
                 let summary = self.summary();
                 crate::ui_polish::card(ui, |ui| {
                     crate::ui_polish::stat(
@@ -1190,9 +1191,12 @@ impl Planner {
         egui::CollapsingHeader::new("Energy")
             .default_open(true)
             .show(ui, |ui| {
-                self.dirty |= ui
-                    .add(egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"))
-                    .changed();
+                self.dirty |= crate::ui_polish::slider(
+                    ui,
+                    egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"),
+                    8,
+                )
+                .changed();
                 if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
                     let control_room = self.plan.placements.iter().any(|p| p.tech == "BaseControlRoom");
                     ui.add_enabled_ui(control_room, |ui| {
@@ -1238,10 +1242,12 @@ impl Planner {
                         let changed = ui
                             .push_id(piece.id, |ui| {
                                 ui.label(name);
-                                ui.add(
+                                crate::ui_polish::slider(
+                                    ui,
                                     egui::Slider::new(&mut temperature, 0.0..=200.0)
                                         .text("Temperature")
                                         .suffix(" °C"),
+                                    11,
                                 )
                                 .changed()
                             })
@@ -1258,10 +1264,12 @@ impl Planner {
                         let mut temperature = piece.temperature;
                         let changed = ui
                             .push_id(piece.id, |ui| {
-                                ui.add(
+                                crate::ui_polish::slider(
+                                    ui,
                                     egui::Slider::new(&mut temperature, 0.0..=200.0)
                                         .text("Thermal plant temperature")
                                         .suffix(" °C"),
+                                    25,
                                 )
                                 .changed()
                             })

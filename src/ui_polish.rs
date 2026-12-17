@@ -12,7 +12,8 @@ pub fn card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R
         .inner_margin(12.)
         .corner_radius(6.)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            // Frame margins sit outside this width; leave room for them.
+            ui.set_width((ui.available_width() - 24.).max(0.));
             ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
             content(ui)
         })
@@ -35,12 +36,52 @@ pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
         });
 }
 pub fn stat(ui: &mut egui::Ui, label: &str, value: impl Into<String>, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(MUTED));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(value.into()).strong().color(color));
-        });
-    });
+    let value = value.into();
+    let width = ui.available_width();
+    let height = ui.spacing().interact_size.y;
+    // Fixed split of the row: label truncates on the left, value is
+    // right-aligned and truncates rather than leaving the panel.
+    let label_width = (width * 0.45).max(0.);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            // Exact rects: a truncating label otherwise expands to fill
+            // all available width and pushes the value out of the panel.
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(label).color(MUTED))
+                            .truncate()
+                            .halign(egui::Align::Min),
+                    );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2((width - label_width - 8.).max(0.), height),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(value).strong().color(color))
+                            .truncate()
+                            .halign(egui::Align::Max),
+                    );
+                },
+            );
+        },
+    );
+}
+/// Slider whose rail flexes so rail + value + text fit the available width.
+pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>, text_chars: usize) -> egui::Response {
+    let reserved = 90. + text_chars as f32 * 7.;
+    let previous = ui.spacing().slider_width;
+    ui.spacing_mut().slider_width = (ui.available_width() - reserved).clamp(48., 260.);
+    let response = ui.add(slider);
+    ui.spacing_mut().slider_width = previous;
+    response
 }
 pub fn section(ui: &mut egui::Ui, title: &str, body: &str) {
     if body.trim().is_empty() {
@@ -99,9 +140,13 @@ pub fn sidebar_scroll<R>(
         .max_width(width)
         .max_height(ui.available_height())
         .show(ui, |ui| {
+            // Pin content to the viewport (minus scrollbar) so rows size to
+            // the panel instead of widening the scroll content frame by frame.
+            ui.set_width((width - 14.).max(24.));
+            ui.set_max_width((width - 14.).max(24.));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.spacing_mut().text_edit_width = (width - 24.).max(24.);
-            ui.spacing_mut().slider_width = (width - 110.).clamp(32., 160.);
+            ui.spacing_mut().slider_width = (width - 190.).clamp(32., 160.);
             content(ui)
         })
         .inner
@@ -127,4 +172,55 @@ pub fn bounded_list_scroll<R>(
         area = area.max_height(max_height);
     }
     area.show(ui, content).inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stat_and_slider_fit_narrow_sidebar() {
+        let ctx = egui::Context::default();
+        let mut depth = 0f32;
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(280., 300.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        sidebar_scroll(ui, "test-sidebar", |ui| {
+                            slider(
+                                ui,
+                                egui::Slider::new(&mut depth, 0.0..=2000.0)
+                                    .text("Base depth")
+                                    .suffix(" m"),
+                                10,
+                            );
+                            card(ui, |ui| {
+                                stat(ui, "Production", "1234.56 /s", GREEN);
+                                stat(ui, "Consumption", "9876.54 /s", GOLD);
+                                stat(ui, "Capacity", "100000 power", ACCENT);
+                            });
+                        });
+                    });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                let right = text.pos.x + text.galley.size().x;
+                assert!(right <= 281., "{:?} extends to {right}", text.galley.text());
+            }
+        }
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "100000 power"
+        )));
+    }
 }

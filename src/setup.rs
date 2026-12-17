@@ -728,7 +728,10 @@ impl Setup {
         }
         for (label, _, fraction) in &active {
             ui.horizontal(|ui| {
-                ui.add_sized([230., 18.], egui::Label::new(label.as_str()).truncate());
+                ui.add_sized(
+                    [230f32.min(ui.available_width() * 0.4), 18.],
+                    egui::Label::new(label.as_str()).truncate(),
+                );
                 ui.add(
                     egui::ProgressBar::new(*fraction)
                         .show_percentage()
@@ -806,7 +809,7 @@ impl Setup {
             // from the per-step bars above.
             ui.horizontal(|ui| {
                 ui.add_sized(
-                    [230., 18.],
+                    [230f32.min(ui.available_width() * 0.4), 18.],
                     egui::Label::new("Current operation").truncate(),
                 );
                 let bar = if self.progress.is_finite() {
@@ -908,7 +911,7 @@ impl Setup {
                 ui.label(format!("{} installation", crate::game_profile::active().label()));
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width(650.0).hint_text(egui::RichText::new("Game installation folder or game application").color(egui::Color32::from_rgb(144, 164, 176))));
+                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width((ui.available_width() - 110.).clamp(120., 650.)).hint_text(egui::RichText::new("Game installation folder or game application").color(egui::Color32::from_rgb(144, 164, 176))));
                         if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
                             thread::spawn(move || {let _=tx.send(Message::Folder(crate::dialogs::pick(crate::dialogs::Kind::GameFolder).ok().flatten()));ctx.request_repaint();});
@@ -922,7 +925,7 @@ impl Setup {
                             ui.label(heading);
                             for option in crate::map_imports::options().into_iter().filter(|o| o.source == source) {
                                 ui.horizontal(|ui| {
-                                    ui.add_sized([180., 22.], egui::Label::new(&option.label));
+                                    ui.add_sized([180f32.min(ui.available_width() * 0.4), 22.], egui::Label::new(&option.label).truncate());
                                     let mut mesh = self.setup_maps.contains(&option.id);
                                     if ui.checkbox(&mut mesh, "Mesh").changed() {
                                         if mesh { self.setup_maps.insert(option.id.clone()); }
