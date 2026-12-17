@@ -501,10 +501,35 @@ def prepare(args, reporter):
         "build_small_caves",
         "build_view_mesh",
     ]:
-        if not (rasterizers / (name + suffix)).is_file():
+        helper = rasterizers / (name + suffix)
+        if helper.is_file():
+            continue
+        # Source builds (cargo build) have no packaged bin/ helpers; compile
+        # them from the checked-in C++ sources when running from a checkout.
+        source = resource_root / "tools" / (name + ".cpp")
+        compiler = (
+            shutil.which("clang++")
+            or shutil.which("g++")
+            or shutil.which("c++")
+            or shutil.which("cl")
+        )
+        if not source.is_file() or not compiler:
             raise SetupError(
-                "Missing packaged terrain helper: " + str(rasterizers / (name + suffix))
+                "Missing packaged terrain helper: "
+                + str(helper)
+                + ". Source builds need a C++17 compiler (Xcode Command Line "
+                "Tools on macOS) so Atlas can build the helpers from tools/."
             )
+        reporter.emit("tools", "Building terrain helper " + name + " from source")
+        rasterizers.mkdir(parents=True, exist_ok=True)
+        if Path(compiler).stem.lower() == "cl":
+            command = [compiler, "/nologo", "/std:c++17", "/O2", "/EHsc",
+                       str(source), "/Fe:" + str(helper)]
+        else:
+            command = [compiler, "-O3", "-std=c++17", str(source), "-o", str(helper)]
+        run(command, reporter, cache / ("logs/build-" + name + ".log"))
+        if not helper.is_file():
+            raise SetupError("Building terrain helper failed: " + str(helper))
     schema = (
         Path(args.schema_probe).expanduser().resolve()
         if args.schema_probe
