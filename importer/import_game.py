@@ -1518,6 +1518,24 @@ class Importer:
             if entries is None and data.is_dir()
             else {}
         )
+        if entries is not None:
+            # Staged/published files may share inodes with data entries via
+            # hardlinks; break links so in-place rewrites cannot corrupt the
+            # live dataset or the section cache.
+            for entry in entries:
+                path = data / entry
+                files = (
+                    [p for p in path.rglob("*") if p.is_file()]
+                    if path.is_dir()
+                    else [path]
+                    if path.is_file()
+                    else []
+                )
+                for file in files:
+                    if file.stat().st_nlink > 1:
+                        staging = file.with_name(file.name + ".unlink-" + uuid.uuid4().hex)
+                        shutil.copy2(file, staging)
+                        staging.replace(file)
         run()
         if entries is not None:
             changed = [entry for entry in entries if (data / entry).exists()]
@@ -2760,7 +2778,7 @@ class Importer:
         validate_reference_data(self.build / "data")
         self.check_cancel()
         self.step("Activating local data cache")
-        self.publish(counts)
+        self.publish(counts, validated=True)
         emit(
             event="complete",
             stage="Complete",
@@ -3034,7 +3052,7 @@ class Importer:
         )
         self.tool("extract_routes_placement.py", "--game", self.game)
 
-    def publish(self, counts):
+    def publish(self, counts, validated=False):
         self.finalising("Copying completed datasets", 0.0)
         ready = self.output.parent / (self.output.name + ".ready-" + uuid.uuid4().hex)
         ready.mkdir()
@@ -3058,6 +3076,7 @@ class Importer:
             "event-audio",
         ]
         names = [name for name in names if (self.build / "data" / name).exists()]
+        known = {}
         for index, name in enumerate(names):
 
             def copied(fraction, detail):
@@ -3067,14 +3086,22 @@ class Importer:
                     0.4 * (index + fraction) / max(1, len(names)),
                 )
 
-            sections.copy_progress(self.build / "data" / name, ready / name, copied)
+            copied_hashes = sections.copy_progress(
+                self.build / "data" / name, ready / name, copied
+            )
+            for relative, entry in copied_hashes.items():
+                key = name if relative == name else name + "/" + relative
+                known[key] = entry
         self.finalising("Calculating file checksums", 0.4)
 
         def hashed(fraction, name):
             self.check_cancel()
             self.finalising("Checking " + name, 0.4 + 0.35 * fraction)
 
-        files = sections.staged_hashes(ready, self.output, {}, hashed)
+        previous = sections.read(self.output, "manifest.json", {}) or {}
+        files = sections.staged_hashes(
+            ready, self.output, previous.get("files", {}), hashed, known=known
+        )
         manifest = {
             "schema_version": SCHEMA_VERSION,
             "created_unix": int(time.time()),
@@ -3104,7 +3131,10 @@ class Importer:
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
         self.finalising("Validating imported data", 0.75)
-        validate_data(ready)
+        # execute() already validated this exact tree; hardlinked staging
+        # cannot differ, so only terrain colours (not covered there) recheck.
+        if not validated:
+            validate_data(ready)
         if (ready / "terrain-colours").is_dir():
             validate_terrain_colours(ready)
         self.activate(ready)

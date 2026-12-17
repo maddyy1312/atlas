@@ -302,3 +302,33 @@ class MeasuredPublicationTests(unittest.TestCase):
             self.assertEqual(hashed[-1], 1.0)
             self.assertEqual(copied, sorted(copied))
             self.assertEqual(hashed, sorted(hashed))
+
+
+class LinkPublicationTests(unittest.TestCase):
+    def test_copy_progress_links_and_staged_hashes_reuses_known(self):
+        import hashlib, os
+
+        with tempfile.TemporaryDirectory() as t:
+            source = Path(t) / "source"
+            (source / "sub").mkdir(parents=True)
+            (source / "sub/a.bin").write_bytes(b"alpha")
+            (source / "b.bin").write_bytes(b"beta")
+            ready = Path(t) / "ready"
+            hashes = sections.copy_progress(source, ready, lambda f, n: None)
+            # Same filesystem: files are hardlinked, nothing copied/hashed.
+            self.assertEqual(hashes, {})
+            self.assertEqual(
+                os.stat(source / "b.bin").st_ino, os.stat(ready / "b.bin").st_ino
+            )
+            known = {
+                "b.bin": {
+                    "bytes": 4,
+                    "sha256": hashlib.sha256(b"beta").hexdigest(),
+                }
+            }
+            result = sections.staged_hashes(ready, Path(t) / "none", {}, known=known)
+            self.assertEqual(result["b.bin"], known["b.bin"])
+            self.assertEqual(
+                result["sub/a.bin"]["sha256"], hashlib.sha256(b"alpha").hexdigest()
+            )
+            self.assertEqual(list(result), sorted(result))

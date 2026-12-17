@@ -130,10 +130,16 @@ def clone_unchanged(source, destination, progress=None):
     shutil.copytree(source, destination, copy_function=link)
 
 
-def staged_hashes(ready, source, previous, progress=None):
-    """Stream checksums; reuse unchanged inodes and report bytes actually checked."""
-    import hashlib, time
+def staged_hashes(ready, source, previous, progress=None, known=None):
+    """Stream checksums; reuse unchanged inodes and report bytes checked.
 
+    ``known`` carries hashes computed while copying (keyed by ready-relative
+    path). Remaining files hash in parallel; hashlib releases the GIL on
+    large blocks, and results are assembled in sorted path order.
+    """
+    import concurrent.futures, hashlib, threading, time
+
+    known = known or {}
     paths = [
         p
         for p in sorted(ready.rglob("*"))
@@ -144,6 +150,7 @@ def staged_hashes(ready, source, previous, progress=None):
     total = sum(p.stat().st_size for p in paths)
     done = 0
     last = 0.0
+    lock = threading.Lock()
     result = {}
 
     def report(name, force=False):
@@ -152,36 +159,61 @@ def staged_hashes(ready, source, previous, progress=None):
             progress(done / max(1, total), name)
             last = time.monotonic()
 
+    def hash_file(path):
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                digest.update(block)
+        return digest.hexdigest()
+
+    pending = []
     for path in paths:
         name = path.relative_to(ready).as_posix()
-        old = source / name
         stat = path.stat()
         entry = previous.get(name)
+        old = source / name
         same = (
             old.is_file()
             and old.stat().st_ino == stat.st_ino
             and old.stat().st_dev == stat.st_dev
         )
-        if same and entry and entry.get("bytes") == stat.st_size:
+        if name in known and known[name].get("bytes") == stat.st_size:
+            result[name] = known[name]
+            done += stat.st_size
+        elif same and entry and entry.get("bytes") == stat.st_size:
             result[name] = entry
             done += stat.st_size
         else:
-            digest = hashlib.sha256()
-            with path.open("rb") as stream:
-                while block := stream.read(1024 * 1024):
-                    digest.update(block)
-                    done += len(block)
-                    report(name)
-            result[name] = {"bytes": stat.st_size, "sha256": digest.hexdigest()}
+            pending.append((name, path, stat.st_size))
         report(name)
+    if pending:
+        workers = min(4, len(pending))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(hash_file, path): (name, size)
+                for name, path, size in pending
+            }
+            for future in concurrent.futures.as_completed(futures):
+                name, size = futures[future]
+                result[name] = {"bytes": size, "sha256": future.result()}
+                with lock:
+                    done += size
+                    report(name)
     if progress:
         progress(1.0, "Checksums complete")
-    return result
+    return {name: result[name] for name in sorted(result)}
 
 
 def copy_progress(source, target, progress):
-    """Copy a staged dataset with byte progress, including large individual files."""
-    import shutil, time
+    """Stage a dataset, hardlinking where possible.
+
+    Files that cannot be linked (cross-device) are copied and hashed during
+    the copy. Returns {target-relative path: {"bytes", "sha256"}} for copied
+    files so finalisation does not read them again. Linked files share an
+    inode with the build tree; callers that later rewrite staged data must
+    unlink before writing (see Importer.cached_stage).
+    """
+    import hashlib, os, shutil, time
 
     paths = (
         [p for p in source.rglob("*") if p.is_file()] if source.is_dir() else [source]
@@ -189,21 +221,39 @@ def copy_progress(source, target, progress):
     total = sum(p.stat().st_size for p in paths)
     done = 0
     last = 0.0
+    hashes = {}
     if source.is_dir():
         target.mkdir(parents=True, exist_ok=True)
+        for folder in source.rglob("*"):
+            if folder.is_dir():
+                (target / folder.relative_to(source)).mkdir(
+                    parents=True, exist_ok=True
+                )
     for path in paths:
         destination = target / path.relative_to(source) if source.is_dir() else target
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("rb") as reader, destination.open("wb") as writer:
-            while block := reader.read(1024 * 1024):
-                writer.write(block)
-                done += len(block)
-                if time.monotonic() - last >= 0.5:
-                    progress(done / max(1, total), path.name)
-                    last = time.monotonic()
-        shutil.copystat(path, destination)
+        size = path.stat().st_size
+        try:
+            os.link(path, destination)
+        except OSError:
+            digest = hashlib.sha256()
+            with path.open("rb") as reader, destination.open("wb") as writer:
+                while block := reader.read(1024 * 1024):
+                    writer.write(block)
+                    digest.update(block)
+            shutil.copystat(path, destination)
+            key = (
+                destination.relative_to(target).as_posix()
+                if source.is_dir()
+                else destination.name
+            )
+            hashes[key] = {"bytes": size, "sha256": digest.hexdigest()}
+        done += size
+        if time.monotonic() - last >= 0.5:
+            progress(done / max(1, total), path.name)
+            last = time.monotonic()
     progress(1.0, source.name)
-
+    return hashes
 
 def cleanup_import_work(scratch, build):
     """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
