@@ -302,64 +302,63 @@ impl Encyclopedia {
                 let pda_matches = &matches.pda;
                 let reference_matches = &matches.reference;
                 let max_height = (ui.available_height() * 0.6).max(100.0);
-                egui::CollapsingHeader::new("PDA Entries")
-                    .id_salt("encyclopedia_pda_panel")
-                    .default_open(true)
-                    .open(panel_open)
-                    .show(ui, |ui| {
-                        egui::ScrollArea::both()
-                            .auto_shrink([false, false])
-                            .id_salt("encyclopedia_tree_scroll")
-                            .max_height(max_height)
-                            .show(ui, |ui| {
-                                if !pda_matches.iter().any(|m| *m) {
-                                    ui.weak("No matching PDA entries.");
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "encyclopedia-pda",
+                    "PDA Entries",
+                    max_height,
+                    100.,
+                    true,
+                    panel_open,
+                    |ui| {
+                        if !pda_matches.iter().any(|m| *m) {
+                            ui.weak("No matching PDA entries.");
+                        }
+                        tree_ui(
+                            ui,
+                            &self.tree,
+                            &self.entries,
+                            pda_matches,
+                            &mut self.open,
+                            &mut self.selected,
+                            self.save.as_deref(),
+                        );
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "encyclopedia-reference",
+                    "Game Reference",
+                    360.,
+                    100.,
+                    false,
+                    panel_open,
+                    |ui| {
+                        if !reference_matches.iter().any(|m| *m) {
+                            ui.weak("No matching game reference entries.");
+                        }
+                        for node in &self.tree {
+                            let nodes = match node {
+                                Node::Category { name, children, .. }
+                                    if name.eq_ignore_ascii_case("Game reference") =>
+                                {
+                                    children.as_slice()
                                 }
-                                tree_ui(
-                                    ui,
-                                    &self.tree,
-                                    &self.entries,
-                                    pda_matches,
-                                    &mut self.open,
-                                    &mut self.selected,
-                                    self.save.as_deref(),
-                                );
-                            });
-                    });
-                ui.separator();
-                egui::CollapsingHeader::new("Game Reference")
-                    .id_salt("encyclopedia_reference_panel")
-                    .default_open(false)
-                    .open(panel_open)
-                    .show(ui, |ui| {
-                        egui::ScrollArea::both()
-                            .auto_shrink([false, false])
-                            .id_salt("encyclopedia_reference_scroll")
-                            .show(ui, |ui| {
-                                if !reference_matches.iter().any(|m| *m) {
-                                    ui.weak("No matching game reference entries.");
-                                }
-                                for node in &self.tree {
-                                    let nodes = match node {
-                                        Node::Category { name, children, .. }
-                                            if name.eq_ignore_ascii_case("Game reference") =>
-                                        {
-                                            children.as_slice()
-                                        }
-                                        _ => std::slice::from_ref(node),
-                                    };
-                                    tree_ui(
-                                        ui,
-                                        nodes,
-                                        &self.entries,
-                                        reference_matches,
-                                        &mut self.open,
-                                        &mut self.selected,
-                                        self.save.as_deref(),
-                                    );
-                                }
-                            });
-                    });
+                                _ => std::slice::from_ref(node),
+                            };
+                            tree_ui(
+                                ui,
+                                nodes,
+                                &self.entries,
+                                reference_matches,
+                                &mut self.open,
+                                &mut self.selected,
+                                self.save.as_deref(),
+                            );
+                        }
+                    },
+                );
+                ui.add_space(crate::game_profile::switcher_clearance());
             });
         if self.selected != previous_selection {
             self.player.stop();
