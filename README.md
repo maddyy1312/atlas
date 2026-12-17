@@ -1,184 +1,108 @@
-# Atlas
+<p align="center">
+  <img src="assets/atlas-icon.png" alt="Atlas icon" width="96">
+</p>
 
-Atlas is an unofficial Subnautica companion featuring an **Interactive Map**, **Detailed Encyclopedia**, **Base Planning**, a **Raw Materials and Crafting Calculator**, and **Save Data Importing**.
+<h1 align="center">Atlas</h1>
 
-**No Subnautica content is included.** You must own and install the original game, then import its data into Atlas. Below Zero is supported for the 2D map, encyclopedia, crafting, base planning, events and companion tools. Below Zero saves, the 3D world map and Map Object Renders are not enabled. Atlas reads your game and save files without changing them.
+<p align="center">
+  An unofficial companion app for Subnautica and Below Zero.
+</p>
 
-- **Interactive Map:** explore surface and cave layers, find objects and possible spawn locations, add markers, and export maps.
-- **Detailed Encyclopedia:** browse PDA entries and images, game-reference information, statistics, and unlock requirements.
-- **Base Planning:** plan bases in 3D, connect rooms, add components, and track materials, structural integrity, and power. Save whole plans or individual bases and estimate power storage over day/night cycles.
-- **Raw Materials and Crafting Calculator:** select multiple items and quantities, expand recipes down to raw materials, and follow synchronized checklists. Optionally subtract supplies from an imported save.
-- **Tools:** plan meals and crops, track completion, compare base sites, follow story progression, look up resource renewal, plan blueprint unlocks and calculate reactor fuel. Share base designs in one `.atlasplan` file.
-- **Saved bases:** bring supported base rooms and fittings from a save into the Base Planner. A preview lists any pieces that cannot be reconstructed.
-- **Save Data Importing:** view saved objects, inventories, player locations, and progression alongside the imported game information. Saves are read-only.
+Atlas is a map, encyclopedia, crafting calculator, base planner and a few smaller tools, all built from data imported out of your own game installation. No game content is included: you need to own and install the game, then let Atlas import from it. Atlas reads your game and save files; it does not change them.
 
-## Download and set up
+Below Zero works for the 2D map, encyclopedia, crafting, base planning, events and tools. Below Zero saves, the 3D map and map object renders are not enabled yet.
 
-1. Download the ZIP for your computer from [Releases](https://github.com/maddyy1312/atlas-downloads/releases): macOS Apple Silicon, macOS Intel, Windows x64, or Linux x64.
-2. Extract the entire ZIP. Open **Atlas.app** on macOS, **Atlas.exe** on Windows, or **Atlas** on Linux. Keep the application and its accompanying files together.
-3. Select your installed Subnautica folder. On macOS, select the complete **Subnautica.app**, especially if you want to import audio.
-4. Choose what to import and allow setup to download any required tools. Start with a lower-detail map for a quicker import.
-5. Start the import. You can return to the other tabs while it runs; progress appears at the bottom of the window.
+- **Map** — surface and cave layers, object search and overlays, your own markers, PNG export. Spawn markers show possible spawn slots, not guaranteed locations.
+- **Encyclopedia** — PDA entries and images, item stats, unlock requirements.
+- **Crafting** — pick items and quantities, get the raw materials and steps. Can subtract what a loaded save already has.
+- **Base Planning** — lay out a base in 3D and check materials, structural integrity and power. A preview; see below.
+- **Events** — radio messages and story events, with imported audio. Spoilers.
+- **Tools** — food and garden planning, completion tracking, base site comparison, story progression, renewables, reactor fuel.
+- **Saves** — load a save to see progress, inventories and objects, or bring a saved base into the planner. Read-only.
 
-Initial setup needs an internet connection, free disk space, and time to process your game files. More detailed maps take longer and use more storage. After importing, Atlas can be used offline.
+## Download
 
-### Opening Atlas on macOS
+| Platform | Download |
+| --- | --- |
+| macOS, Apple Silicon | [Atlas-osx-arm64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-osx-arm64.zip) |
+| macOS, Intel | [Atlas-osx-x64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-osx-x64.zip) |
+| Windows, x64 | [Atlas-win-x64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-win-x64.zip) |
+| Linux, x64 | [Atlas-linux-x64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-linux-x64.zip) |
 
-Atlas is not notarized by Apple. If macOS says it cannot verify the app, first confirm you downloaded it from this repository. Move it to Applications, then run this in Terminal:
+[All releases, including betas and checksums](https://github.com/maddyy1312/atlas/releases)
+
+1. Extract the whole ZIP and keep the files together. Open **Atlas.app** (macOS), **Atlas.exe** (Windows) or **Atlas** (Linux).
+2. Point Atlas at your installed game folder. On macOS, select the whole **Subnautica.app** or **SubnauticaZero.app**, especially for audio import.
+3. Choose what to import. A lower-detail map imports much faster; you can add detail later. Setup may download extraction tools, pinned by version and checksum.
+4. Import runs in the background, with progress at the bottom of the window. First setup needs internet, disk space and time. After that, Atlas works offline.
+
+Atlas is not notarized by Apple, so macOS may refuse to open it. If you downloaded it from here, move it to Applications and run:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Atlas.app"
 ```
 
-Then open Atlas again. If it is elsewhere, replace the path with its actual location. This removes the downloaded-file quarantine flag for that copy of Atlas; it does not sign or notarize it.
-
-### What import executes
-
-Atlas does not change your game or save files, but importing is not purely
-passive reading. SchemaProbe reads game metadata without executing game code.
-Full-terrain import, however, loads game assemblies in the TerrainProbe helper
-and calls the game's own voxel mesher in-process, so game static constructors
-can run. Event-audio import loads the game's native FMOD library. Treat a
-modded or untrusted game installation as code execution during import, and only
-import from an installation you trust. Downloaded extraction tools are pinned
-by version and checksum before they are run.
+That only removes the quarantine flag from your copy; it does not sign the app.
 
 ## Using Atlas
 
-Use the **Subnautica / Below Zero** switch at the top centre to choose a game.
-Atlas switches games within the same window, keeps each game’s data and settings separate, and
-preserves the current planner workspace. Switching waits for imports and exports
-to finish. Existing Subnautica data stays in its current folder.
+The two game icons floating at the bottom-right switch between Subnautica and Below Zero. Each game keeps its own imported data and settings, and switching waits for any running import or export to finish. A game you have not imported yet shows an import icon instead; clicking it takes you to setup for that game.
 
-For **Below Zero**, choose the game at the top, then use **Game data** to import
-its datasets from **SubnauticaZero.app** or the installed game folder. The shared
-Map, Encyclopedia, Crafting, Base Planning, Tools and Events screens use that
-game’s own data. Its map offers land/ice, surface, deep-biome and named cave views.
-Full terrain is the supported Below Zero map source. Its 3D world map, Map Object
-Renders and save support remain deferred. Legacy recipes may appear when enabled;
-a recipe existing in game data does not establish normal gameplay availability.
+Most screens work the same for both games, using that game's data. Some things differ because the games differ: Below Zero has no Aurora or Sea Treader overlays, its map has land/ice and deep-biome views, and its base planner knows about the Control Room. Forecasts (temperature, power, scanner coverage) are estimates, not exact game values.
 
-Game-specific features are handled according to the installed game’s rules.
-Below Zero has no Aurora or Sea Treader overlays. Its Vehicle Bay placement
-checks live obstacles rather than using the original game’s static map mask.
-Base Planning supports its Control Room and room power state; charging estimates
-can use an explicitly entered vehicle battery capacity. Existing planner preview
-limits still apply.
+**Base Planning** is an early preview. Left-click places a piece, right-click removes, **R** rotates, **↑/↓** change layer, **Esc** deselects. Undo/redo and copy/cut/paste use Cmd on macOS, Ctrl elsewhere. Plans only save when you save them, as a whole workspace or one base at a time, and can be shared as a single `.atlasplan` file. The planner ignores terrain and does not reproduce every placement or power rule. Details and known limits: [docs/BASE_BUILDING_RULES.md](docs/BASE_BUILDING_RULES.md), [docs/BASE_PLACEMENT_RULES.md](docs/BASE_PLACEMENT_RULES.md).
 
-- **Map:** choose a biome or cave layer, search for objects, and enable the overlays you want. Possible spawn slots are not guaranteed object locations. Add personal markers or export a map as a PNG.
-- **Detailed Encyclopedia:** browse collapsible PDA categories, read entries and view images. Game Reference adds available item properties and unlock information.
-- **Raw Materials and Crafting Calculator:** select items and quantities, then check off the required materials. The crafting-step list and material hierarchy stay in sync.
-- **Base Planning:** build a 3D plan, manage interiors and components, review material, integrity and energy requirements, and save or combine bases. This feature is a preview.
-- **Events:** browse radio messages and story events, their requirements, and imported audio. Expect spoilers.
-- **Saves:** load a save folder to see available progress, inventories and saved objects. Use **Load / Refresh** after saving in-game. Atlas never edits the save.
-- **Settings:** adjust text and marker sizes, object labels, and the game-data storage folder.
+**Game data** imports, replaces or deletes individual sections (entries, images, recipes, icons, audio, map detail), so you only redo what changed. Keep imported data and saves to yourself — share the app download, not your generated game-content folder.
 
-Existing users can import **Game data → Planning → Farming, food and resource renewal** for the new food and resource tables. Missing reference inputs are prepared automatically. Refresh a loaded save to read its crafting supplies. Temperature and power forecasts are estimates; scanner coverage shows estimates rather than guaranteed finds.
+<details>
+<summary>Where imported data is stored</summary>
 
-## Tools
-
-Open **Tools** and choose a tool in the left sidebar.
-
-- **Food:** set the trip length and food age to plan supplies, including spoilage.
-- **Garden:** plan crops and harvests. Unknown growth and harvest values remain clearly marked.
-- **Completion:** load a save for recorded progress. Manual checkmarks are separate and kept per save.
-- **Base Locations:** choose up to four positions on the map and compare nearby resources, depth, temperature and solar conditions. Expected resource amounts include spawn probabilities and drop yields.
-- **Progression:** follow event links, trigger routes and delays. Saved timers use the clock captured when you refreshed the save.
-- **Renewables:** find growing, regrowth, breeding and creature-production rules. Unknown does not mean a resource is finite.
-- **Saved bases:** refresh a save, review the recovered layout, then add it to the current plan or replace it. Unsupported furniture and fittings are listed before loading. Base plans are only saved when you save them.
-- **Base sharing:** export one `.atlasplan` file. Open it to preview its contents, then choose Add or Replace. Imported game artwork, models, inventories and save files are excluded.
-
-## Manage imported data
-
-Use **Game data** to import, replace or delete individual sections. Entries, images, recipes, icons and audio can be managed separately. Under **Map → Map imports**, manage each map detail and its textures. Imports and PNG exports can run in the background and be queued.
-
-Choose **Settings → Game data storage** to use another storage folder. Changing this setting does not move existing files: copy your imported data to the new location first if you want to keep it.
-
-By default, Atlas stores its files here, with imported content in the `data` subfolder:
+In a `data` subfolder of:
 
 - macOS: `~/Library/Application Support/Atlas`
 - Windows: `%LOCALAPPDATA%\Atlas`
-- Linux: `~/.local/share/Atlas` (or your configured `XDG_DATA_HOME`)
+- Linux: `~/.local/share/Atlas` (or your `XDG_DATA_HOME`)
 
-**Keep imported data and saves private. Share the application download, not your generated game-content folder.**
+Settings can move this folder, but existing files are not moved for you.
 
-## Unfinished features
+</details>
 
-These features are experimental and disabled by default. Enable them individually under **Settings → Unfinished**:
+### Unfinished features
 
-- **3D Map:** move around and rotate the terrain, including cave views. Choose Orbit or First person controls.
-- **Object Renders:** display models of the Aurora, alien/Degasi bases, wrecks, lifepods and static props. Enabling this reveals **Map layer → Object Renders**. Import the matching models and textures in Game data first. The same options are available for PNG exports.
-- **Alien Arches:** show arches and their links under **Map layer → Overlays**, after importing the relevant world data.
+Off by default, enabled individually under **Settings → Unfinished**: the **3D Map** (orbit or first-person terrain, including caves), **Object Renders** (models on the map and in PNG exports; import the models first), and **Alien Arches** overlays. Expect rough edges and high memory use.
 
-Rendering, textures and cave cutaways may be incomplete or incorrect, and these features can use substantial memory. The regular filled Aurora overlay does not require them. All models and textures must still come from your own game installation.
+### What import runs
 
-
-### Base Planning preview
-
-The **Base Planning** tab is available directly. Import its data from **Game data → Base Planning**, then choose a piece from the catalog. Left-click to place, right-click to remove, and use **R** to rotate, **↑/↓** to change layer, and **Escape** to cancel placement and deselect. Base textures and transparency can be toggled in Options. Use Inspect mode or double-click a piece to manage its interior. The right panel tracks materials, depth-dependent integrity, and energy; adjust sunlight, individual thermal-plant temperatures, there. Use **Base Components** to rename bases, select components (Shift-click for several), or remove them and their contents. Large-room partitions are currently disabled. Use **Base Plans** to save the whole plan, or **Save** beside a base in Base Components to save only that base. Saved plans can be added to your workspace or replace it, and you can choose an individual base from a saved plan. A 972-component performance example is included in the saves folder. Use **Cmd** on macOS or **Ctrl** on Windows/Linux with **Z / Shift+Z** for undo/redo and **C / X / V** for copy/cut/paste. Plans are saved only when you choose to save them. Reimport Base Planning data after updating to obtain the new connection models and textures.
-
-This is an early preview. It uses imported building rules and models, ignores terrain, and does not reproduce every live-game placement or power-network behavior. Free-standing furniture is counted in the interior list rather than packed into the room. See the [building-rule findings](docs/BASE_BUILDING_RULES.md) and [placement notes](docs/BASE_PLACEMENT_RULES.md) for the detailed analysis and remaining limits. Like all Atlas game content, the planner's models and data must be imported locally.
+Importing is not just reading files. Full-terrain import loads game assemblies in a helper and calls the game's own voxel mesher, so game code can run. Audio import loads the game's native FMOD library. Only import from an installation you trust; treat a modded install as code execution.
 
 ## Troubleshooting
 
-If an import fails, open **Details** in the progress bar and check the log. Confirm you selected the installed game rather than a save folder, have enough free space, and can reach the download sites. Audio import needs the complete game installation for your operating system.
-
-Windows and Linux packages are built on those platforms, but game imports and interactive use have not yet been verified there. Linux needs desktop graphics/OpenGL and audio libraries. Close older copies before opening an updated Atlas.
+If an import fails, open **Details** on the progress bar and read the log. Check you selected the game folder, not a save folder, that you have free disk space, and that downloads are reachable. Audio import needs the complete game installation for your OS. Linux needs desktop OpenGL and audio libraries. Close older copies of Atlas before opening an updated one.
 
 ## Build from source
 
-Install [Rust](https://rustup.rs/) and follow the instructions for your platform. Run commands from the repository folder. Building requires an internet connection to download dependencies, but no game files are needed to compile Atlas.
-
-### macOS
-
-Install Xcode Command Line Tools, then build:
+You need [Rust](https://rustup.rs/). No game files are needed to compile, but a source build still needs a data import before it can show game content, and first import needs a C++17 compiler (terrain helpers) and the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (SchemaProbe). Packaged releases include those prebuilt.
 
 ```sh
-xcode-select --install
-cargo build --release --locked
+cargo build --release --locked   # binary in target/release/
+cargo test --locked
 ```
 
-The executable is `target/release/atlas`.
+<details>
+<summary>Per-platform notes</summary>
 
-### Windows
+- **macOS:** install Xcode Command Line Tools (`xcode-select --install`).
+- **Windows:** MSVC toolchain with Visual Studio Build Tools (Desktop development with C++). Normal PowerShell is fine; without the Windows SDK the exe is built without an embedded icon.
+- **Linux (Ubuntu/Debian):** `sudo apt-get install -y build-essential pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev`
 
-Install Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK. Use Rust's MSVC toolchain. Run from Developer PowerShell for Visual Studio:
+</details>
 
-```powershell
-cargo build --release --locked
-```
+Packaging and releases: [docs/RELEASING.md](docs/RELEASING.md).
 
-The executable is `target\release\atlas.exe`.
+## Credits, license and disclaimer
 
-### Linux
+Subnautica and Below Zero belong to Unknown Worlds Entertainment. Atlas is independent and unofficial: not affiliated with, endorsed by or sponsored by Unknown Worlds, KRAFTON or any game store. The game names are used only to say what Atlas works with. No game files, extracted content or decompiled game code are bundled, and Atlas does not bypass copy protection.
 
-On Ubuntu or Debian, install the build dependencies and compile:
+Atlas's own code is MIT licensed (see [LICENSE](LICENSE)); keep the license and copyright notice with copies. Imported game content is not covered by that license, and owning the game does not by itself grant permission to extract or redistribute its content — use import and export only where your game/store terms and the law allow. Third-party components keep their own licenses; see [distribution/THIRD_PARTY_NOTICES.md](distribution/THIRD_PARTY_NOTICES.md) and the THIRD-PARTY folder in release packages.
 
-```sh
-sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev
-cargo build --release --locked
-```
-
-The executable is `target/release/atlas`.
-
-For complete downloadable packages and automated releases, see the [release guide](docs/RELEASING.md). Source builds still need a local data import before displaying game content.
-
-## Credits and third-party software
-
-Subnautica belongs to Unknown Worlds Entertainment. Atlas is an unofficial companion. It does not include game files, extracted maps, models, textures, dialogue, music or saves.
-
-Atlas uses third-party software. Release packages include license texts and dependency information in **THIRD-PARTY**; setup retains notices for separately downloaded tools. See the [third-party notices](distribution/THIRD_PARTY_NOTICES.md) for credits, licenses and source availability.
-
-
-## License and disclaimer
-
-Atlas's own code is licensed under the MIT License. Binary distribution does not require disclosure of Atlas's source. Keep the license and copyright notice with copies. Third-party components retain their own licenses and any applicable source requirements.
-
-Atlas is an independent, unofficial companion. It is not affiliated with, endorsed by, or sponsored by Unknown Worlds Entertainment, KRAFTON, or any game store. Subnautica and its associated names, artwork, and content belong to their respective rights holders. The name is used only to identify the supported game.
-
-No game content or decompiled game code is bundled. Imported maps, textures, models, dialogue, music, and other game-derived content are not covered by Atlas's MIT license. Owning the game does not itself grant permission to extract, reverse engineer, redistribute, or publish that content. Use import and export features only where permitted by your applicable game/store terms and law; a local import or this disclaimer does not override those terms. Atlas does not bypass copy protection.
-
-Atlas is provided without warranty under its MIT license. Back up your own data. See DISCLAIMER.md and the third-party notices included with the application.
-
-Settings and default data now live in the **Atlas** application-data folder. Close older copies before updating. An existing legacy folder is renamed when no Atlas folder exists; folders are never merged. Custom data locations remain selected. If the old folder cannot be renamed, Atlas keeps using it to preserve access to your data.
+Atlas is provided without warranty. Back up your own data. See [DISCLAIMER.md](DISCLAIMER.md).
