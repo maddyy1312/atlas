@@ -294,6 +294,7 @@ impl DistributionApp {
             map_restart: false,
             profile_error,
             selected_map_profile,
+            map_choices: None,
             map_error: error,
             saves: Default::default(),
             storage: Default::default(),
@@ -432,6 +433,7 @@ impl DistributionApp {
         }
     }
     pub(crate) fn changed_data(&mut self, ctx: &egui::Context, map: bool) {
+        self.map_choices = None;
         self.companion.invalidate();
         planning::invalidate(&storage::data_dir());
         self.data_manager.invalidate();
@@ -492,6 +494,7 @@ impl DistributionApp {
         self.map_error = None;
     }
     pub(crate) fn profile_changed(&mut self, ctx: &egui::Context, id: &str) {
+        self.map_choices = None;
         self.data_manager.invalidate();
         let core = storage::data_dir();
         let still_available = map_imports::available(&core)
@@ -507,16 +510,23 @@ impl DistributionApp {
         }
     }
     pub(crate) fn profile_toolbar(&mut self, ctx: &egui::Context) {
+        // Scanning profile.json files every frame is wasteful; the list only
+        // changes when imports complete (changed_data/profile_changed clear it).
+        if self.map_choices.is_none() {
+            self.map_choices = Some(
+                map_imports::available(&storage::data_dir())
+                    .into_iter()
+                    .filter(|s| s.id != "legacy")
+                    .collect(),
+            );
+        }
+        let choices = self.map_choices.clone().unwrap_or_default();
         let mut selected = self.selected_map_profile.clone();
         egui::TopBottomPanel::top("map_import_selector").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
                 ui.add_space(4.);
                 ui.weak("Map import");
-                let choices: Vec<_> = map_imports::available(&storage::data_dir())
-                    .into_iter()
-                    .filter(|s| s.id != "legacy")
-                    .collect();
                 if selected == "legacy"
                     && let Some(first) = choices.first()
                 {

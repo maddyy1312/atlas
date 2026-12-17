@@ -26,7 +26,7 @@ fn catalog() -> &'static [Part] {
             .expect("Authored dataset catalog")
     })
 }
-pub fn parts() -> Vec<Part> {
+pub fn parts() -> Vec<&'static Part> {
     catalog()
         .iter()
         .filter(|p| {
@@ -35,7 +35,6 @@ pub fn parts() -> Vec<Part> {
                     .iter()
                     .any(|g| g == crate::game_profile::active().id())
         })
-        .cloned()
         .collect()
 }
 // Map datasets are loaded together; replacing one invalidates the current in-memory map.

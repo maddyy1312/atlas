@@ -301,6 +301,7 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
         data_manager: Default::default(),
         map_restart: false,
         selected_map_profile: "legacy".into(),
+        map_choices: None,
         map_error: None,
         profile_error: None,
         saves: Default::default(),
