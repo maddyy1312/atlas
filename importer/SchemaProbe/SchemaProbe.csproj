@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RollForward>Major</RollForward><RuntimeFrameworkVersion>8.0.24</RuntimeFrameworkVersion><UseAppHost>false</UseAppHost><NuGetAudit>true</NuGetAudit><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
-  <ItemGroup><Reference Include="Mono.Cecil"><HintPath>$(MonoCecilPath)</HintPath><Private>true</Private></Reference><PackageReference Include="ICSharpCode.Decompiler" Version="9.1.0.7988" /></ItemGroup>
+  <ItemGroup><Reference Include="Mono.Cecil"><HintPath>$(MonoCecilPath)</HintPath><Private>true</Private></Reference><PackageReference Include="ICSharpCode.Decompiler" Version="11.3.0.10298" /></ItemGroup>
 </Project>
