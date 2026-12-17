@@ -149,6 +149,7 @@ def run():
 
         def ingest(data, source):
             objects = w.decode_tree(data, source)
+            transforms = w.TransformCache(objects)
             if source.startswith("BatchObjectsCache/"):
                 batch = [int(v) for v in Path(source).stem.split("-")[-3:]]
                 for o in objects.values():
@@ -169,7 +170,7 @@ def run():
                 for position, path in local:
                     add(
                         tablet,
-                        [round(v, 5) for v in w.point(obj, position, objects)],
+                        [round(v, 5) for v in w.point(obj, position, objects, cache=transforms)],
                         source,
                         lang["PrecursorKey_Orange"],
                         "PrecursorKey_Orange",

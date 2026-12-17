@@ -78,6 +78,7 @@ def run():
 
     def ingest(data, source):
         objects = w.decode_tree(data, source)
+        transforms = w.TransformCache(objects)
         if source.startswith("BatchObjectsCache/"):
             batch = [int(v) for v in Path(source).stem.split("-")[-3:]]
             for o in objects.values():
@@ -93,7 +94,7 @@ def run():
                 continue
             root_seen.add(obj["id"])
             for cid, local, dump in roots[obj["cid"]]:
-                position = [round(v, 5) for v in w.point(obj, local, objects)]
+                position = [round(v, 5) for v in w.point(obj, local, objects, cache=transforms)]
                 entity = ids[cid]
                 key = (entity, *[round(v, 1) for v in position])
                 if key in seen:

@@ -206,6 +206,7 @@ def run():
     def ingest(data, src):
         nonlocal roots
         objects = w.decode_tree(data, src)
+        transforms = w.TransformCache(objects)
         if src.startswith("BatchObjectsCache/"):
             batch = [int(v) for v in Path(src).stem.split("-")[-3:]]
             for obj in objects.values():
@@ -222,7 +223,7 @@ def run():
             seen.add(obj["id"])
             roots += 1
             for template in templates[obj["cid"]]:
-                pos = w.point(obj, template["local"], objects)
+                pos = w.point(obj, template["local"], objects, cache=transforms)
                 name = Path(template["prefab"]).stem.replace("_", " ")
                 if template["kind"] == "DataBox":
                     name = "Data box · " + template["properties"].get("Blueprint", name)

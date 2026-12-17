@@ -10,7 +10,7 @@ from game_world import (
     BZ_LAYERS,
     BZ_SMALL_CAVES,
 )
-import struct, json, re, math, collections, hashlib, sys, time
+import struct, json, re, math, collections, hashlib, os, sys, time
 
 GAME = game_root()
 BASE = Path(__file__).resolve().parents[1]
@@ -90,7 +90,85 @@ def rotate(q, v):
     ]
 
 
-def point(obj, v, objects, seen=None):
+def _rotation_matrix(q):
+    x, y, z, w = q
+    return (
+        (1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)),
+        (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)),
+        (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)),
+    )
+
+
+class TransformCache:
+    """Memoised world affine transform per object in one decoded tree.
+
+    point() previously recursed the whole parent chain for every object and
+    every slot (1M+ slots). Composing each object's world matrix once makes
+    each lookup a single matrix-vector product. Results are rounded to
+    3-5 decimals by callers; composition order differences are far below
+    that. Cycle/missing-parent/missing-transform errors match point().
+    """
+
+    def __init__(self, objects):
+        self.objects = objects
+        self.cache = {}
+
+    def world(self, obj):
+        cached = self.cache.get(obj["id"])
+        if cached is not None:
+            return cached
+        chain = []
+        seen = set()
+        current = obj
+        while current["id"] not in self.cache:
+            if current["id"] in seen:
+                raise ValueError("parent cycle")
+            seen.add(current["id"])
+            if current["trs"] is None:
+                raise ValueError("missing transform")
+            chain.append(current)
+            if not current["parent"]:
+                break
+            if current["parent"] not in self.objects:
+                raise ValueError("missing parent")
+            current = self.objects[current["parent"]]
+        # Compose from the root down so parents are cached before children.
+        matrix, offset = self.cache.get(
+            chain[-1]["parent"], (((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0))
+        ) if chain[-1]["parent"] else (((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0))
+        for node in reversed(chain):
+            position, quaternion, scale = node["trs"]
+            rotation = _rotation_matrix(quaternion)
+            local = tuple(
+                tuple(rotation[row][col] * scale[col] for col in range(3))
+                for row in range(3)
+            )
+            composed = tuple(
+                tuple(
+                    sum(matrix[row][k] * local[k][col] for k in range(3))
+                    for col in range(3)
+                )
+                for row in range(3)
+            )
+            shifted = tuple(
+                sum(matrix[row][k] * position[k] for k in range(3)) + offset[row]
+                for row in range(3)
+            )
+            matrix, offset = composed, shifted
+            self.cache[node["id"]] = (matrix, offset)
+        return self.cache[obj["id"]]
+
+    def point(self, obj, v):
+        matrix, offset = self.world(obj)
+        return [
+            sum(matrix[row][k] * v[k] for k in range(3)) + offset[row]
+            for row in range(3)
+        ]
+
+
+def point(obj, v, objects, seen=None, cache=None):
+    if cache is not None:
+        return cache.point(obj, v)
     seen = set() if seen is None else seen
     if obj["id"] in seen:
         raise ValueError("parent cycle")
@@ -171,6 +249,102 @@ def enum(path):
     }
 
 
+_EXCLUDED_CIDS = {
+    "55d7ab35-de97-4d95-af6c-ac8d03bb54ca",
+    "a73f17b9-2607-467a-95b9-b24bd0f65e69",
+}
+
+
+def _ingest_tree(b, src, origin, result):
+    objects = decode_tree(b, src)
+    result["stats"]["objects_decoded"] += len(objects)
+    # OnBatchObjectsLoaded explicitly resets the batch root's world position.
+    if src.startswith("BatchObjectsCache/"):
+        batch = [int(v) for v in Path(src).stem.split("-")[-3:]]
+        for obj in objects.values():
+            if not obj["parent"] and obj["trs"]:
+                old, q, scale = obj["trs"]
+                new = [v * 160 + off for v, off in zip(batch, origin)]
+                if any(abs(a - b) > 0.01 for a, b in zip(old, new)):
+                    result["stats"]["batch_root_positions_corrected"] += 1
+                obj["trs"] = (new, q, scale)
+    cache = TransformCache(objects)
+    for o in objects.values():
+        try:
+            pos = cache.point(o, [0, 0, 0])
+        except ValueError as e:
+            result["stats"][str(e)] += 1
+            continue
+        if not all(math.isfinite(v) and abs(v) < 20000 for v in pos):
+            result["stats"]["invalid_position"] += 1
+            continue
+        if not o["parent"]:
+            result["anchors"].append([src, *pos])
+        if o["cid"] and o["cid"] not in _EXCLUDED_CIDS:
+            result["points"].append(
+                [o["cid"], *[round(v, 3) for v in pos], src, o["id"]]
+            )
+        for i, f in enumerate(o["slots"]):
+            loc = vec(one(f, 5, b""))
+            xyz = cache.point(o, loc)
+            result["slots"].append(
+                [
+                    *[round(v, 3) for v in xyz],
+                    one(f, 2),
+                    one(f, 3),
+                    round(one(f, 4, 1), 5),
+                    src,
+                    f"{o['id']}:{i}",
+                ]
+            )
+        if o["slot"]:
+            f = o["slot"]
+            allowed = sum(1 << v for v in f.get(2, []) if isinstance(v, int))
+            result["slots"].append(
+                [
+                    *[round(v, 3) for v in pos],
+                    one(f, 4),
+                    allowed,
+                    round(one(f, 7, 1), 5),
+                    src,
+                    o["id"],
+                ]
+            )
+
+
+def _process_file(job):
+    """Decode one cache file; partial results survive a mid-file error,
+    matching the previous serial behaviour."""
+    folder, path, origin = job
+    src = folder + "/" + Path(path).name
+    result = dict(
+        points=[], slots=[], anchors=[], stats=collections.Counter(), error=None
+    )
+    try:
+        b = Path(path).read_bytes()
+        if folder == "BatchObjectsCache":
+            _ingest_tree(b, src, origin, result)
+        else:
+            m, p = msg(b, 0)
+            h = fields(m)
+            assert one(h, 1) in (9, 10)
+            for _ in range(one(h, 2)):
+                m, p = msg(b, p)
+                f = fields(m)
+                for k in [3, 4, 5]:
+                    n = one(f, k)
+                    if n:
+                        _ingest_tree(b[p : p + n], src, origin, result)
+                    p += n
+            assert p == len(b)
+        result["stats"][folder + "_ok"] += 1
+    except Exception as e:  # noqa: BLE001 - reported in extraction report
+        result["error"] = [src, str(e)]
+    result["stats"] = dict(result["stats"])
+    return result
+
+
+
 def run():
     OUT.mkdir(exist_ok=True)
     enumtech = enum(EVIDENCE / "TechType.cs")
@@ -234,97 +408,41 @@ def run():
     seen = set()
     anchors = []
 
-    def ingest(b, src):
-        objects = decode_tree(b, src)
-        stats["objects_decoded"] += len(objects)
-        # OnBatchObjectsLoaded explicitly resets the batch root's world position.
-        if src.startswith("BatchObjectsCache/"):
-            batch = [int(v) for v in Path(src).stem.split("-")[-3:]]
-            for obj in objects.values():
-                if not obj["parent"] and obj["trs"]:
-                    old, q, scale = obj["trs"]
-                    new = [v * 160 + off for v, off in zip(batch, ORIGIN)]
-                    if any(abs(a - b) > 0.01 for a, b in zip(old, new)):
-                        stats["batch_root_positions_corrected"] += 1
-                    obj["trs"] = (new, q, scale)
-        for o in objects.values():
-            try:
-                pos = point(o, [0, 0, 0], objects)
-            except ValueError as e:
-                stats[str(e)] += 1
-                continue
-            if not all(math.isfinite(v) and abs(v) < 20000 for v in pos):
-                stats["invalid_position"] += 1
-                continue
-            if not o["parent"]:
-                anchors.append([src, *pos])
-            if (
-                o["cid"]
-                and o["id"] not in seen
-                and o["cid"]
-                not in {
-                    "55d7ab35-de97-4d95-af6c-ac8d03bb54ca",
-                    "a73f17b9-2607-467a-95b9-b24bd0f65e69",
-                }
-            ):
-                seen.add(o["id"])
-                points.append(
-                    [entity(o["cid"]), *[round(v, 3) for v in pos], src, o["id"]]
-                )
-                stats["placed_objects"] += 1
-            for i, f in enumerate(o["slots"]):
-                loc = vec(one(f, 5, b""))
-                xyz = point(o, loc, objects)
-                slots.append(
-                    [
-                        *[round(v, 3) for v in xyz],
-                        one(f, 2),
-                        one(f, 3),
-                        round(one(f, 4, 1), 5),
-                        src,
-                        f"{o['id']}:{i}",
-                    ]
-                )
-            if o["slot"]:
-                f = o["slot"]
-                allowed = sum(1 << v for v in f.get(2, []) if isinstance(v, int))
-                slots.append(
-                    [
-                        *[round(v, 3) for v in pos],
-                        one(f, 4),
-                        allowed,
-                        round(one(f, 7, 1), 5),
-                        src,
-                        o["id"],
-                    ]
-                )
+    jobs = [
+        (folder, str(path), ORIGIN)
+        for folder in ["BatchObjectsCache", "CellsCache"]
+        for path in sorted((BUILD / folder).glob("*.bin"))
+    ]
+    workers = int(os.environ.get("ATLAS_WORLD_WORKERS", "0")) or min(
+        4, max(1, (os.cpu_count() or 2) // 2)
+    )
+    results = None
+    if workers > 1 and len(jobs) > 8:
+        try:
+            import concurrent.futures
 
-    for folder in ["BatchObjectsCache", "CellsCache"]:
-        paths = sorted((BUILD / folder).glob("*.bin"))
-        for j, path in enumerate(paths):
-            src = folder + "/" + path.name
-            b = path.read_bytes()
-            try:
-                if folder == "BatchObjectsCache":
-                    ingest(b, src)
-                else:
-                    m, p = msg(b, 0)
-                    h = fields(m)
-                    assert one(h, 1) in (9, 10)
-                    for _ in range(one(h, 2)):
-                        m, p = msg(b, p)
-                        f = fields(m)
-                        for k in [3, 4, 5]:
-                            n = one(f, k)
-                            if n:
-                                ingest(b[p : p + n], src)
-                            p += n
-                    assert p == len(b)
-                stats[folder + "_ok"] += 1
-            except Exception as e:
-                errors.append([src, str(e)])
-            if j % 400 == 0:
-                print(folder, j, "/", len(paths), flush=True)
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=workers
+            ) as pool:
+                # map() preserves job order, so merging below is identical
+                # to the serial decode regardless of completion order.
+                results = list(pool.map(_process_file, jobs, chunksize=16))
+        except Exception:
+            results = None
+    if results is None:
+        results = [_process_file(job) for job in jobs]
+    for result in results:
+        stats.update(result["stats"])
+        anchors.extend(result["anchors"])
+        slots.extend(result["slots"])
+        for cid, x, y, z, src, uid in result["points"]:
+            if uid in seen:
+                continue
+            seen.add(uid)
+            points.append([entity(cid), x, y, z, src, uid])
+            stats["placed_objects"] += 1
+        if result["error"]:
+            errors.append(result["error"])
     # Biome grid format verified in BiomeMapData.LoadIndexData.
     grid = (BUILD / "biomeMap.bin").read_bytes()
     w, h = grid[-2] * 64, grid[-1] * 64
