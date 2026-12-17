@@ -1481,7 +1481,7 @@ impl Planner {
                 let blocked = rules::blocked_walls(&self.data.pieces, &self.plan.placements, p.id);
                 let attachments: Vec<_> = attachments_by_parent
                     .get(&p.id)
-                    .map(|rows| rows.iter().copied().collect())
+                    .map(|rows| rows.to_vec())
                     .unwrap_or_default();
                 // Only the same room footprint replaces a stacked roof/floor;
                 // an unrelated piece one layer above must not open the room.

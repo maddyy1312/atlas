@@ -1172,15 +1172,15 @@ mod tests {
                 .find(|(t, _)| *t == tech)
                 .map_or_else(|| tech.to_owned(), |(_, n)| (*n).to_owned())
         };
-        let all = scanner_targets(names.iter().map(|(t, _)| *t), &name, "");
+        let all = scanner_targets(names.iter().map(|(t, _)| *t), name, "");
         assert_eq!(
             all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
             ["Acid mushroom", "Titanium", "Zinc"]
         );
-        let found = scanner_targets(names.iter().map(|(t, _)| *t), &name, "TITAN");
+        let found = scanner_targets(names.iter().map(|(t, _)| *t), name, "TITAN");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "titanium");
-        assert!(scanner_targets(names.iter().map(|(t, _)| *t), &name, "zzz").is_empty());
+        assert!(scanner_targets(names.iter().map(|(t, _)| *t), name, "zzz").is_empty());
     }
     #[test]
     fn typed_imports_preserve_missing_rules_and_unknown_routes() {

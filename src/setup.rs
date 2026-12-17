@@ -7,7 +7,6 @@ use runner::profile_arguments;
 #[cfg(test)]
 use runner::run_command;
 use runner::{ImportMode, ImportOptions, Message, QueuedImport, import_queue};
-#[cfg(test)]
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
