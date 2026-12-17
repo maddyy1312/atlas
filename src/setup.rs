@@ -791,7 +791,7 @@ impl Setup {
                             ui.weak("Build an optimized 3D viewing mesh. Full-resolution terrain takes longer to extract.");
                         }
                     }
-                    ui.checkbox(&mut self.download,"Download missing extraction tools and prepare a private Python environment");
+                    ui.checkbox(&mut self.download,"Download missing extraction tools and prepare a private Python environment (first time: a few hundred MB)");
                     ui.collapsing("Tool locations", |ui| {
                         ui.label("Leave AssetStudio and .NET blank to use the private tools cache or an installed runtime.");
                         egui::Grid::new("setup_tools").show(ui,|ui| {

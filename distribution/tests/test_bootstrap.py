@@ -166,11 +166,15 @@ class ExtractionSecurityTests(unittest.TestCase):
     def test_pip_uses_checked_in_hashes(self):
         with tempfile.TemporaryDirectory() as t:
             calls = []
+
+            def fake_run(command, *a, **k):
+                calls.append(command)
+                # The staging venv directory is swapped into place afterwards.
+                (Path(t) / "python-env.installing").mkdir(exist_ok=True)
+
             with (
                 mock.patch.object(b, "python_ready", side_effect=[False, False, True]),
-                mock.patch.object(
-                    b, "run", side_effect=lambda command, *a, **k: calls.append(command)
-                ),
+                mock.patch.object(b, "run", side_effect=fake_run),
             ):
                 b.prepare_python(sys.executable, Path(t), True, b.Reporter())
             command = calls[-1]

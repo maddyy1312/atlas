@@ -77,6 +77,9 @@ def hash_matches(path, entry):
 
 
 # Verify the pinned artifact before installation; incomplete downloads must not become reusable tools.
+MAX_DOWNLOAD_BYTES = 1024**3
+
+
 def download(entry, cache, reporter):
     reporter.check()
     check_url(entry["url"])
@@ -87,34 +90,70 @@ def download(entry, cache, reporter):
         return file
     temporary = file.with_suffix(file.suffix + ".part")
     reporter.emit("download", "Downloading " + entry["filename"])
-    request = urllib.request.Request(
-        entry["url"], headers={"User-Agent": "Atlas-Setup/1"}
-    )
-    try:
-        opener = urllib.request.build_opener(SafeRedirect)
-        with opener.open(request, timeout=60) as response, temporary.open("wb") as f:
-            total = int(response.headers.get("Content-Length", "0"))
-            read = 0
-            last = time.monotonic()
-            while True:
-                reporter.check()
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                read += len(chunk)
-                if time.monotonic() - last > 1:
-                    reporter.emit(
-                        "download", entry["filename"], completed=read, total=total
-                    )
-                    last = time.monotonic()
-        if not hash_matches(temporary, entry):
-            raise SetupError("Checksum verification failed for " + entry["filename"])
-        temporary.replace(file)
-        return file
-    finally:
-        if temporary.exists():
+    last_error = None
+    for attempt in range(3):
+        reporter.check()
+        # Resume a partial download when the server honours Range; the
+        # checksum still decides whether the result is usable.
+        existing = temporary.stat().st_size if temporary.is_file() else 0
+        if existing > MAX_DOWNLOAD_BYTES:
             temporary.unlink()
+            existing = 0
+        headers = {"User-Agent": "Atlas-Setup/1"}
+        if existing:
+            headers["Range"] = f"bytes={existing}-"
+        request = urllib.request.Request(entry["url"], headers=headers)
+        try:
+            opener = urllib.request.build_opener(SafeRedirect)
+            with opener.open(request, timeout=60) as response:
+                resumed = existing and getattr(response, "status", 200) == 206
+                read = existing if resumed else 0
+                total = int(response.headers.get("Content-Length", "0")) + read
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise SetupError("Tool download exceeds the supported size.")
+                last = time.monotonic()
+                with temporary.open("ab" if resumed else "wb") as f:
+                    while True:
+                        reporter.check()
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        read += len(chunk)
+                        if read > MAX_DOWNLOAD_BYTES:
+                            raise SetupError(
+                                "Tool download exceeds the supported size."
+                            )
+                        f.write(chunk)
+                        if time.monotonic() - last > 1:
+                            reporter.emit(
+                                "download",
+                                entry["filename"],
+                                completed=read,
+                                total=total,
+                            )
+                            last = time.monotonic()
+            if not hash_matches(temporary, entry):
+                # A complete but wrong file will never become right by
+                # resuming; discard it and retry from scratch once more.
+                temporary.unlink(missing_ok=True)
+                raise SetupError(
+                    "Checksum verification failed for " + entry["filename"]
+                )
+            temporary.replace(file)
+            return file
+        except Cancelled:
+            raise
+        except Exception as error:  # network, HTTP and checksum failures retry
+            last_error = error
+            if attempt < 2:
+                reporter.emit(
+                    "download",
+                    f"Retrying {entry['filename']} after a download error",
+                )
+                time.sleep(2**attempt)
+    raise SetupError(
+        f"Downloading {entry['filename']} failed after retries: {last_error}"
+    )
 
 
 # Reject archive members that would escape the app-private extraction directory.
@@ -375,16 +414,23 @@ def prepare_python(value, cache, permit_downloads, reporter):
             "Python needs numpy, Shapely 2 and Pillow. Enable tool downloads to create an app-private environment, or provide a Python 3.10–3.13 environment containing these packages."
         )
     reporter.emit("python", "Preparing the app-private Python environment")
-    # Recreate unusable environments: app updates/moves can leave dead interpreter links.
+    # Build beside the existing environment and swap only after pip and the
+    # import check succeed, so a failed setup keeps any working environment.
+    staging = cache / "python-env.installing"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging_executable = staging / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
     run(
-        [base, "-m", "venv", "--clear", str(venv)],
+        [base, "-m", "venv", "--clear", str(staging)],
         reporter,
         cache / "logs/python-venv.log",
     )
     requirements = BASE / "python-requirements.lock"
     run(
         [
-            str(executable),
+            str(staging_executable),
             "-m",
             "pip",
             "--isolated",
@@ -401,14 +447,40 @@ def prepare_python(value, cache, permit_downloads, reporter):
         reporter,
         cache / "logs/python-packages.log",
     )
-    if not python_ready(executable):
+    if not python_ready(staging_executable):
+        shutil.rmtree(staging, ignore_errors=True)
         raise SetupError("The installed Python environment failed its import check.")
+    if venv.exists():
+        shutil.rmtree(venv)
+    staging.replace(venv)
     return str(executable.absolute())
 
 
 def prepare(args, reporter):
     cache = Path(args.tools_dir).expanduser().resolve()
     cache.mkdir(parents=True, exist_ok=True)
+    # Two Atlas instances must not race the same tools cache.
+    lock = cache / ".setup-lock"
+    deadline = time.monotonic() + 600
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            reporter.check()
+            if time.monotonic() > deadline:
+                raise SetupError(
+                    "Another Atlas setup is using the tools cache. "
+                    "Wait for it to finish, or remove " + str(lock) + " if stale."
+                )
+            time.sleep(0.5)
+    try:
+        return _prepare_locked(args, reporter, cache)
+    finally:
+        shutil.rmtree(lock, ignore_errors=True)
+
+
+def _prepare_locked(args, reporter, cache):
     host = rid()
     reporter.emit("tools", "Checking local extraction tools")
     dotnet = command_path(args.dotnet, "dotnet")
