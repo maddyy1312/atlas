@@ -58,11 +58,13 @@ fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
 fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
+    // SAFETY: both paths are NUL-terminated wide strings alive for the call; flags are documented MoveFileExW constants.
     unsafe extern "system" {
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
     }
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both paths are NUL-terminated wide strings alive for the call; flags are documented MoveFileExW constants.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x1 | 0x8) } == 0 {
         Err(std::io::Error::last_os_error())
     } else {

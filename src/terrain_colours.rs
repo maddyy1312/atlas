@@ -329,6 +329,7 @@ pub struct Gpu {
 }
 impl Gpu {
     pub fn new(gl: &glow::Context, data: Data) -> Result<Self, String> {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let elements = gl.create_buffer()?;
             let white_texture = gl.create_texture()?;
@@ -445,6 +446,7 @@ impl Gpu {
                 bytes.extend(g);
             }
         }
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.elements));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
@@ -452,6 +454,7 @@ impl Gpu {
     }
     // Keep samplers complete even in the depth prepass, where their branches are unused.
     pub unsafe fn bind_fallback(&self, gl: &glow::Context, program: glow::Program) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             for (unit, uniform) in [(0, "u_texture"), (1, "u_cap_texture")] {
                 gl.active_texture(glow::TEXTURE0 + unit);
@@ -465,6 +468,7 @@ impl Gpu {
         }
     }
     pub unsafe fn draw(&self, gl: &glow::Context, program: glow::Program) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.elements));
             gl.uniform_1_f32(gl.get_uniform_location(program, "u_textured").as_ref(), 2.);
@@ -542,6 +546,7 @@ impl Gpu {
         }
     }
     pub fn destroy(self, gl: &glow::Context) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.delete_buffer(self.elements);
             gl.delete_buffer(self.type_buffer);

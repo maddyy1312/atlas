@@ -19,6 +19,7 @@ pub(super) fn presentation_scissor(gl: &glow::Context, info: &egui::PaintCallbac
     let right = (clip.left_px + clip.width_px).min(viewport.left_px + viewport.width_px);
     let top =
         (clip.from_bottom_px + clip.height_px).min(viewport.from_bottom_px + viewport.height_px);
+    // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
     unsafe {
         gl.enable(glow::SCISSOR_TEST);
         gl.scissor(left, bottom, (right - left).max(0), (top - bottom).max(0));

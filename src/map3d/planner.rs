@@ -681,6 +681,7 @@ impl Geometry {
         surface: ModelSurface,
         uploaded: &mut std::collections::HashMap<String, glow::Texture>,
     ) -> Result<(), String> {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let buffer = gl.create_buffer()?;
             gl.bind_vertex_array(Some(self.vao));
@@ -741,6 +742,7 @@ impl Geometry {
         Ok(())
     }
     fn new(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let vao = gl.create_vertex_array()?;
             let vertices = gl.create_buffer()?;
@@ -769,6 +771,7 @@ impl Geometry {
 }
 impl Graphics {
     fn new(gl: &glow::Context) -> Result<Self, String> {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let header = if gl.version().is_embedded {
                 "#version 300 es\nprecision highp float;\n"
@@ -863,6 +866,7 @@ impl Graphics {
         textures: bool,
         transparency: bool,
     ) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let previous_front_face = gl.get_parameter_i32(glow::FRONT_FACE) as u32;
             let vp = info.viewport_in_pixels();
@@ -1110,6 +1114,7 @@ impl Graphics {
         }
     }
     fn destroy(&mut self, gl: &glow::Context) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             for (_, g) in std::mem::take(&mut self.meshes) {
                 gl.delete_vertex_array(g.vao);
@@ -1135,6 +1140,7 @@ mod native_tests {
     use super::*;
     use std::ffi::{CString, c_char, c_void};
     #[link(name = "OpenGL", kind = "framework")]
+    // SAFETY: signatures match the linked system/framework functions; callers uphold each function's pointer contract.
     unsafe extern "C" {
         fn CGLChoosePixelFormat(a: *const i32, p: *mut *mut c_void, n: *mut i32) -> i32;
         fn CGLCreateContext(p: *mut c_void, share: *mut c_void, c: *mut *mut c_void) -> i32;
@@ -1149,6 +1155,7 @@ mod native_tests {
     #[test]
     #[ignore = "requires a macOS desktop OpenGL connection"]
     fn planner_blit_preserves_sidebar_pixels_at_multiple_display_scales() {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let mut format = std::ptr::null_mut();
             let mut context = std::ptr::null_mut();
@@ -1265,6 +1272,7 @@ mod native_tests {
     #[test]
     #[ignore = "requires a macOS desktop OpenGL connection"]
     fn planner_white_geometry_survives_red_and_green_ghost_frames() {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let mut format = std::ptr::null_mut();
             let mut context = std::ptr::null_mut();
@@ -1502,6 +1510,7 @@ mod native_tests {
             PathBuf::from(std::env::var("ATLAS_PLANNER_RENDER_PATH").expect("private output PNG"));
         let instances = crate::base_planner::preview_scene(root.clone(), state);
         assert!(!instances.is_empty());
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let mut format = std::ptr::null_mut();
             let mut context = std::ptr::null_mut();

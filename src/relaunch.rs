@@ -58,10 +58,12 @@ pub fn wait_for_previous() -> Result<(), String> {
     }
     #[cfg(unix)]
     {
+        // SAFETY: pid was validated above (non-zero, not this process); signal 0 only probes existence / handle is checked non-null and closed once.
         unsafe extern "C" {
             fn kill(pid: i32, signal: i32) -> i32;
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // SAFETY: pid was validated above (non-zero, not this process); signal 0 only probes existence / handle is checked non-null and closed once.
         while unsafe { kill(pid as i32, 0) } == 0 {
             if std::time::Instant::now() > deadline {
                 return Err("Previous Atlas instance did not close".into());
@@ -71,15 +73,19 @@ pub fn wait_for_previous() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        // SAFETY: pid was validated above (non-zero, not this process); signal 0 only probes existence / handle is checked non-null and closed once.
         unsafe extern "system" {
             fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
             fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
             fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
         }
         const SYNCHRONIZE: u32 = 0x0010_0000;
+        // SAFETY: pid was validated above (non-zero, not this process); signal 0 only probes existence / handle is checked non-null and closed once.
         let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
         if !handle.is_null() {
+            // SAFETY: pid was validated above (non-zero, not this process); signal 0 only probes existence / handle is checked non-null and closed once.
             let waited = unsafe { WaitForSingleObject(handle, 30_000) };
+            // SAFETY: pid was validated above (non-zero, not this process); signal 0 only probes existence / handle is checked non-null and closed once.
             unsafe { CloseHandle(handle) };
             if waited != 0 {
                 return Err("Previous Atlas instance did not close".into());

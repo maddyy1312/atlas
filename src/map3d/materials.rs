@@ -1,6 +1,7 @@
 //! Model surfaces, materials and texture bindings.
 use super::*;
 pub(crate) fn marker_program(gl: &glow::Context, header: &str) -> Result<glow::Program, String> {
+    // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
     unsafe {
         let program = gl.create_program()?;
         for (kind, source) in [

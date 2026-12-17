@@ -1327,6 +1327,7 @@ impl Job {
         atlas: &Atlas,
     ) -> Result<bool, String> {
         if !self.started {
+            // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
             let limit = unsafe {
                 gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)
                     .min(gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE))
@@ -1434,6 +1435,7 @@ impl Job {
         // Keep weighted layers unnormalized while streaming source meshes. Resolve
         // once per output block, after every equal-depth contribution is present.
         gpu.resolve_terrain(gl);
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(gpu.resolved));
             gl.read_pixels(

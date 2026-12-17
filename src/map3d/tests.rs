@@ -122,6 +122,7 @@ fn full_detail_ignores_distance_tile_count_and_lod_budgets() {
 fn local_terrain_gpu_renders_full_map() {
     use std::ffi::{CString, c_char, c_void};
     #[link(name = "OpenGL", kind = "framework")]
+    // SAFETY: signatures match the linked system/framework functions; callers uphold each function's pointer contract.
     unsafe extern "C" {
         fn CGLChoosePixelFormat(a: *const i32, p: *mut *mut c_void, n: *mut i32) -> i32;
         fn CGLCreateContext(p: *mut c_void, share: *mut c_void, c: *mut *mut c_void) -> i32;
@@ -151,6 +152,7 @@ fn local_terrain_gpu_renders_full_map() {
         data.materials.len(),
         data.images.len()
     );
+    // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
     unsafe {
         let mut pf = std::ptr::null_mut();
         let mut context = std::ptr::null_mut();

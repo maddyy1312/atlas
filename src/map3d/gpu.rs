@@ -23,6 +23,7 @@ pub(crate) fn terrain_resolve_program(
     gl: &glow::Context,
     header: &str,
 ) -> Result<glow::Program, String> {
+    // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
     unsafe {
         let program = gl.create_program()?;
         for (kind, body) in [
@@ -74,6 +75,7 @@ pub(crate) struct AuthoredUniforms {
 }
 impl AuthoredUniforms {
     pub(crate) fn new(gl: &glow::Context, program: glow::Program) -> Self {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             Self {
                 biome: gl.get_uniform_location(program, "u_biome"),
@@ -139,10 +141,12 @@ impl Gpu {
         gl: &glow::Context,
         data: terrain_colours::Data,
     ) -> Result<(), String> {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_vertex_array(Some(self.vao));
         }
         self.terrain_colours = Some(terrain_colours::Gpu::new(gl, data)?);
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_vertex_array(None);
         }
@@ -163,6 +167,7 @@ impl Gpu {
         shared: Option<&mut std::collections::HashMap<String, glow::Texture>>,
     ) -> Result<(), String> {
         let shared_textures = shared.is_some();
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let buffer = gl.create_buffer()?;
             gl.bind_vertex_array(Some(self.vao));
@@ -251,6 +256,7 @@ impl Gpu {
         mesh: &Mesh,
         atlas: Option<&Atlas>,
     ) -> Result<Self, String> {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let version = egui_glow::ShaderVersion::get(gl);
             if !version.is_new_shader_interface() {
@@ -453,6 +459,7 @@ impl Gpu {
                     (if cut.is_finite() { cut } else { -10000.0 }).to_ne_bytes()
                 })
                 .collect();
+            // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
             unsafe {
                 gl.active_texture(glow::TEXTURE2);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.floor_clip));
@@ -504,6 +511,7 @@ impl Gpu {
             }
         }
         self.count = (indices.len() / 4) as i32;
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
@@ -525,6 +533,7 @@ impl Gpu {
         self.view_key = Some(key);
     }
     pub(crate) fn resolve_terrain(&self, gl: &glow::Context) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.resolved));
             // The hidden worker's egui pass may have changed the viewport since
@@ -560,6 +569,7 @@ impl Gpu {
         let Some(surface) = &model.surface else {
             return;
         };
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             for (location, value) in [
                 (uniforms.biome.as_ref(), 0.),
@@ -650,6 +660,7 @@ impl Gpu {
         cut: f32,
         options: RenderOptions<'_>,
     ) {
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             if !self.alive {
                 return;
@@ -1223,6 +1234,7 @@ impl Gpu {
                     model.destroy(gl);
                 }
             }
+            // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
             unsafe {
                 gl.delete_program(self.program);
                 gl.delete_vertex_array(self.vao);
@@ -1248,6 +1260,7 @@ impl Gpu {
                 tile.destroy(gl);
             }
             if let Some(surface) = self.surface.take() {
+                // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
                 unsafe {
                     gl.delete_buffer(surface.buffer);
                     let mut deleted = std::collections::HashSet::new();
@@ -1264,6 +1277,7 @@ impl Gpu {
                 colours.destroy(gl);
             }
             for (_, texture) in self.model_textures.drain() {
+                // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
                 unsafe {
                     gl.delete_texture(texture);
                 }

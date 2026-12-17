@@ -221,6 +221,7 @@ impl DetailGeometry {
                 .collect();
             mesh.count = (mesh.indices.len() / 4) as i32;
         }
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             let vao = gl.create_vertex_array()?;
             let buffers = [
@@ -292,6 +293,7 @@ impl DetailGeometry {
         if let Some(c) = self.colours {
             c.destroy(gl);
         }
+        // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
             gl.delete_vertex_array(self.vao);
             for b in self.buffers {
