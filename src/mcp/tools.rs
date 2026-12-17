@@ -729,7 +729,10 @@ fn execute(
                 limit(args),
             ))
         }
-        "atlas_base_state" => { app.base_planner.ensure_loaded(); Ok(app.base_planner.mcp_state()) }
+        "atlas_base_state" => {
+            app.base_planner.ensure_loaded();
+            Ok(app.base_planner.mcp_state())
+        }
         "atlas_base_apply" => {
             app.base_planner.ensure_loaded();
             expected_game(args)?;
