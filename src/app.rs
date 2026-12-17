@@ -70,6 +70,7 @@ pub(crate) struct DistributionApp {
     pub(crate) map_error: Option<String>,
     pub(crate) saves: saves::Saves,
     pub(crate) storage: storage::Settings,
+    pub(crate) game_icons: game_icon::Icons,
 }
 impl DistributionApp {
     pub(crate) fn companion_action(&mut self, action: companion::Action) {
@@ -298,6 +299,7 @@ impl DistributionApp {
             map_error: error,
             saves: Default::default(),
             storage: Default::default(),
+            game_icons: Default::default(),
         }
     }
     pub(crate) fn save_preferences(&self) {
@@ -444,6 +446,7 @@ impl DistributionApp {
         }
     }
     pub(crate) fn changed_data(&mut self, ctx: &egui::Context, map: bool) {
+        self.game_icons.invalidate();
         self.map_choices = None;
         self.companion.invalidate();
         planning::invalidate(&storage::data_dir());
@@ -706,8 +709,13 @@ impl DistributionApp {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
         let switching_busy = self.switching_busy();
-        let (selected_game, _) =
-            game_profile::switch_ui(ctx, game_profile::active(), switching_busy);
+        self.game_icons.poll(ctx);
+        let (selected_game, _) = game_profile::switch_ui(
+            ctx,
+            game_profile::active(),
+            switching_busy,
+            &self.game_icons,
+        );
         if selected_game != game_profile::active() {
             self.switch_game(ctx, selected_game, gl);
         }

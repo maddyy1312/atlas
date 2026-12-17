@@ -306,6 +306,7 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
         profile_error: None,
         saves: Default::default(),
         storage: Default::default(),
+        game_icons: Default::default(),
     };
     configure_reading_text(&ctx, 22.0);
     app.show_setup = true;

@@ -65,50 +65,232 @@ pub fn state_dir() -> PathBuf {
 pub fn select(game: Game) -> Result<(), String> {
     crate::persistence::write_json(&crate::setup::app_dir().join("active-game.json"), &game)
 }
-/// Return widget bounds too, so input tests exercise the actual centred control.
+/// Floating game switcher geometry. The outer pill's corner radius minus
+/// the padding equals each button's radius, so the nested corners stay
+/// flush/concentric; the gap between buttons equals the padding.
+pub(crate) mod switcher_geometry {
+    use eframe::egui;
+    pub const BUTTON: f32 = 44.0;
+    pub const PADDING: f32 = 6.0;
+    pub const GAP: f32 = PADDING;
+    pub const OUTER_RADIUS: f32 = (BUTTON + PADDING * 2.0) / 2.0;
+    pub const INNER_RADIUS: f32 = OUTER_RADIUS - PADDING;
+    pub const MARGIN: f32 = 16.0;
+    pub fn size() -> eframe::egui::Vec2 {
+        eframe::egui::vec2(PADDING * 2.0 + BUTTON * 2.0 + GAP, PADDING * 2.0 + BUTTON)
+    }
+    /// Button rects inside an outer rect placed at `outer_min`.
+    pub fn buttons(outer_min: eframe::egui::Pos2) -> [eframe::egui::Rect; 2] {
+        let first = egui::Rect::from_min_size(
+            outer_min + egui::vec2(PADDING, PADDING),
+            egui::vec2(BUTTON, BUTTON),
+        );
+        let second = first.translate(egui::vec2(BUTTON + GAP, 0.0));
+        [first, second]
+    }
+    /// Top-left of the pill anchored to the bottom-right of `available`,
+    /// clamped so it never leaves the screen on small windows.
+    pub fn anchor(available: eframe::egui::Rect) -> eframe::egui::Pos2 {
+        let size = size();
+        let pos = available.max - egui::vec2(MARGIN, MARGIN) - size;
+        pos.max(available.min)
+    }
+}
+/// Floating bottom-right game switcher: a squircle pill holding two round
+/// buttons showing each installed game's own icon (import placeholder when
+/// a game has no import, monogram when its icon cannot be read). Returns widget
+/// bounds too, so input tests exercise the actual control. Anchored to
+/// `available_rect`, which already excludes the import footer panel shown
+/// earlier in the frame, so the pill floats above it.
 pub fn switch_ui(
     ctx: &eframe::egui::Context,
     current: Game,
     busy: bool,
+    icons: &crate::game_icon::Icons,
 ) -> (Game, [eframe::egui::Rect; 2]) {
     use eframe::egui;
+    use switcher_geometry as geo;
     let mut selected_game = current;
-    let mut rects = [egui::Rect::NOTHING; 2];
-    egui::TopBottomPanel::top("game_switch").show(ctx, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let width = ui.spacing().item_spacing.x
-                        + ["Subnautica", "Below Zero"]
-                            .iter()
-                            .map(|s| {
-                                ui.painter()
-                                    .layout_no_wrap(
-                                        (*s).into(),
-                                        egui::TextStyle::Button.resolve(ui.style()),
-                                        egui::Color32::WHITE,
-                                    )
-                                    .size()
-                                    .x
-                                    + ui.spacing().button_padding.x * 2.0
-                            })
-                            .sum::<f32>();
-                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                    rects[0] = ui
-                        .selectable_value(&mut selected_game, Game::Subnautica, "Subnautica")
-                        .rect;
-                    rects[1] = ui
-                        .selectable_value(&mut selected_game, Game::BelowZero, "Below Zero")
-                        .rect;
-                });
-            })
-            .response
-            .on_disabled_hover_text(
-                "Wait for imports and exports to finish before switching games.",
+    let outer_min = geo::anchor(ctx.available_rect());
+    let rects = geo::buttons(outer_min);
+    let outer = egui::Rect::from_min_size(outer_min, geo::size());
+    egui::Area::new(egui::Id::new("game_switch"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(outer_min)
+        .default_size(geo::size())
+        .fade_in(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (allocated, _) = ui.allocate_exact_size(geo::size(), egui::Sense::hover());
+            debug_assert_eq!(allocated.min, outer_min);
+            let painter = ui.painter();
+            // Soft shadow, then the semi-opaque pill.
+            painter.rect_filled(
+                outer.translate(egui::vec2(0.0, 3.0)),
+                geo::OUTER_RADIUS,
+                egui::Color32::from_black_alpha(90),
             );
+            painter.rect_filled(
+                outer,
+                geo::OUTER_RADIUS,
+                egui::Color32::from_rgba_unmultiplied(4, 26, 38, 235),
+            );
+            painter.rect_stroke(
+                outer,
+                geo::OUTER_RADIUS,
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 64, 77)),
+                egui::StrokeKind::Inside,
+            );
+            for (index, game) in [Game::Subnautica, Game::BelowZero].into_iter().enumerate() {
+                let rect = rects[index];
+                let selected = game == current;
+                let response = ui.interact(
+                    rect,
+                    egui::Id::new(("game_switch", game.id())),
+                    egui::Sense::click(),
+                );
+                if response.clicked() && !busy {
+                    selected_game = game;
+                }
+                let hovered = response.hovered() && !busy;
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let face = icons.face(game);
+                let not_imported = matches!(face, crate::game_icon::Face::NotImported);
+                // SN in deep-sea teal, BZ in Sector Zero ice; the import
+                // placeholder sits on a muted dark disc.
+                let base = if not_imported {
+                    egui::Color32::from_rgb(16, 48, 64)
+                } else {
+                    match game {
+                        Game::Subnautica => egui::Color32::from_rgb(10, 110, 130),
+                        Game::BelowZero => egui::Color32::from_rgb(150, 205, 225),
+                    }
+                };
+                let fill = if busy {
+                    base.gamma_multiply(0.35)
+                } else if selected || hovered {
+                    base
+                } else {
+                    base.gamma_multiply(0.55)
+                };
+                painter.rect_filled(rect, geo::INNER_RADIUS, fill);
+                match face {
+                    crate::game_icon::Face::Imported(Some(texture)) => {
+                        let tint = if busy {
+                            egui::Color32::from_gray(90)
+                        } else if selected || hovered {
+                            egui::Color32::WHITE
+                        } else {
+                            egui::Color32::from_gray(150)
+                        };
+                        painter.add(
+                            egui::epaint::RectShape::filled(rect, geo::INNER_RADIUS, tint)
+                                .with_texture(
+                                    texture.id(),
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                ),
+                        );
+                    }
+                    crate::game_icon::Face::NotImported => {
+                        draw_import_glyph(painter, rect, hovered && !busy);
+                    }
+                    crate::game_icon::Face::Pending | crate::game_icon::Face::Imported(None) => {
+                        let text_color = match game {
+                            Game::Subnautica => egui::Color32::WHITE,
+                            Game::BelowZero => egui::Color32::from_rgb(6, 42, 58),
+                        };
+                        let text_color = if selected && !busy {
+                            text_color
+                        } else {
+                            text_color.gamma_multiply(0.75)
+                        };
+                        painter.text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            match game {
+                                Game::Subnautica => "SN",
+                                Game::BelowZero => "BZ",
+                            },
+                            egui::FontId::proportional(15.0),
+                            text_color,
+                        );
+                    }
+                }
+                if selected {
+                    // Thin accent ring just outside the button, inside the
+                    // pill padding so it never touches the outer edge.
+                    painter.rect_stroke(
+                        rect.expand(2.0),
+                        geo::INNER_RADIUS + 2.0,
+                        egui::Stroke::new(
+                            1.5_f32,
+                            if busy {
+                                crate::ui_polish::ACCENT.gamma_multiply(0.4)
+                            } else {
+                                crate::ui_polish::ACCENT
+                            },
+                        ),
+                        egui::StrokeKind::Middle,
+                    );
+                }
+                response.on_hover_text(if busy {
+                    "Wait for imports and exports to finish before switching games.".to_owned()
+                } else if not_imported && !selected {
+                    format!("{} \u{2014} not imported, click to import", game.label())
+                } else if not_imported {
+                    format!("{} \u{2014} not imported", game.label())
+                } else if selected {
+                    game.label().to_owned()
+                } else {
+                    format!("Switch to {}", game.label())
+                });
+            }
         });
-    });
     (selected_game, rects)
+}
+
+/// Down-arrow into a tray, drawn as strokes so no asset is needed.
+fn draw_import_glyph(painter: &eframe::egui::Painter, rect: eframe::egui::Rect, highlighted: bool) {
+    use eframe::egui;
+    let color = if highlighted {
+        crate::ui_polish::ACCENT
+    } else {
+        crate::ui_polish::MUTED
+    };
+    let stroke = egui::Stroke::new(2.0_f32, color);
+    let centre = rect.center();
+    // Arrow shaft and head.
+    painter.line_segment(
+        [
+            centre + egui::vec2(0.0, -11.0),
+            centre + egui::vec2(0.0, 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            centre + egui::vec2(-6.0, -3.0),
+            centre + egui::vec2(0.0, 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            centre + egui::vec2(6.0, -3.0),
+            centre + egui::vec2(0.0, 3.0),
+        ],
+        stroke,
+    );
+    // Tray: open-top box under the arrow.
+    let tray = egui::Rect::from_center_size(centre + egui::vec2(0.0, 8.0), egui::vec2(22.0, 9.0));
+    painter.line_segment([tray.left_top(), tray.left_bottom()], stroke);
+    painter.line_segment([tray.left_bottom(), tray.right_bottom()], stroke);
+    painter.line_segment([tray.right_bottom(), tray.right_top()], stroke);
 }
 /// Unlabelled caches belong to the legacy original-game format only.
 pub fn validate_manifest(value: &serde_json::Value, game: Game) -> Result<(), String> {
@@ -117,7 +299,7 @@ pub fn validate_manifest(value: &serde_json::Value, game: Game) -> Result<(), St
         Ok(())
     } else {
         Err(format!(
-            "This data belongs to {id}. Choose the matching game at the top of Atlas."
+            "This data belongs to {id}. Choose the matching game with the switcher at the bottom-right of Atlas."
         ))
     }
 }
@@ -125,7 +307,7 @@ pub fn validate_manifest(value: &serde_json::Value, game: Game) -> Result<(), St
 mod tests {
     use super::*;
     #[test]
-    fn main_switch_is_centred_and_accepts_input_only_when_idle() {
+    fn floating_switch_is_bottom_right_and_accepts_input_only_when_idle() {
         use eframe::egui;
         let ctx = egui::Context::default();
         fn frame(
@@ -147,7 +329,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    result = switch_ui(ctx, current, busy);
+                    result = switch_ui(ctx, current, busy, &crate::game_icon::Icons::default());
                 },
             );
             result
@@ -156,8 +338,18 @@ mod tests {
             crate::app::configure_reading_text(&ctx, size);
             for width in [500.0, 1450.0] {
                 let (_, rects) = frame(&ctx, Game::Subnautica, false, width, vec![]);
-                let centre = rects[0].union(rects[1]).center().x;
-                assert!((centre - width / 2.0).abs() < 2.0, "{centre} at {width}");
+                // Pill hugs the bottom-right corner with the design margin,
+                // whatever the reading-text size or window width.
+                let outer = rects[0].union(rects[1]).expand(switcher_geometry::PADDING);
+                assert!(
+                    (outer.max.x - (width - switcher_geometry::MARGIN)).abs() < 0.5,
+                    "{outer:?} at {width}"
+                );
+                assert!(
+                    (outer.max.y - (900.0 - switcher_geometry::MARGIN)).abs() < 0.5,
+                    "{outer:?} at {width}"
+                );
+                assert_eq!(outer.size(), switcher_geometry::size());
                 for busy in [true, false] {
                     // egui registers interaction rectangles for the next input pass.
                     let (_, rects) = frame(&ctx, Game::Subnautica, busy, width, vec![]);
@@ -200,6 +392,27 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn switcher_corners_are_nested_flush() {
+        use eframe::egui;
+        use switcher_geometry as geo;
+        // Inner radius is outer minus padding: concentric corners.
+        assert_eq!(geo::INNER_RADIUS, geo::OUTER_RADIUS - geo::PADDING);
+        assert_eq!(geo::INNER_RADIUS, geo::BUTTON / 2.0);
+        assert_eq!(geo::GAP, geo::PADDING);
+        let rects = geo::buttons(egui::pos2(100.0, 200.0));
+        // Equal padding on every side, gap equal to padding.
+        assert_eq!(
+            rects[0].min,
+            egui::pos2(100.0 + geo::PADDING, 200.0 + geo::PADDING)
+        );
+        assert_eq!(rects[1].min.x - rects[0].max.x, geo::GAP);
+        assert_eq!(rects[1].max.x, 100.0 + geo::size().x - geo::PADDING);
+        assert_eq!(rects[0].max.y, 200.0 + geo::size().y - geo::PADDING);
+        // Anchor clamps into tiny windows instead of leaving the screen.
+        let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 60.0));
+        assert_eq!(geo::anchor(tiny), egui::Pos2::ZERO);
     }
     #[test]
     fn profiles_preserve_legacy_paths_and_isolate_new_state() {

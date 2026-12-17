@@ -152,7 +152,7 @@ pub fn normalize_game(input: &Path) -> Result<PathBuf, String> {
     .collect::<Vec<_>>();
     if found.len() != 1 || found[0] != crate::game_profile::active() {
         return Err(format!(
-            "Select your {} installation, or switch games at the top of Atlas.",
+            "Select your {} installation, or switch games with the switcher at the bottom-right of Atlas.",
             crate::game_profile::active().label()
         ));
     }
@@ -194,7 +194,7 @@ impl ImportMode {
                 "Import or remove one independently saved map. Other saved maps and core data are preserved."
             }
             Self::Section(_) => {
-                "Select the installation for the game selected at the top of Atlas. Only the selected dataset is replaced."
+                "Select the installation for the game selected in the bottom-right switcher. Only the selected dataset is replaced."
             }
             Self::Full => {
                 "Select your installed game to build the map and object database locally."
