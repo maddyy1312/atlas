@@ -223,6 +223,7 @@ class ScriptProgress:
         self.current = None
         self.fraction = 0.0
         self.prepared = {}
+        self.active = {}
         self.final_fraction = 0.0
         self.final_active = False
         self.action_fraction = 0.0
@@ -238,11 +239,11 @@ class ScriptProgress:
         done = sum(self.finished)
         total = len(self.names)
         pending = next((i for i, v in enumerate(self.finished) if not v), None)
-        partial = (
-            self.fraction
-            if self.current is not None
-            else self.prepared.get(pending, 0.0)
+        # Parallel stages each contribute their own partial progress.
+        partial = sum(self.active.values()) if self.active else (
+            self.prepared.get(pending, 0.0) if pending is not None else 0.0
         )
+        partial = min(partial, max(0, total - done))
         fraction = (
             0.8 * (done + partial) / total if total else 0.8 * self.action_fraction
         )
@@ -253,12 +254,31 @@ class ScriptProgress:
             if 0 < fraction < 1
             else None
         )
+        steps = [
+            {
+                "name": name,
+                "state": "done" if self.finished[i]
+                else "active" if i in self.active
+                else "pending",
+                "fraction": 1.0 if self.finished[i] else self.active.get(i, 0.0),
+            }
+            for i, name in enumerate(self.names)
+        ]
+        if done == total and total:
+            steps.append({
+                "name": "finalise",
+                "state": "active" if self.final_active else "pending",
+                "fraction": self.final_fraction,
+            })
         self.emit(
             event="script-progress",
             script_progress=fraction,
             script_name=self.names[self.current]
             if self.current is not None
             else "Preparing / finalising data",
+            script_completed=done,
+            script_total=total,
+            steps=steps,
             remaining_seconds=remaining,
         )
 
@@ -276,6 +296,7 @@ class ScriptProgress:
             self.finished.append(False)
             self.current = len(self.names) - 1
         self.fraction = self.prepared.get(self.current, 0.0)
+        self.active[self.current] = self.fraction
         self.report()
 
     def update(self, *args, **kwargs):
@@ -288,6 +309,7 @@ class ScriptProgress:
             self.fraction = max(
                 self.fraction, min(0.98, value if absolute else 0.15 + 0.7 * value)
             )
+            self.active[self.current] = self.fraction
             self.report()
 
     def action(self, *args, **kwargs):
@@ -341,6 +363,7 @@ class ScriptProgress:
         )
         if index is not None:
             self.finished[index] = True
+            self.active.pop(index, None)
         self.current = None
         self.fraction = 0.0
         self.report()
@@ -350,5 +373,11 @@ class ScriptProgress:
             event="script-progress",
             script_progress=1.0,
             script_name="Import complete",
+            script_completed=len(self.names),
+            script_total=len(self.names),
+            steps=[
+                {"name": name, "state": "done", "fraction": 1.0}
+                for name in self.names
+            ],
             remaining_seconds=0,
         )

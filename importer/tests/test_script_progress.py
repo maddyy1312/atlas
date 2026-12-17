@@ -13,7 +13,8 @@ class ScriptProgressTests(unittest.TestCase):
         tracker.start("live.py")
         tracker.update(0.5)
         self.assertAlmostEqual(events[-1]["script_progress"], 0.6)
-        self.assertNotIn("script_total", events[-1])
+        self.assertEqual(events[-1]["script_total"], 2)
+        self.assertEqual(events[-1]["script_completed"], 1)
         tracker.finish()
         tracker.complete()
         self.assertEqual(events[-1]["script_progress"], 1.0)
@@ -65,3 +66,23 @@ class ScriptProgressTests(unittest.TestCase):
         tracker.update(0.1, absolute=True)
         values = [e["script_progress"] for e in events]
         self.assertEqual(values, sorted(values))
+
+    def test_parallel_steps_report_individual_state_and_fraction(self):
+        import threading
+        events = []
+        tracker = ScriptProgress(["a.py", "b.py", "c.py"], lambda **v: events.append(v))
+        def work(name, fraction):
+            tracker.start(name)
+            tracker.update(fraction)
+        threads = [threading.Thread(target=work, args=("a.py", 0.5)),
+                   threading.Thread(target=work, args=("b.py", 1.0))]
+        for t in threads: t.start()
+        for t in threads: t.join()
+        steps = {s["name"]: s for s in events[-1]["steps"]}
+        self.assertEqual(steps["a.py"]["state"], "active")
+        self.assertEqual(steps["b.py"]["state"], "active")
+        self.assertEqual(steps["c.py"]["state"], "pending")
+        self.assertGreater(steps["b.py"]["fraction"], steps["a.py"]["fraction"])
+        tracker.finish("a.py")
+        steps = {s["name"]: s for s in events[-1]["steps"]}
+        self.assertEqual(steps["a.py"], {"name": "a.py", "state": "done", "fraction": 1.0})
