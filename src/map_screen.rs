@@ -305,6 +305,31 @@ pub(crate) fn right_check(
     })
     .inner
 }
+
+/// Order-preserving parallel map for startup classification; falls back to
+/// serial for small inputs. Map construction still needs the egui context
+/// for textures, so this is the safe subset of off-UI-thread loading.
+fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(4);
+    if workers <= 1 || items.len() < 4096 {
+        return items.iter().map(f).collect();
+    }
+    let chunk = items.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("classification worker"))
+            .collect()
+    })
+}
+
 impl Atlas {
     pub(crate) fn from_context(ctx: &egui::Context) -> Self {
         let mut style = (*ctx.style()).clone();
@@ -339,18 +364,15 @@ impl Atlas {
                 layer
             }
         };
-        let object_layers: Vec<_> = objects.iter().map(|p| classify(p.position, None)).collect();
-        let slot_layers: Vec<_> = slots
-            .iter()
-            .map(|s| {
-                classify(
-                    s.position,
-                    meta.slot_biomes
-                        .get(&s.biome.to_string())
-                        .map(String::as_str),
-                )
-            })
-            .collect();
+        let object_layers: Vec<_> = parallel_map(&objects, |p| classify(p.position, None));
+        let slot_layers: Vec<_> = parallel_map(&slots, |s| {
+            classify(
+                s.position,
+                meta.slot_biomes
+                    .get(&s.biome.to_string())
+                    .map(String::as_str),
+            )
+        });
         let mask = assets::optional_bytes("lifepod-start-mask.bin").unwrap_or(&[]);
         let pixels = (0..512 * 512)
             .map(|i| mask.get(i).copied().unwrap_or(0))
@@ -1541,7 +1563,7 @@ impl eframe::App for Atlas {
 
 #[cfg(test)]
 mod search_index_tests {
-    use super::group_haystack;
+    use super::{group_haystack, parallel_map};
     #[test]
     fn haystack_matches_old_per_row_lowercase_search() {
         let haystack = group_haystack(
@@ -1553,5 +1575,13 @@ mod search_index_tests {
             assert!(haystack.contains(query), "{query}");
         }
         assert!(!haystack.contains("reaper"));
+    }
+    #[test]
+    fn parallel_map_preserves_order() {
+        let items: Vec<i32> = (0..10000).collect();
+        assert_eq!(
+            parallel_map(&items, |x| x * 2),
+            items.iter().map(|x| x * 2).collect::<Vec<_>>()
+        );
     }
 }
