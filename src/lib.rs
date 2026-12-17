@@ -826,9 +826,8 @@ pub fn cave_layer(name: &str) -> Option<usize> {
     } else if name.starts_with("twistybridges_deep")
         || name.starts_with("purplevents_deep")
         || name.starts_with("methaneicecave")
+        || name.contains("jellyshroom")
     {
-        Some(2)
-    } else if name.contains("jellyshroom") {
         Some(2)
     } else if name.contains("lostriver") || name.contains("lost-river") {
         Some(3)
