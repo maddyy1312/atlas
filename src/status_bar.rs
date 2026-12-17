@@ -20,12 +20,13 @@ pub fn row(
                 egui::vec2(ui.available_width().max(0.), height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
+                    // Reserved square: the spinner must never paint over text.
                     if running {
-                        ui.spinner();
+                        ui.add_sized([18., 18.], egui::Spinner::new());
                     } else {
-                        ui.label("•");
+                        ui.add_sized([18., 18.], egui::Label::new("•"));
                     }
-                    ui.label(status);
+                    ui.add_sized([110., height], egui::Label::new(status).truncate());
                     let bar = if progress.is_finite() {
                         egui::ProgressBar::new(progress.clamp(0., 1.)).show_percentage()
                     } else {
@@ -33,11 +34,17 @@ pub fn row(
                         egui::ProgressBar::new(0.).text("Working…")
                     };
                     ui.add(bar.desired_width(110.));
-                    let eta_width = if remaining.is_empty() { 0. } else { 180. };
-                    ui.add_sized(
-                        [(ui.available_width() - eta_width).max(0.), height],
-                        egui::Label::new(info).truncate(),
-                    );
+                    let eta_width = if remaining.is_empty() {
+                        0.
+                    } else {
+                        180f32.min(ui.available_width() * 0.4)
+                    };
+                    let info_width = (ui.available_width() - eta_width).max(0.);
+                    if info_width >= 60. {
+                        ui.add_sized([info_width, height], egui::Label::new(info).truncate());
+                    } else if eta_width > 0. {
+                        ui.add_space(info_width);
+                    }
                     if !remaining.is_empty() {
                         ui.add_sized(
                             [ui.available_width().max(0.), height],

@@ -290,6 +290,7 @@ pub struct Setup {
     started: Option<std::time::Instant>,
     progress: f32,
     scripts: Option<serde_json::Value>,
+    show_options: bool,
 }
 impl Setup {
     pub fn new(error: Option<String>) -> Self {
@@ -350,6 +351,7 @@ impl Setup {
             started: None,
             progress: 0.,
             scripts: None,
+            show_options: false,
         }
     }
     pub fn encyclopedia_import() -> Self {
@@ -436,6 +438,8 @@ impl Setup {
                 ));
                 self.error = None;
                 self.logs.clear();
+                self.scripts = None;
+                self.show_options = false;
                 self.cancelling = false;
                 let options = ImportOptions {
                     game,
@@ -634,38 +638,207 @@ impl Setup {
         };
         format!("{status} · {title}{eta}")
     }
+    /// Overall fraction from script telemetry, if any has arrived.
+    pub(crate) fn overall_fraction(&self) -> Option<f32> {
+        self.scripts
+            .as_ref()
+            .map(|v| (v["script_progress"].as_f64().unwrap_or(0.) as f32).clamp(0., 1.))
+    }
+    /// (label, state, fraction) per planned step from script telemetry.
+    fn steps(&self) -> Vec<(String, String, f32)> {
+        self.scripts
+            .as_ref()
+            .and_then(|v| v["steps"].as_array())
+            .map(|steps| {
+                steps
+                    .iter()
+                    .map(|step| {
+                        (
+                            step_label(step["name"].as_str().unwrap_or("")),
+                            step["state"].as_str().unwrap_or("pending").to_owned(),
+                            (step["fraction"].as_f64().unwrap_or(0.) as f32).clamp(0., 1.),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub(crate) fn eta_text(&self) -> String {
+        match &self.scripts {
+            Some(value) if self.overall_fraction().is_some_and(|f| f >= 1.) => "Complete".into(),
+            Some(value) => value["remaining_seconds"]
+                .as_f64()
+                .filter(|s| s.is_finite())
+                .map(|s| format!("~{} remaining", crate::estimates::time(s)))
+                .unwrap_or_else(|| "Estimating time remaining…".into()),
+            None => "Preparing…".into(),
+        }
+    }
+    /// The one prominent bar: overall progress across every step.
     pub fn overall_progress_ui(&self, ui: &mut egui::Ui) {
         if !self.running && self.scripts.is_none() {
             return;
         }
+        let steps = self.steps();
+        let done = steps.iter().filter(|(_, state, _)| state == "done").count();
         ui.horizontal(|ui| {
-            ui.label("Overall import");
-            if let Some(value) = &self.scripts {
-                let fraction = value["script_progress"].as_f64().unwrap_or(0.) as f32;
+            ui.strong("Overall import");
+            if !steps.is_empty() {
+                ui.weak(format!(
+                    "step {} of {}",
+                    (done + 1).min(steps.len()),
+                    steps.len()
+                ));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(self.eta_text());
+            });
+        });
+        let bar = match self.overall_fraction() {
+            Some(fraction) => egui::ProgressBar::new(fraction).show_percentage(),
+            None => egui::ProgressBar::new(0.)
+                .animate(self.running)
+                .text("Preparing…"),
+        };
+        ui.add(bar.desired_width(ui.available_width()).desired_height(18.));
+    }
+    /// Per-step bars grouped by state: active steps get a labelled bar each,
+    /// finished steps collapse to a checklist, pending steps are dimmed.
+    fn steps_ui(&self, ui: &mut egui::Ui) {
+        let steps = self.steps();
+        if steps.is_empty() {
+            return;
+        }
+        let done: Vec<_> = steps.iter().filter(|(_, s, _)| s == "done").collect();
+        let active: Vec<_> = steps.iter().filter(|(_, s, _)| s == "active").collect();
+        let pending: Vec<_> = steps.iter().filter(|(_, s, _)| s == "pending").collect();
+        if !done.is_empty() {
+            ui.collapsing(
+                format!(
+                    "✓ {} step{} complete",
+                    done.len(),
+                    if done.len() == 1 { "" } else { "s" }
+                ),
+                |ui| {
+                    for (label, _, _) in &done {
+                        ui.weak(format!("✓ {label}"));
+                    }
+                },
+            );
+        }
+        for (label, _, fraction) in &active {
+            ui.horizontal(|ui| {
+                ui.add_sized([230., 18.], egui::Label::new(label.as_str()).truncate());
                 ui.add(
-                    egui::ProgressBar::new(fraction)
-                        .desired_width(180.)
-                        .show_percentage(),
+                    egui::ProgressBar::new(*fraction)
+                        .show_percentage()
+                        .desired_width((ui.available_width() - 8.).max(60.))
+                        .desired_height(14.),
                 );
-                if fraction >= 1. {
-                    ui.weak("Complete");
-                } else if let Some(seconds) = value["remaining_seconds"]
-                    .as_f64()
-                    .filter(|s| s.is_finite())
-                {
-                    ui.weak(format!("~{} remaining", crate::estimates::time(seconds)));
-                } else {
-                    ui.weak("Estimating time remaining…");
-                }
-            } else {
-                ui.add(
-                    egui::ProgressBar::new(0.)
-                        .animate(self.running)
-                        .desired_width(180.)
-                        .text("Preparing…"),
-                );
+            });
+        }
+        if !pending.is_empty() {
+            let names: Vec<_> = pending.iter().map(|(label, _, _)| label.as_str()).collect();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Next: {}", names.join(" · "))).weak(),
+                )
+                .truncate(),
+            );
+        }
+    }
+    /// Spinner with its own reserved square so it can never paint over text.
+    fn spinner_row(&self, ui: &mut egui::Ui, text: &str) {
+        ui.horizontal(|ui| {
+            ui.add_sized([18., 18.], egui::Spinner::new());
+            ui.label(text);
+        });
+    }
+    /// Log fills whatever vertical space remains; sticks to the newest line.
+    fn log_ui(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Import log");
+            if ui.small_button("Copy").clicked() {
+                ui.ctx()
+                    .copy_text(self.logs.iter().cloned().collect::<Vec<_>>().join("\n"));
             }
         });
+        let height = ui.available_height().max(80.);
+        egui::ScrollArea::both()
+            .id_salt("import_log")
+            .max_height(height)
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                for line in &self.logs {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(line).monospace()).selectable(true),
+                    );
+                }
+            });
+    }
+    /// Full-panel view while an import runs (or after it ends with a log):
+    /// overall bar, step bars, current operation, then the log taking the rest.
+    fn progress_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading(self.mode.title());
+        if self.running {
+            self.spinner_row(
+                ui,
+                if self.cancelling {
+                    "Cancelling after the current tool step…"
+                } else if self.queued {
+                    "Queued — waiting for the current import."
+                } else {
+                    "Preparing local data. First import can take several minutes."
+                },
+            );
+        } else if self.ready {
+            ui.label("Import complete.");
+        }
+        ui.separator();
+        self.overall_progress_ui(ui);
+        ui.add_space(4.);
+        self.steps_ui(ui);
+        if self.running {
+            ui.add_space(4.);
+            // Fine-grained progress inside the current operation, distinct
+            // from the per-step bars above.
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [230., 18.],
+                    egui::Label::new("Current operation").truncate(),
+                );
+                let bar = if self.progress.is_finite() {
+                    egui::ProgressBar::new(self.progress.clamp(0., 1.)).show_percentage()
+                } else {
+                    egui::ProgressBar::new(0.).animate(true).text("Working…")
+                };
+                ui.add(
+                    bar.desired_width((ui.available_width() - 8.).max(60.))
+                        .desired_height(14.),
+                );
+            });
+            if let Some(message) = self.logs.back() {
+                ui.add(egui::Label::new(message.as_str()).truncate());
+            }
+            if ui
+                .add_enabled(!self.cancelling, egui::Button::new("Cancel import"))
+                .clicked()
+            {
+                self.cancel();
+                self.cancelling = true;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if !self.running && ui.button("Change options / import again").clicked() {
+            self.show_options = true;
+        }
+        ui.separator();
+        self.log_ui(ui);
     }
     pub fn footer(&self) -> (String, f32, String, String) {
         let label = self.label();
@@ -723,6 +896,10 @@ impl Setup {
         egui::CentralPanel::default().show(ctx, |ui| {
             if ui.button("Back").clicked() { self.back_requested = true; }
             ui.separator();
+            if self.running || (!self.logs.is_empty() && !self.show_options) {
+                self.progress_view(ui, ctx);
+                return;
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(self.mode.title());
                 ui.label(self.mode.description());
@@ -818,28 +995,11 @@ impl Setup {
                     if ui.button(action).clicked() { self.start(ctx); }
 
                 });
-                if self.running {
-                    self.overall_progress_ui(ui);
-                    if let Some(started) = self.started {
-                        if self.progress.is_finite() {
-                            ui.label(format!("Current step: {}",crate::estimates::remaining(started, self.progress)));
-                            ui.add(egui::ProgressBar::new(self.progress).show_percentage());
-                        } else {
-                            ui.add(egui::ProgressBar::new(0.).text("Working…"));
-                        }
-                    }
-                    if let Some(message) = self.logs.back() { ui.label(message); }
-                    ui.horizontal(|ui| {ui.spinner();ui.label(if self.cancelling {"Cancelling after the current tool step…"} else if self.queued {"Queued — waiting for the current import."} else {"Preparing local data. First import can take several minutes."});});
-                    if ui.add_enabled(!self.cancelling,egui::Button::new("Cancel import")).clicked() {
-                        self.cancel(); self.cancelling=true;
-                    }
-                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
-                }
                 if let Some(error)=&self.error { ui.colored_label(egui::Color32::LIGHT_RED,error); }
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Imported data folder: {}",crate::storage::data_dir().display())).small().weak());
                 ui.label(egui::RichText::new("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.").small().weak());
-                ui.collapsing("Import log", |ui| {egui::ScrollArea::vertical().max_height(300.0).stick_to_bottom(true).show(ui,|ui| {for line in &self.logs {ui.monospace(line);}});});
+                if !self.logs.is_empty() { self.log_ui(ui); }
             });
         });
     }
@@ -1365,6 +1525,44 @@ pub fn local_python() -> String {
     python_default(&resources())
 }
 
+/// Friendly label for an extraction script in the step list.
+fn step_label(name: &str) -> String {
+    let label = match name {
+        "finalise" => "Finalising and publishing data",
+        "extract_world.py" => "World objects",
+        "extract_cave_batches.py" => "Caves",
+        "prepare_overlay_sites.py" | "extract_overlay_sites.py" => "Overlay sites",
+        "prepare_ion_cubes.py" | "augment_ion_cubes.py" => "Ion cubes",
+        "augment_object_catalog.py" | "build_catalog.py" => "Object catalog",
+        "prepare_object_capabilities.py" | "extract_object_capabilities.py" => {
+            "Object capabilities"
+        }
+        "extract_tech_info.py" => "Tech information",
+        "build_entity_identifiers.py" => "Entity identifiers",
+        "extract_full_terrain.py" => "Full-resolution terrain",
+        "build_small_caves.py" => "Small caves",
+        "extract_world_features.py" => "World features",
+        "extract_startmask.py" => "Lifepod area",
+        "extract_aurora_shape.py" | "extract_aurora_hazards.py" => "Aurora",
+        "extract_routes_placement.py" => "Routes and placement",
+        "extract_planning.py" => "Planning rules",
+        "extract_base_planner.py" => "Base Planning catalog",
+        "extract_aurora_models.py" => "Aurora models",
+        "extract_structure_models.py" => "Structure models",
+        "extract_terrain_colours.py" => "Terrain colours",
+        "extract_encyclopedia.py" => "Encyclopedia entries",
+        "extract_recipes.py" => "Crafting recipes",
+        "extract_crafting_icons.py" => "Crafting icons",
+        "extract_events.py" => "Events and radio entries",
+        "extract_event_audio.py" => "Event and radio audio",
+        "extract_encyclopedia_prefabs.py" => "Encyclopedia models",
+        "extract_encyclopedia_details.py" => "Encyclopedia details",
+        "extract_field_guide.py" => "Field guide",
+        other => return other.trim_end_matches(".py").replace('_', " "),
+    };
+    label.to_owned()
+}
+
 /// Conservative planning baselines for optional import families (not measured sizes).
 fn section_estimate(key: &str) -> (f64, f64) {
     let (mb, seconds) = match key {
@@ -1387,6 +1585,78 @@ fn section_estimate(key: &str) -> (f64, f64) {
 #[cfg(test)]
 mod progress_tests {
     use super::*;
+
+    #[test]
+    fn import_view_groups_steps_and_log_fills_panel() {
+        let mut setup = Setup::new(None);
+        setup.running = true;
+        setup.progress = f32::NAN;
+        setup.scripts = Some(serde_json::json!({
+            "script_progress": 0.42,
+            "remaining_seconds": 300,
+            "steps": [
+                {"name": "extract_world.py", "state": "done", "fraction": 1.0},
+                {"name": "extract_encyclopedia.py", "state": "active", "fraction": 0.5},
+                {"name": "extract_recipes.py", "state": "active", "fraction": 0.25},
+                {"name": "extract_events.py", "state": "pending", "fraction": 0.0}
+            ]
+        }));
+        for i in 0..80 {
+            setup.logs.push_back(format!("log line {i}"));
+        }
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            ));
+        }
+        let output = output.unwrap();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+            .collect();
+        let find = |name: &str| {
+            texts
+                .iter()
+                .find(|(text, _, _)| text == name)
+                .unwrap_or_else(|| panic!("missing {name}: {texts:?}"))
+        };
+        // Hierarchy: overall, then active steps, then current operation, then log.
+        let overall = find("Overall import").1;
+        let encyclopedia = find("Encyclopedia entries").1;
+        let recipes = find("Crafting recipes").1;
+        let operation = find("Current operation").1;
+        let log = find("Import log").1;
+        assert!(overall.y < encyclopedia.y && encyclopedia.y < recipes.y);
+        assert!(recipes.y < operation.y && operation.y < log.y);
+        assert!(texts.iter().any(|(t, _, _)| t.contains("1 step complete")));
+        assert!(texts.iter().any(|(t, _, _)| t.starts_with("Next:")));
+        // Spinner text starts after the reserved spinner square, no overlap.
+        let preparing = find("Preparing local data. First import can take several minutes.");
+        assert!(preparing.1.x >= 30., "spinner text at {}", preparing.1.x);
+        // Log occupies the lower majority of the panel, newest line visible.
+        assert!(log.y < 450., "log header at {}", log.y);
+        let newest = texts
+            .iter()
+            .rev()
+            .find(|(t, _, _)| t == "log line 79")
+            .unwrap();
+        assert!(newest.1.y > 700., "newest log line at {}", newest.1.y);
+    }
 
     #[test]
     fn forwarded_script_log_updates_overall_bar_without_visible_json() {

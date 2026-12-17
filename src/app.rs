@@ -377,14 +377,25 @@ impl DistributionApp {
         let setup = active_id
             .map(|index| &self.background_imports[index])
             .unwrap_or(&self.setup);
-        let (status, progress, mut info, remaining) = setup.footer();
+        let (status, footer_progress, mut info, _step_remaining) = setup.footer();
+        // One bar in the footer: overall import progress. Per-step and
+        // current-operation bars live in the Details view.
+        let progress = if *running {
+            setup.overall_fraction().unwrap_or(f32::NAN)
+        } else {
+            footer_progress
+        };
+        let remaining = if *running {
+            setup.eta_text()
+        } else {
+            String::new()
+        };
         if queued > 0 {
             info.push_str(&format!(" · {queued} in queue"));
         }
         let mut details = None;
         let mut cancel = false;
         egui::TopBottomPanel::bottom("background_import_queue").show(ctx, |ui| {
-            setup.overall_progress_ui(ui);
             crate::status_bar::row(ui, *running, &status, progress, &info, &remaining, |ui| {
                 if ui
                     .button(if *running { "Cancel" } else { "Dismiss" })
