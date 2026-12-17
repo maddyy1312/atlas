@@ -1813,7 +1813,6 @@ impl Planner {
             });
         ui.separator();
         self.saved_plans_panel(ui);
-        ui.separator();
         crate::ui_polish::resizable_section(
             ui,
             "base-catalog-section",

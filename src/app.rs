@@ -1101,6 +1101,8 @@ pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
         style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
         style.visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
         style.visuals.weak_text_alpha = 0.8;
+        // No indent guide lines under collapsing headers, anywhere.
+        style.visuals.indent_has_left_vline = false;
         for (kind, points) in [
             (egui::TextStyle::Body, size),
             (egui::TextStyle::Button, size),
@@ -1118,6 +1120,12 @@ pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
 #[cfg(test)]
 mod game_parity_tests {
     use super::*;
+    #[test]
+    fn collapsing_headers_have_no_indent_guide_line() {
+        let ctx = egui::Context::default();
+        configure_reading_text(&ctx, 18.0);
+        assert!(!ctx.style().visuals.indent_has_left_vline);
+    }
     #[test]
     fn below_zero_exposes_all_shared_screens_except_deferred_world_3d() {
         let original: Vec<_> = primary_tabs(game_profile::Game::Subnautica, false)
