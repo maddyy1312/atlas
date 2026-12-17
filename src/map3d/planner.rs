@@ -1607,8 +1607,10 @@ mod native_tests {
             );
             assert_eq!(gl.get_error(), glow::NO_ERROR);
             let covered = pixels
-                .chunks_exact(4)
-                .filter(|p| *p != [12, 70, 104, 255])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| **p != [12, 70, 104, 255])
                 .count();
             assert!(
                 covered > 5000,

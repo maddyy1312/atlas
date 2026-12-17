@@ -94,9 +94,9 @@ fn pick_directory(purpose: u8) -> Result<Option<String>, String> {
 /// Display persistence errors before shutdown, when an in-app panel is unavailable.
 pub fn show_error(message: &str) {
     #[cfg(target_os = "macos")]
-    let _ = crate::process::command("osascript").args(["-e", "on run argv\ndisplay alert \"Atlas could not save changes\" message (item 1 of argv) as critical\nend run", &message]).status();
+    let _ = crate::process::command("osascript").args(["-e", "on run argv\ndisplay alert \"Atlas could not save changes\" message (item 1 of argv) as critical\nend run", message]).status();
     #[cfg(target_os = "windows")]
-    let _ = crate::process::command("powershell.exe").env("ATLAS_SAVE_ERROR", &message).args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show($env:ATLAS_SAVE_ERROR, 'Atlas could not save changes')"]).status();
+    let _ = crate::process::command("powershell.exe").env("ATLAS_SAVE_ERROR", message).args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show($env:ATLAS_SAVE_ERROR, 'Atlas could not save changes')"]).status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = crate::process::command("zenity")
         .args([
