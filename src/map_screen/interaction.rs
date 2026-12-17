@@ -350,30 +350,18 @@ impl Atlas {
                                             let matching: Vec<_> = self
                                                 .groups
                                                 .iter()
-                                                .filter(|(kind, name, ids, _, _)| {
+                                                .enumerate()
+                                                .filter(|(index, (kind, _, ids, _, _))| {
                                                     *kind == category
                                                         && ids.iter().any(|i| {
                                                             self.filters
                                                                 .matches(&self.meta.types[*i])
                                                         })
                                                         && (query.is_empty()
-                                                            || name.to_lowercase().contains(&query)
-                                                            || category
-                                                                .label()
-                                                                .to_lowercase()
-                                                                .contains(&query)
-                                                            || ids.iter().any(|i| {
-                                                                self.meta.types[*i]
-                                                                    .name
-                                                                    .to_lowercase()
-                                                                    .contains(&query)
-                                                                    || self.meta.types[*i]
-                                                                        .tech
-                                                                        .to_lowercase()
-                                                                        .contains(&query)
-                                                                    || self.names.internal(&self.meta.types[*i]).to_lowercase().contains(&query)
-                                                            }))
+                                                            || self.group_search[*index]
+                                                                .contains(&query))
                                                 })
+                                                .map(|(_, group)| group)
                                                 .collect();
                                             if matching.is_empty() {
                                                 continue;

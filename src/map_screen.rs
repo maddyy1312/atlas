@@ -107,6 +107,9 @@ pub(crate) struct Atlas {
     pub(crate) biome_inventory: Inventory,
     pub(crate) inventory_range: [f32; 2],
     pub(crate) groups: Vec<(Kind, String, Vec<usize>, usize, usize)>,
+    /// Lowercase search haystack per group, parallel to `groups`:
+    /// built once so filtering never lowercases every row per frame.
+    pub(crate) group_search: Vec<String>,
     pub(crate) object_counts: Vec<usize>,
     pub(crate) global_slot_counts: BTreeMap<(u32, u32), usize>,
     pub(crate) selected: BTreeSet<usize>,
@@ -133,6 +136,20 @@ pub(crate) struct Atlas {
     pub(crate) dirty: bool,
     pub(crate) visited: BTreeSet<String>,
     pub(crate) status: String,
+}
+/// One lowercase haystack for a map object group: category, display
+/// name, and every member type's name/tech/internal id.
+pub(crate) fn group_haystack(
+    category: &str,
+    name: &str,
+    members: impl Iterator<Item = String>,
+) -> String {
+    let mut haystack = format!("{}\n{}", category.to_lowercase(), name.to_lowercase());
+    for member in members {
+        haystack.push('\n');
+        haystack.push_str(&member.to_lowercase());
+    }
+    haystack
 }
 // A category match includes every type in it; IDs remain searchable in either naming mode.
 pub(crate) fn loaded_matches(query: &str, category: &str, key: &str, name: &str) -> bool {
@@ -388,7 +405,7 @@ impl Atlas {
                 *slot_counts.entry((slot.biome, slot.mask)).or_default() += 1;
             }
         }
-        let groups = group
+        let groups: Vec<(Kind, String, Vec<usize>, usize, usize)> = group
             .into_iter()
             .map(|((kind, name), ids)| {
                 let n = ids.iter().map(|i| counts[*i]).sum();
@@ -412,11 +429,29 @@ impl Atlas {
         let mut overlays = overlays::Overlays::new(ctx, &meta, &batches);
         overlays.link_placements(&meta, &objects, &mut visited);
         let original_game = !meta.is_below_zero();
+        let names = identifiers::Names::load();
+        let group_search = groups
+            .iter()
+            .map(|(kind, name, ids, _, _)| {
+                group_haystack(
+                    kind.label(),
+                    name,
+                    ids.iter().flat_map(|i| {
+                        let entity = &meta.types[*i];
+                        [
+                            entity.name.clone(),
+                            entity.tech.clone(),
+                            names.internal(entity),
+                        ]
+                    }),
+                )
+            })
+            .collect();
         Self {
             planning: Default::default(),
             placing_site: false,
             picked_site: None,
-            names: identifiers::Names::load(),
+            names,
             save: None,
             loaded_search: String::new(),
             marker_scale: 1.0,
@@ -506,6 +541,7 @@ impl Atlas {
             biome_inventory,
             inventory_range: [-2200.0, 200.0],
             groups,
+            group_search,
             object_counts: counts,
             global_slot_counts: slot_counts,
             selected: BTreeSet::new(),
@@ -1500,5 +1536,22 @@ impl eframe::App for Atlas {
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.interface(ctx);
+    }
+}
+
+#[cfg(test)]
+mod search_index_tests {
+    use super::group_haystack;
+    #[test]
+    fn haystack_matches_old_per_row_lowercase_search() {
+        let haystack = group_haystack(
+            "Fauna",
+            "Peeper",
+            ["Peeper".into(), "PeeperTech".into(), "Peeper [123]".into()].into_iter(),
+        );
+        for query in ["peeper", "fauna", "peepertech", "123"] {
+            assert!(haystack.contains(query), "{query}");
+        }
+        assert!(!haystack.contains("reaper"));
     }
 }
