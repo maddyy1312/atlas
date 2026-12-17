@@ -66,6 +66,7 @@ pub(crate) struct DistributionApp {
     pub(crate) map_restart: bool,
     pub(crate) profile_error: Option<String>,
     pub(crate) selected_map_profile: String,
+    pub(crate) map_choices: Option<Vec<map_imports::Status>>,
     pub(crate) map_error: Option<String>,
     pub(crate) saves: saves::Saves,
     pub(crate) storage: storage::Settings,

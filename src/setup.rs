@@ -608,7 +608,7 @@ impl Setup {
             ImportMode::Section(key) => crate::data_manager::parts()
                 .into_iter()
                 .find(|p| p.key == *key)
-                .map(|p| p.label)
+                .map(|p| p.label.clone())
                 .unwrap_or_else(|| key.clone()),
             _ => self.mode.title().into(),
         };
@@ -767,7 +767,9 @@ impl Setup {
                             if crate::game_profile::active() == crate::game_profile::Game::BelowZero && matches!(key, "aurora-models" | "base-models" | "object-models") { continue; }
                             let mut selected = self.setup_sections.contains(key);
                             if ui.checkbox(&mut selected, label).changed() {
-                                if selected { self.setup_sections.insert(key.into());if key=="field-guide"{self.setup_sections.insert("encyclopedia".into());self.setup_sections.insert("planning".into());} if key == "audio" { self.setup_sections.insert("event-entries".into()); } } else { self.setup_sections.remove(key);if matches!(key,"encyclopedia"|"planning"){self.setup_sections.remove("field-guide");} if key == "event-entries" { self.setup_sections.remove("audio"); } }
+                                if selected { self.setup_sections.insert(key.into());if key=="field-guide"{self.setup_sections.insert("encyclopedia".into());self.setup_sections.insert("planning".into());}
+                                    if key == "audio" { self.setup_sections.insert("event-entries".into()); } } else { self.setup_sections.remove(key);if matches!(key,"encyclopedia"|"planning"){self.setup_sections.remove("field-guide");}
+                                    if key == "event-entries" { self.setup_sections.remove("audio"); } }
                             }
                         }
                         ui.separator();

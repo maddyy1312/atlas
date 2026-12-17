@@ -90,6 +90,7 @@ pub fn wait_for_previous() -> Result<(), String> {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use super::*;
     #[test]
     #[cfg(target_os = "macos")]
