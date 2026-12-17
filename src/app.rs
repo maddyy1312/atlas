@@ -620,8 +620,10 @@ impl DistributionApp {
             || self.data_manager.is_busy();
         let mut restart = false;
         egui::CentralPanel::default().show(ctx, |ui| {
+            crate::ui_polish::sidebar_scroll(ui, "settings-scroll", |ui| {
             ui.heading("Settings");
-            ui.collapsing("AI control (MCP)", |ui| {
+            crate::ui_polish::resizable_section_state(
+                ui, "settings-mcp", "AI control (MCP)", 200., 70., false, None, |ui| {
                 let mut changed = ui.checkbox(&mut self.ai_control.enabled, "Enable local AI control").changed();
                 changed |= ui.add_enabled(self.ai_control.enabled, egui::Checkbox::new(&mut self.ai_control.allow_changes, "Allow changes to plans, markers, settings and imports")).changed();
                 if changed { self.ai_control.save(); }
@@ -631,7 +633,8 @@ impl DistributionApp {
                     && let Ok(exe) = std::env::current_exe() {
                         ui.ctx().copy_text(serde_json::json!({"mcpServers":{"atlas":{"command":exe,"args":["--mcp"],"env":{"ATLAS_HOME":setup::app_dir()}}}}).to_string());
                     }
-            });
+                },
+            );
             ui.add_space(12.0);
             restart = self.storage.ui(ui, busy);
             ui.add_space(16.0);
@@ -658,19 +661,22 @@ impl DistributionApp {
             ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
             ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
             ui.add_space(16.0);
-            egui::CollapsingHeader::new("About and licenses").show(ui, |ui| {
+            crate::ui_polish::resizable_section_state(
+                ui, "settings-about", "About and licenses", 140., 60., false, None, |ui| {
                 ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
                 ui.label("Unofficial software, not affiliated with Unknown Worlds Entertainment. No game content is bundled.");
                 ui.label("See LICENSE and THIRD-PARTY in the application resources.");
-            });
-            egui::CollapsingHeader::new("Unfinished")
-                .default_open(true)
-                .show(ui, |ui| {
+                },
+            );
+            crate::ui_polish::resizable_section_state(
+                ui, "settings-unfinished", "Unfinished", 160., 60., true, None, |ui| {
                     ui.label("Base Planning: large-room partitions are currently disabled.");
                     if game_profile::active() == game_profile::Game::Subnautica { ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
                     ui.checkbox(&mut self.unfinished.object_renders, "Object Renders"); }
                     ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
-                });
+                },
+            );
+            });
         });
         if restart {
             self.restart(ctx);

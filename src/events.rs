@@ -192,60 +192,65 @@ impl Events {
                 });
                 ui.separator();
                 crate::ui_polish::bounded_list_scroll(ui, "events_list_scroll", None, |ui| {
+                    // Bottom padding is added after the categories below.
                     if groups.is_empty() {
                         ui.label("No matching events.");
                     }
                     for (category, indices) in &groups {
                         let open = !self.closed.contains(category);
-                        let response = egui::CollapsingHeader::new(format!(
-                            "{} ({})",
-                            category,
-                            indices.len()
-                        ))
-                        .id_salt(("event_category", category))
-                        .open(Some(open))
-                        .show(ui, |ui| {
-                            for &index in indices {
-                                let event = &document.events[index];
-                                ui.horizontal(|ui| {
-                                    let badge =
-                                        self.save.as_ref().map(|save| event_badge(save, &event.id));
-                                    let color = badge
-                                        .as_ref()
-                                        .map(|(_, color)| *color)
-                                        .unwrap_or(ui.visuals().text_color());
-                                    let badge_text_width = badge.as_ref().map(|(text, _)| {
-                                        ui.painter()
-                                            .layout_no_wrap(
-                                                text.clone(),
-                                                egui::TextStyle::Small.resolve(ui.style()),
-                                                color,
-                                            )
-                                            .size()
-                                            .x
+                        let (_, header_clicked) = crate::ui_polish::resizable_section_state(
+                            ui,
+                            &format!("event-category-{category}"),
+                            &format!("{} ({})", category, indices.len()),
+                            (48. + indices.len() as f32 * 28.).min(420.),
+                            60.,
+                            true,
+                            Some(open),
+                            |ui| {
+                                for &index in indices {
+                                    let event = &document.events[index];
+                                    ui.horizontal(|ui| {
+                                        let badge = self
+                                            .save
+                                            .as_ref()
+                                            .map(|save| event_badge(save, &event.id));
+                                        let color = badge
+                                            .as_ref()
+                                            .map(|(_, color)| *color)
+                                            .unwrap_or(ui.visuals().text_color());
+                                        let badge_text_width = badge.as_ref().map(|(text, _)| {
+                                            ui.painter()
+                                                .layout_no_wrap(
+                                                    text.clone(),
+                                                    egui::TextStyle::Small.resolve(ui.style()),
+                                                    color,
+                                                )
+                                                .size()
+                                                .x
+                                        });
+                                        let width = event_row_width(
+                                            ui.available_width(),
+                                            badge_text_width,
+                                            ui.spacing().item_spacing.x,
+                                        );
+                                        let response = event_row(
+                                            ui,
+                                            width,
+                                            self.selected == Some(index),
+                                            &event.title,
+                                            color,
+                                        );
+                                        if response.on_hover_text(&event.title).clicked() {
+                                            self.selected = Some(index);
+                                        }
+                                        if let Some((badge, color)) = badge {
+                                            crate::ui_polish::badge(ui, &badge, color);
+                                        }
                                     });
-                                    let width = event_row_width(
-                                        ui.available_width(),
-                                        badge_text_width,
-                                        ui.spacing().item_spacing.x,
-                                    );
-                                    let response = event_row(
-                                        ui,
-                                        width,
-                                        self.selected == Some(index),
-                                        &event.title,
-                                        color,
-                                    );
-                                    if response.on_hover_text(&event.title).clicked() {
-                                        self.selected = Some(index);
-                                    }
-                                    if let Some((badge, color)) = badge {
-                                        crate::ui_polish::badge(ui, &badge, color);
-                                    }
-                                });
-                            }
-                        });
-                        if response.header_response.clicked() {
+                                }
+                            },
+                        );
+                        if header_clicked {
                             if open {
                                 self.closed.insert(category.clone());
                             } else {
@@ -385,25 +390,36 @@ impl Events {
                                 });
                             }
                         }
-                        ui.collapsing("Game data", |ui| {
-                            ui.label(format!("Record ID: {}", event.id));
-                            ui.collapsing("Raw conditions and effects", |ui| {
-                                for text in event.conditions.iter().chain(&event.effects) {
-                                    ui.label(text);
-                                }
-                            });
-                            if self.display.file_paths && !event.source.is_empty() {
-                                ui.label(&event.source);
-                            }
-                            if !event.code.is_empty() {
-                                ui.collapsing("Extracted trigger code", |ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&event.code).monospace())
-                                            .wrap(),
-                                    );
+                        crate::ui_polish::resizable_section_state(
+                            ui,
+                            "event-game-data",
+                            "Game data",
+                            260.,
+                            70.,
+                            false,
+                            None,
+                            |ui| {
+                                ui.label(format!("Record ID: {}", event.id));
+                                ui.collapsing("Raw conditions and effects", |ui| {
+                                    for text in event.conditions.iter().chain(&event.effects) {
+                                        ui.label(text);
+                                    }
                                 });
-                            }
-                        });
+                                if self.display.file_paths && !event.source.is_empty() {
+                                    ui.label(&event.source);
+                                }
+                                if !event.code.is_empty() {
+                                    ui.collapsing("Extracted trigger code", |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&event.code).monospace(),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                }
+                            },
+                        );
                     });
                 });
         });

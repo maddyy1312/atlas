@@ -169,7 +169,15 @@ impl Saves {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (key, title) in [("encyclopedia", "Discovered encyclopedia"), ("pda_log", "Recorded PDA messages"), ("pending_radio", "Queued radio messages"), ("scheduled", "Scheduled goals"), ("completed_goals", "Completed goals"), ("scanned_tech", "Completed scans (TechType IDs)"), ("partial_scans", "Partial scans"), ("known_tech", "Additional unlocked technology (TechType IDs)"), ("analyzed_tech", "Analyzed technology (TechType IDs)")] {
                     let values = save[key].as_array().map(Vec::as_slice).unwrap_or_default();
-                    egui::CollapsingHeader::new(format!("{title} ({})", values.len())).id_salt(key).show(ui, |ui| {
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        &format!("save-{key}"),
+                        &format!("{title} ({})", values.len()),
+                        (48. + values.len() as f32 * 22.).min(360.),
+                        60.,
+                        false,
+                        None,
+                        |ui| {
                         for value in values {
                             let label = if key == "scheduled" {
                                 let remaining = value["time"].as_f64().unwrap_or_default() - save["world_time"].as_f64().unwrap_or_default();
@@ -177,9 +185,11 @@ impl Saves {
                             } else { value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()) };
                             if label.to_lowercase().contains(&query) { ui.label(label); }
                         }
-                    });
+                        },
+                    );
                 }
                 ui.weak("Technology lists contain saved additions; the game's default unlocks are not stored here. Cached world cells are not treated as visited locations.");
+                ui.add_space(crate::game_profile::switcher_clearance());
             });
         });
     }

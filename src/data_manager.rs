@@ -361,10 +361,15 @@ impl Manager {
                     "Base Planning",
                     "Planning",
                 ] {
-                    ui.separator();
-                    egui::CollapsingHeader::new(group)
-                        .default_open(true)
-                        .show(ui, |ui| {
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        &format!("game-data-{group}"),
+                        group,
+                        320.,
+                        80.,
+                        true,
+                        None,
+                        |ui| {
                             if group == "Map"
                                 && let Some(request) =
                                     crate::map_imports::panel(ui, root, self.is_busy())
@@ -382,8 +387,10 @@ impl Manager {
                                     action = Some(a)
                                 }
                             }
-                        });
+                        },
+                    );
                 }
+                ui.add_space(crate::game_profile::switcher_clearance());
             });
         });
         if let Some((key, label)) = self.confirm.clone() {

@@ -168,54 +168,69 @@ impl Dashboard {
             .width_range(175.0..=280.)
             .resizable(true)
             .show(ctx, |ui| {
-                ui.add_space(10.);
-                for title in ["Plan", "Discover", "Library"] {
-                    ui.add_space(8.);
-                    ui.weak(title);
-                    for view in [
-                        View::Food,
-                        View::Garden,
-                        View::Sites,
-                        View::Blueprints,
-                        View::Fuel,
-                        View::Completion,
-                        View::Timeline,
-                        View::Resources,
-                        View::SaveBases,
-                        View::Sharing,
-                    ] {
-                        let group = match view {
-                            View::Food
-                            | View::Garden
-                            | View::Sites
-                            | View::Blueprints
-                            | View::Fuel => "Plan",
-                            View::Completion | View::Timeline | View::Resources => "Discover",
-                            _ => "Library",
-                        };
-                        if group == title
-                            && ui
-                                .add_sized(
-                                    [ui.available_width(), 32.],
-                                    egui::Button::selectable(self.view == view, view.title())
-                                        .right_text(""),
-                                )
-                                .clicked()
-                            && self.view != view
-                        {
-                            self.selection_history
-                                .insert(self.view as u8, self.selected.clone());
-                            self.view = view;
-                            self.selected = self
-                                .selection_history
-                                .get(&(view as u8))
-                                .cloned()
-                                .unwrap_or_default();
-                            self.search.clear();
-                            self.status = None;
-                        }
+                crate::ui_polish::sidebar_scroll(ui, "planning-navigation", |ui| {
+                    for title in ["Plan", "Discover", "Library"] {
+                        crate::ui_polish::resizable_section_state(
+                            ui,
+                            &format!("tools-nav-{title}"),
+                            title,
+                            220.,
+                            70.,
+                            true,
+                            None,
+                            |ui| {
+                                for view in [
+                                    View::Food,
+                                    View::Garden,
+                                    View::Sites,
+                                    View::Blueprints,
+                                    View::Fuel,
+                                    View::Completion,
+                                    View::Timeline,
+                                    View::Resources,
+                                    View::SaveBases,
+                                    View::Sharing,
+                                ] {
+                                    let group = match view {
+                                        View::Food
+                                        | View::Garden
+                                        | View::Sites
+                                        | View::Blueprints
+                                        | View::Fuel => "Plan",
+                                        View::Completion | View::Timeline | View::Resources => {
+                                            "Discover"
+                                        }
+                                        _ => "Library",
+                                    };
+                                    if group == title
+                                        && ui
+                                            .add_sized(
+                                                [ui.available_width(), 32.],
+                                                egui::Button::selectable(
+                                                    self.view == view,
+                                                    view.title(),
+                                                )
+                                                .right_text(""),
+                                            )
+                                            .clicked()
+                                        && self.view != view
+                                    {
+                                        self.selection_history
+                                            .insert(self.view as u8, self.selected.clone());
+                                        self.view = view;
+                                        self.selected = self
+                                            .selection_history
+                                            .get(&(view as u8))
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        self.search.clear();
+                                        self.status = None;
+                                    }
+                                }
+                            },
+                        );
                     }
-                }
+                });
             });
     }
     pub fn add_site(&mut self, position: [f32; 3]) {
