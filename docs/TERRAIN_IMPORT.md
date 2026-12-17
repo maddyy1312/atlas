@@ -49,7 +49,7 @@ order. Mini2 depth, cave and viewing-mesh processors run concurrently. The manag
 mesher writes each eight-triangle face in one buffered operation.
 
 Completed terrain results are retained under
-`data.import-work/build/work/terrain-cache/`, with at most two variants. Cache keys
+`data.import-work/build/work/terrain-cache/`, with at most four variants. Cache keys
 include source files and timestamps, processor contents, exporter/mesher identity,
 quality, geometry origin, cave slots and labels. Every restored file is checked
 against its size and SHA-256 before being copied into staging. Quality/source or

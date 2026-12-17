@@ -37,7 +37,6 @@ fn command(executable: &Path, parent: u32) -> Command {
         return command;
     }
     let mut command = crate::process::command(executable);
-    #[cfg(unix)]
     command.arg("--atlas-wait-for").arg(parent.to_string());
     command
 }
@@ -68,6 +67,23 @@ pub fn wait_for_previous() -> Result<(), String> {
                 return Err("Previous Atlas instance did not close".into());
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            let waited = unsafe { WaitForSingleObject(handle, 30_000) };
+            unsafe { CloseHandle(handle) };
+            if waited != 0 {
+                return Err("Previous Atlas instance did not close".into());
+            }
         }
     }
     Ok(())

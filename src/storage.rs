@@ -13,13 +13,37 @@ struct Config {
     data_directory: PathBuf,
 }
 
+static CONFIG_ERROR: OnceLock<Option<String>> = OnceLock::new();
+/// Set when a saved storage config exists but cannot be used, so the UI can
+/// explain the fallback instead of looking like imported data vanished.
+pub fn config_error() -> Option<&'static str> {
+    CONFIG_ERROR.get().and_then(|e| e.as_deref())
+}
 fn configured(home: &Path, game: crate::game_profile::Game) -> PathBuf {
-    std::fs::read(home.join(game.storage_file()))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
+    let fallback = game.state_at(home).join("data");
+    let path = home.join(game.storage_file());
+    let Ok(bytes) = std::fs::read(&path) else {
+        return fallback;
+    };
+    match serde_json::from_slice::<Config>(&bytes)
         .map(|c| crate::setup::relocated_path(c.data_directory))
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| game.state_at(&home).join("data"))
+    {
+        Ok(directory) if directory.is_absolute() => directory,
+        Ok(_) => {
+            let _ = CONFIG_ERROR.set(Some(format!(
+                "Saved data folder in {} is not an absolute path; using the default folder.",
+                path.display()
+            )));
+            fallback
+        }
+        Err(error) => {
+            let _ = CONFIG_ERROR.set(Some(format!(
+                "Saved storage setting {} is unreadable ({error}); using the default data folder. Your imported data has not been deleted.",
+                path.display()
+            )));
+            fallback
+        }
+    }
 }
 pub fn data_dir() -> PathBuf {
     static ROOTS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
@@ -75,7 +99,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             path: data_dir().display().to_string(),
-            error: None,
+            error: config_error().map(str::to_owned),
             picker: None,
         }
     }

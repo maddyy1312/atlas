@@ -134,8 +134,14 @@ pub struct Projections {
 }
 impl Projections {
     pub fn ensure(&mut self, ctx: &egui::Context, exploded: bool) {
-        if let Some((state, result)) = self.receiver.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.receiver = None;
+        if let Some(polled) = crate::worker::poll(&mut self.receiver) {
+            let (state, result) = match polled {
+                Ok(pair) => pair,
+                Err(e) => {
+                    self.error = Some(e.into());
+                    return;
+                }
+            };
             match result {
                 Ok(p) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied(

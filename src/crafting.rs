@@ -178,8 +178,16 @@ impl Crafting {
         self.stock_source = None;
         self.calculation = Default::default();
         self.checklist = Default::default();
-        match std::fs::read_to_string(self.data_dir.join("recipes.json"))
+        match std::fs::metadata(self.data_dir.join("recipes.json"))
             .map_err(|e| e.to_string())
+            .and_then(|meta| {
+                if meta.len() > 32 * 1024 * 1024 {
+                    Err("Recipes catalog exceeds its supported size".into())
+                } else {
+                    std::fs::read_to_string(self.data_dir.join("recipes.json"))
+                        .map_err(|e| e.to_string())
+                }
+            })
             .and_then(|s| Catalog::parse(&s))
         {
             Ok(catalog) => {

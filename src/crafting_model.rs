@@ -70,7 +70,7 @@ impl Catalog {
         Ok(catalog)
     }
     fn dependencies(&self, id: &str, result: &mut BTreeSet<String>) {
-        if !result.insert(id.into()) {
+        if result.len() >= 10000 || !result.insert(id.into()) {
             return;
         }
         if let Some(item) = self.items.get(id) {
@@ -108,6 +108,9 @@ impl Catalog {
             .items
             .get(id)
             .ok_or_else(|| format!("Unknown ingredient: {id}"))?;
+        if path.len() >= 128 {
+            return Err("Recipe chain is too deep".into());
+        }
         if !path.insert(id.into()) {
             return Err(format!("Recipe cycle at {id}"));
         }
@@ -151,6 +154,9 @@ impl Catalog {
             let quantity = wanted - used;
             if quantity == 0 {
                 return Ok(None);
+            }
+            if path.len() >= 128 {
+                return Err("Recipe chain is too deep".into());
             }
             if !path.insert(id.into()) {
                 return Err(format!("Recipe cycle at {id}"));

@@ -204,7 +204,7 @@ class TerrainCache:
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
-            for old in entries[12:]:
+            for old in entries[4:]:
                 shutil.rmtree(old)
         finally:
             if temporary.exists():

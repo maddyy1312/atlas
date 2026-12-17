@@ -178,15 +178,21 @@ impl Models {
                 ctx.request_repaint();
             });
         }
-        if let Some(result) = self.index.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.index = None;
+        if let Some(result) = crate::worker::poll(&mut self.index) {
             match result {
-                Ok(records) => self.records = records,
-                Err(e) => self.error = Some(e),
+                Ok(Ok(records)) => self.records = records,
+                Ok(Err(e)) => self.error = Some(e),
+                Err(e) => self.error = Some(e.into()),
             }
         }
-        if let Some((id, result)) = self.image.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.image = None;
+        if let Some(polled) = crate::worker::poll(&mut self.image) {
+            let (id, result) = match polled {
+                Ok(pair) => pair,
+                Err(e) => {
+                    self.error = Some(e.into());
+                    return;
+                }
+            };
             match result {
                 Ok(p) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied(

@@ -59,7 +59,20 @@ mod map_screen;
 use app::*;
 use map_screen::*;
 
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Windows release builds have no console; keep a diagnosable log.
+        let _ = std::fs::create_dir_all(setup::app_dir());
+        let _ = std::fs::write(
+            setup::app_dir().join("atlas-panic.log"),
+            format!("Atlas panicked: {info}\n"),
+        );
+        previous(info);
+    }));
+}
 fn main() -> eframe::Result {
+    install_panic_hook();
     if std::env::args().any(|a| a == "--mcp") {
         if let Err(error) = mcp::stdio() {
             eprintln!("{error}");
