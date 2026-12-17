@@ -4,7 +4,7 @@ mod runner;
 use eframe::egui;
 #[cfg(test)]
 use runner::profile_arguments;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use runner::run_command;
 use runner::{ImportMode, ImportOptions, Message, QueuedImport, import_queue};
 use std::{
