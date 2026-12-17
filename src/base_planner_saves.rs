@@ -438,10 +438,9 @@ impl Planner {
                                             )
                                             .on_hover_text(name.as_ref())
                                             .clicked()
+                                            && let Err(error) = self.library.open(&path)
                                         {
-                                            if let Err(error) = self.library.open(&path) {
-                                                self.library.status = Some(error);
-                                            }
+                                            self.library.status = Some(error);
                                         }
                                     },
                                 );

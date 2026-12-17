@@ -55,10 +55,10 @@ impl BrowseIndex {
             selected_only,
             selected: plan.selected.keys().cloned().collect(),
         };
-        if let Some((previous, result)) = &self.cached {
-            if previous == &key {
-                return result.clone();
-            }
+        if let Some((previous, result)) = &self.cached
+            && previous == &key
+        {
+            return result.clone();
         }
         let mut result = BrowseResult::default();
         for item in &self.ordered {

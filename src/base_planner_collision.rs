@@ -487,19 +487,19 @@ pub fn raycast(
                     .min_by(|a, b| a.0.total_cmp(&b.0)),
                 _ => None,
             };
-            if let Some((distance, normal)) = hit {
-                if distance < nearest {
-                    nearest = distance;
-                    result = Some(RayHit {
-                        placement_id: at.id,
-                        collider_id: s.id,
-                        position: add(origin, mul(direction, distance)),
-                        normal,
-                        constructable: s.constructable,
-                        tag_id: s.tag_id,
-                        layer: s.layer,
-                    });
-                }
+            if let Some((distance, normal)) = hit
+                && distance < nearest
+            {
+                nearest = distance;
+                result = Some(RayHit {
+                    placement_id: at.id,
+                    collider_id: s.id,
+                    position: add(origin, mul(direction, distance)),
+                    normal,
+                    constructable: s.constructable,
+                    tag_id: s.tag_id,
+                    layer: s.layer,
+                });
             }
         }
     }
@@ -556,7 +556,7 @@ mod tests {
             validate(
                 &query,
                 &[wall.clone()],
-                &[at.clone()],
+                std::slice::from_ref(&at),
                 &candidate,
                 allowed.clone()
             )
@@ -577,7 +577,13 @@ mod tests {
     #[test]
     fn ray_hits_nearest_surface_and_ignores_inside_origin() {
         let (_, wall, at, _) = fixture();
-        let hit = raycast(&[wall.clone()], &[at.clone()], [0., 0., 5.], [0., 0., -1.]).unwrap();
+        let hit = raycast(
+            std::slice::from_ref(&wall),
+            std::slice::from_ref(&at),
+            [0., 0., 5.],
+            [0., 0., -1.],
+        )
+        .unwrap();
         assert_eq!(hit.collider_id, "mount");
         assert!((hit.position[2] - 1.).abs() < 1e-5);
         assert!(raycast(&[wall], &[at], [0.; 3], [0., 0., 1.]).is_none());

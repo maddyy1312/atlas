@@ -289,6 +289,14 @@ impl Catalog {
     }
 }
 
+pub fn valid_icon_path(name: &str) -> bool {
+    name.strip_prefix("crafting-icons/").is_some_and(|file| {
+        file.len() == 68
+            && file.ends_with(".png")
+            && file[..64].bytes().all(|c| c.is_ascii_hexdigit())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,12 +397,4 @@ mod tests {
         assert!(Catalog::parse(r#"[{"id":"x","name":"X","category":"x","output":0}]"#).is_err());
         assert!(catalog().expand("part", u64::MAX).is_err());
     }
-}
-
-pub fn valid_icon_path(name: &str) -> bool {
-    name.strip_prefix("crafting-icons/").is_some_and(|file| {
-        file.len() == 68
-            && file.ends_with(".png")
-            && file[..64].bytes().all(|c| c.is_ascii_hexdigit())
-    })
 }

@@ -123,37 +123,37 @@ impl Dashboard {
                         }
                     });
                 });
-                if let Some(plan) = &self.shared {
-                    if let Some(base) = &plan.base {
-                        card(ui, |ui| {
-                            ui.strong(format!("Ready to load: {}", plan.name));
-                            let count =
-                                |key| base[key].as_array().map(Vec::len).unwrap_or(0).to_string();
-                            metrics(
-                                ui,
-                                &[
-                                    ("Base pieces", count("placements")),
-                                    ("Interior pieces", count("attachments")),
-                                ],
-                            );
-                            base_diagram(ui, base);
-                            ui.checkbox(&mut self.replace, "Replace current base plan");
-                            if ui
-                                .button(if self.replace {
-                                    "Replace current base plan"
-                                } else {
-                                    "Add to current base plan"
-                                })
-                                .clicked()
-                            {
-                                *action = Some(Action::Base {
-                                    plan: base.clone(),
-                                    replace: self.replace,
-                                });
-                            }
-                            ui.weak("Base changes remain unsaved until you save them.");
-                        });
-                    }
+                if let Some(plan) = &self.shared
+                    && let Some(base) = &plan.base
+                {
+                    card(ui, |ui| {
+                        ui.strong(format!("Ready to load: {}", plan.name));
+                        let count =
+                            |key| base[key].as_array().map(Vec::len).unwrap_or(0).to_string();
+                        metrics(
+                            ui,
+                            &[
+                                ("Base pieces", count("placements")),
+                                ("Interior pieces", count("attachments")),
+                            ],
+                        );
+                        base_diagram(ui, base);
+                        ui.checkbox(&mut self.replace, "Replace current base plan");
+                        if ui
+                            .button(if self.replace {
+                                "Replace current base plan"
+                            } else {
+                                "Add to current base plan"
+                            })
+                            .clicked()
+                        {
+                            *action = Some(Action::Base {
+                                plan: base.clone(),
+                                replace: self.replace,
+                            });
+                        }
+                        ui.weak("Base changes remain unsaved until you save them.");
+                    });
                 }
             });
     }

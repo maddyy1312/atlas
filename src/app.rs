@@ -93,8 +93,8 @@ impl DistributionApp {
                         atlas.center = [p[0], p[2]];
                         atlas.goto_marker = Some([p[0], p[2]]);
                         atlas.zoom = 5.;
-                        if let Some(index) = map_index(&atlas.meta, p[0], p[2]) {
-                            if let Some((layer, _)) = atlas
+                        if let Some(index) = map_index(&atlas.meta, p[0], p[2])
+                            && let Some((layer, _)) = atlas
                                 .maps
                                 .iter()
                                 .enumerate()
@@ -104,12 +104,11 @@ impl DistributionApp {
                                     h.is_finite().then_some((i, (h - p[1]).abs()))
                                 })
                                 .min_by(|a, b| a.1.total_cmp(&b.1))
-                            {
-                                atlas.layer = layer;
-                                atlas.small_caves = false;
-                                atlas.biome_step = layer.saturating_sub(1);
-                                atlas.reset_map_selection();
-                            }
+                        {
+                            atlas.layer = layer;
+                            atlas.small_caves = false;
+                            atlas.biome_step = layer.saturating_sub(1);
+                            atlas.reset_map_selection();
                         }
                     }
                     if let Some(tech) = tech {
@@ -614,11 +613,10 @@ impl DistributionApp {
                 if changed { self.ai_control.save(); }
                 ui.label(&self.ai_control_status);
                 ui.weak("MCP connects to this window only. Start the MCP client with the Atlas executable and --mcp. Disabling AI control disconnects clients.");
-                if ui.button("Copy MCP client configuration").clicked() {
-                    if let Ok(exe) = std::env::current_exe() {
+                if ui.button("Copy MCP client configuration").clicked()
+                    && let Ok(exe) = std::env::current_exe() {
                         ui.ctx().copy_text(serde_json::json!({"mcpServers":{"atlas":{"command":exe,"args":["--mcp"],"env":{"ATLAS_HOME":setup::app_dir()}}}}).to_string());
                     }
-                }
             });
             ui.add_space(12.0);
             restart = self.storage.ui(ui, busy);
@@ -672,10 +670,10 @@ impl DistributionApp {
             .clicked()
         {
             self.show_setup = false;
-            if self.screen != AppScreen::Map {
-                if let Some(atlas) = &mut self.atlas {
-                    atlas.placing_site = false;
-                }
+            if self.screen != AppScreen::Map
+                && let Some(atlas) = &mut self.atlas
+            {
+                atlas.placing_site = false;
             }
         }
     }

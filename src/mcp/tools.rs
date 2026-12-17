@@ -398,25 +398,23 @@ fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
     if !valid {
         return Err(format!("Invalid type for {path}"));
     }
-    if let Some(choices) = schema["enum"].as_array() {
-        if !choices.contains(value) {
-            return Err(format!("Unsupported value for {path}"));
-        }
+    if let Some(choices) = schema["enum"].as_array()
+        && !choices.contains(value)
+    {
+        return Err(format!("Unsupported value for {path}"));
     }
-    if let Some(n) = value.as_f64() {
-        if schema["minimum"].as_f64().is_some_and(|min| n < min)
-            || schema["maximum"].as_f64().is_some_and(|max| n > max)
-        {
-            return Err(format!("Out of range: {path}"));
-        }
+    if let Some(n) = value.as_f64()
+        && (schema["minimum"].as_f64().is_some_and(|min| n < min)
+            || schema["maximum"].as_f64().is_some_and(|max| n > max))
+    {
+        return Err(format!("Out of range: {path}"));
     }
-    if let Some(s) = value.as_str() {
-        if schema["maxLength"]
+    if let Some(s) = value.as_str()
+        && schema["maxLength"]
             .as_u64()
             .is_some_and(|n| s.len() > n as usize)
-        {
-            return Err(format!("String too long: {path}"));
-        }
+    {
+        return Err(format!("String too long: {path}"));
     }
     if let Some(o) = value.as_object() {
         if let Some(required) = schema["required"].as_array() {

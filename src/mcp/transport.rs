@@ -99,10 +99,10 @@ impl Service {
     fn start_at(ctx: egui::Context, path: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
         if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(ep) = serde_json::from_slice::<Endpoint>(&bytes) {
-                if call_endpoint(&ep, "ping", json!({})).is_ok() {
-                    return Err("Another Atlas window already provides MCP. Connect to that window or disable its AI control first.".into());
-                }
+            if let Ok(ep) = serde_json::from_slice::<Endpoint>(&bytes)
+                && call_endpoint(&ep, "ping", json!({})).is_ok()
+            {
+                return Err("Another Atlas window already provides MCP. Connect to that window or disable its AI control first.".into());
             }
             if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
                 std::fs::remove_file(&path).map_err(|e| e.to_string())?;
@@ -214,10 +214,10 @@ impl Service {
 impl Drop for Service {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Ok(bytes) = std::fs::read(&self.path) {
-            if serde_json::from_slice::<Endpoint>(&bytes).is_ok_and(|e| e.token == self.token) {
-                let _ = std::fs::remove_file(&self.path);
-            }
+        if let Ok(bytes) = std::fs::read(&self.path)
+            && serde_json::from_slice::<Endpoint>(&bytes).is_ok_and(|e| e.token == self.token)
+        {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }

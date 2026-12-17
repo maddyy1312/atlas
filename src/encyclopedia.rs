@@ -203,10 +203,11 @@ impl Encyclopedia {
         if self.search_index.len() != self.entries.len() {
             self.rebuild_search_index();
         }
-        if let Some((previous, unused, matches)) = &self.search_cache {
-            if previous == query && *unused == self.show_unused {
-                return matches.clone();
-            }
+        if let Some((previous, unused, matches)) = &self.search_cache
+            && previous == query
+            && *unused == self.show_unused
+        {
+            return matches.clone();
         }
         let mut matches = SearchMatches {
             pda: Vec::with_capacity(self.entries.len()),
@@ -316,7 +317,7 @@ impl Encyclopedia {
                                     ui,
                                     &self.tree,
                                     &self.entries,
-                                    &pda_matches,
+                                    pda_matches,
                                     &mut self.open,
                                     &mut self.selected,
                                     self.save.as_deref(),
@@ -348,7 +349,7 @@ impl Encyclopedia {
                                         ui,
                                         nodes,
                                         &self.entries,
-                                        &reference_matches,
+                                        reference_matches,
                                         &mut self.open,
                                         &mut self.selected,
                                         self.save.as_deref(),

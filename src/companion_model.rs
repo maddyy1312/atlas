@@ -105,8 +105,8 @@ impl SharedPlan {
                 return Err("Invalid marker.".into());
             }
         }
-        if let Some(f) = &self.farm {
-            if f.crops.len() > 1000
+        if let Some(f) = &self.farm
+            && (f.crops.len() > 1000
                 || f.packed.len() > 1000
                 || f.outputs.len() > 1000
                 || f.harvests.len() > 1000
@@ -122,10 +122,9 @@ impl SharedPlan {
                     .iter()
                     .chain(f.packed.iter())
                     .chain(f.harvests.iter())
-                    .any(|(k, v)| k.len() > 128 || *v > 100000)
-            {
-                return Err("Invalid farming plan.".into());
-            }
+                    .any(|(k, v)| k.len() > 128 || *v > 100000))
+        {
+            return Err("Invalid farming plan.".into());
         }
         Ok(())
     }

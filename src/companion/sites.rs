@@ -320,17 +320,15 @@ impl Dashboard {
                 .and_then(|s| s["locations"].as_array())
                 .and_then(|v| v.iter().find(|v| v["name"] == "Player"))
                 .and_then(|v| completion::point(v, "position"))
-            {
-                if ui
+                && ui
                     .add_enabled(
                         self.sites.len() < 4,
                         egui::Button::new("Use player location"),
                     )
                     .clicked()
-                {
-                    self.add_site(p);
-                    changed = true
-                }
+            {
+                self.add_site(p);
+                changed = true
             }
             ui.label("Search radius");
             changed |= ui

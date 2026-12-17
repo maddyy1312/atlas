@@ -41,7 +41,7 @@ fn command(executable: &Path, parent: u32) -> Command {
     command
 }
 pub fn launch() -> std::io::Result<Child> {
-    Ok(command(&std::env::current_exe()?, std::process::id()).spawn()?)
+    command(&std::env::current_exe()?, std::process::id()).spawn()
 }
 /// Called before Cocoa/winit initialization in the replacement process.
 pub fn wait_for_previous() -> Result<(), String> {

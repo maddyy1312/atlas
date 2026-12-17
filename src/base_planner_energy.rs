@@ -172,10 +172,10 @@ fn power_piece(
         &rules["energy"][kind]
     };
     let read = |field: &str| {
-        if field == "standard_vehicle_capacity" {
-            if let Some(capacity) = charging_capacity.filter(|n| n.is_finite() && *n > 0.0) {
-                return Some(capacity);
-            }
+        if field == "standard_vehicle_capacity"
+            && let Some(capacity) = charging_capacity.filter(|n| n.is_finite() && *n > 0.0)
+        {
+            return Some(capacity);
         }
         number(&piece.power, field).or_else(|| number(global, field))
     };
@@ -304,7 +304,7 @@ pub fn totals(
         }
     }
     let mut network: BTreeMap<u64, usize> = BTreeMap::new();
-    for (&id, _) in &parent {
+    for &id in parent.keys() {
         let root = root(&parent, id);
         let index = *network.entry(root).or_insert_with(|| {
             let initial = number(&rules["integrity"], "initial_strength").unwrap_or_else(|| {
@@ -377,17 +377,17 @@ pub fn totals(
             ));
             continue;
         }
-        if piece.key() == "BaseBulkhead" || piece.occupancy == "bulkhead" {
-            if let Some((point, _)) = base_planner_rules::attachment_transform(
+        if (piece.key() == "BaseBulkhead" || piece.occupancy == "bulkhead")
+            && let Some((point, _)) = base_planner_rules::attachment_transform(
                 pieces,
                 placement,
                 piece,
                 attachment.wall_slot,
-            ) {
-                let position = point.map(|v| (v * 100.).round() as i32);
-                if !counted_bulkheads.insert((root(&parent, placement.id), position)) {
-                    continue;
-                }
+            )
+        {
+            let position = point.map(|v| (v * 100.).round() as i32);
+            if !counted_bulkheads.insert((root(&parent, placement.id), position)) {
+                continue;
             }
         }
         if matches!(piece.key(), "BasePartition" | "BasePartitionDoor")
@@ -496,7 +496,7 @@ mod tests {
             &rules(),
             &catalog,
             &[cell.clone(), solar.clone()],
-            &[fitted.clone()],
+            std::slice::from_ref(&fitted),
             1.0,
             1.0,
         );
@@ -538,7 +538,7 @@ mod tests {
             &r,
             &[cell.clone(), reinforcement.clone()],
             &p,
-            &[attachment.clone()],
+            std::slice::from_ref(&attachment),
             5.0,
             1.0,
         );
@@ -546,7 +546,7 @@ mod tests {
             &r,
             &[cell.clone(), reinforcement.clone()],
             &p,
-            &[attachment.clone()],
+            std::slice::from_ref(&attachment),
             50.0,
             1.0,
         );
@@ -642,7 +642,7 @@ mod tests {
             totals(
                 &rules(),
                 &catalog,
-                &[parent.clone()],
+                std::slice::from_ref(&parent),
                 &[a.clone()],
                 5.0,
                 1.0,

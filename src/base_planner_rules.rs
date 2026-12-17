@@ -288,8 +288,8 @@ pub fn snap(
         "LargeRoom" | "LargeRoomRotated" => 50.0,
         _ => 20.0,
     };
-    if piece.is_cell() {
-        if let Some((target, _)) = placed
+    if piece.is_cell()
+        && let Some((target, _)) = placed
             .iter()
             .filter_map(|p| {
                 find_piece(pieces, &p.tech)
@@ -310,13 +310,12 @@ pub fn snap(
             })
             .filter(|(_, d)| *d <= search)
             .min_by(|a, b| a.1.total_cmp(&b.1))
-        {
-            result.base_id = Some(if target.base_id == 0 {
-                target.id
-            } else {
-                target.base_id
-            });
-        }
+    {
+        result.base_id = Some(if target.base_id == 0 {
+            target.id
+        } else {
+            target.base_id
+        });
     }
     let mut best = 7.5f32;
     for other in placed {
@@ -460,14 +459,14 @@ pub fn validate(
         if cells.intersection(&other_cells).next().is_some() {
             return Err(format!("Overlaps {}", p.name));
         }
-        if piece.cell_type == "Foundation" {
-            if cells.iter().any(|c| {
+        if piece.cell_type == "Foundation"
+            && cells.iter().any(|c| {
                 other_cells
                     .iter()
                     .any(|o| c[0] == o[0] && c[2] == o[2] && o[1] < c[1])
-            }) {
-                return Err("Foundations cannot be built above existing base cells".into());
-            }
+            })
+        {
+            return Err("Foundations cannot be built above existing base cells".into());
         }
         if piece.cell_type == "Foundation"
             && cells.iter().any(|c| {
@@ -657,14 +656,13 @@ pub fn validate(
         )
     {
         for other in placed {
-            if let Some(p) = find_piece(pieces, &other.tech) {
-                if room(&p.cell_type)
-                    && occupied_cells(p, other)
-                        .iter()
-                        .any(|c| cells.contains(&[c[0], c[1] - 1, c[2]]))
-                {
-                    return Err("This piece cannot occupy a room's immediate support cells".into());
-                }
+            if let Some(p) = find_piece(pieces, &other.tech)
+                && room(&p.cell_type)
+                && occupied_cells(p, other)
+                    .iter()
+                    .any(|c| cells.contains(&[c[0], c[1] - 1, c[2]]))
+            {
+                return Err("This piece cannot occupy a room's immediate support cells".into());
             }
         }
     }
@@ -790,10 +788,9 @@ pub fn interior_allowed(
             .extra
             .get("constructable")
             .and_then(|v| v.get("allowedInBase"))
+        && (value.as_bool() == Some(false) || value.as_i64() == Some(0))
     {
-        if value.as_bool() == Some(false) || value.as_i64() == Some(0) {
-            return Err("The game does not allow this constructable inside a base".into());
-        }
+        return Err("The game does not allow this constructable inside a base".into());
     }
     if !component.allowed_on.is_empty()
         && !component
@@ -849,8 +846,7 @@ pub fn interior_allowed(
                 }
                 if let Some((point, _)) =
                     attachment_transform(pieces, parent, component, Some(slot))
-                {
-                    if attachments.iter().any(|a| {
+                    && attachments.iter().any(|a| {
                         find_piece(pieces, &a.tech)
                             .is_some_and(|p| p.occupancy == "bulkhead" || p.key() == "BaseBulkhead")
                             && placed
@@ -862,33 +858,32 @@ pub fn interior_allowed(
                                     })
                                 })
                                 .is_some_and(|(other, _)| distance(point, other) < 0.1)
-                    }) {
-                        return Err("This connection already has a bulkhead".into());
-                    }
+                    })
+                {
+                    return Err("This connection already has a bulkhead".into());
                 }
-                if let Some(wall) = owner.walls.get(slot) {
-                    if let Some(socket) = owner.connectors.iter().find(|c| {
+                if let Some(wall) = owner.walls.get(slot)
+                    && let Some(socket) = owner.connectors.iter().find(|c| {
                         c.kind == "connection" && c.cell == wall.cell && c.normal == wall.normal
-                    }) {
-                        if placed.iter().filter(|p| p.id != parent_id).any(|p| {
-                            find_piece(pieces, &p.tech).is_some_and(|pc| {
-                                pc.connectors
-                                    .iter()
-                                    .any(|c| socket_pair(socket, c, parent, p))
-                                    && !matches!(
-                                        pc.cell_type.as_str(),
-                                        "Room"
-                                            | "LargeRoom"
-                                            | "LargeRoomRotated"
-                                            | "Corridor"
-                                            | "Moonpool"
-                                            | "MoonpoolRotated"
-                                    )
-                            })
-                        }) {
-                            return Err("The connected piece cannot accept a bulkhead".into());
-                        }
-                    }
+                    })
+                    && placed.iter().filter(|p| p.id != parent_id).any(|p| {
+                        find_piece(pieces, &p.tech).is_some_and(|pc| {
+                            pc.connectors
+                                .iter()
+                                .any(|c| socket_pair(socket, c, parent, p))
+                                && !matches!(
+                                    pc.cell_type.as_str(),
+                                    "Room"
+                                        | "LargeRoom"
+                                        | "LargeRoomRotated"
+                                        | "Corridor"
+                                        | "Moonpool"
+                                        | "MoonpoolRotated"
+                                )
+                        })
+                    })
+                {
+                    return Err("The connected piece cannot accept a bulkhead".into());
                 }
             } else if blocked.contains(&slot) {
                 return Err("This wall is used by a base connection".into());
@@ -962,17 +957,15 @@ pub fn interior_allowed(
                     .walls
                     .iter()
                     .position(|w| w.cell == Some(cell) && w.normal == normal)
-                {
-                    if blocked_walls(pieces, placed, parent_id).contains(&wall_slot)
+                    && (blocked_walls(pieces, placed, parent_id).contains(&wall_slot)
                         || entries.iter().any(|a| {
                             a.wall_slot == Some(wall_slot)
                                 && find_piece(pieces, &a.tech).is_some_and(|p| {
                                     matches!(p.occupancy.as_str(), "wall" | "console" | "bulkhead")
                                 })
-                        })
-                    {
-                        return Err("That perimeter wall is occupied or connected".into());
-                    }
+                        }))
+                {
+                    return Err("That perimeter wall is occupied or connected".into());
                 }
             }
             let mut mask = 0u8;

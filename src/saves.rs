@@ -35,7 +35,8 @@ impl Saves {
                 include_str!("../tools/save_base_plans.py"),
                 include_str!("../tools/read_save.py")
             );
-            let result = (|| -> Result<Value, String> {
+
+            (|| -> Result<Value, String> {
                 use std::io::Write;
                 let mut child = crate::process::command(crate::setup::local_python())
                     .args([
@@ -67,8 +68,7 @@ impl Saves {
                 } else {
                     Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
                 }
-            })();
-            result
+            })()
         }));
     }
     /// Collect a completed worker result without blocking the UI event loop.

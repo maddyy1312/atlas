@@ -103,7 +103,7 @@ pub fn show_error(message: &str) {
             "--error",
             "--title=Atlas could not save changes",
             "--text",
-            &message,
+            message,
         ])
         .status();
 }

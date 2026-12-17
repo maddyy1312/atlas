@@ -201,19 +201,18 @@ impl Dashboard {
                                         .right_text(""),
                                 )
                                 .clicked()
+                            && self.view != view
                         {
-                            if self.view != view {
-                                self.selection_history
-                                    .insert(self.view as u8, self.selected.clone());
-                                self.view = view;
-                                self.selected = self
-                                    .selection_history
-                                    .get(&(view as u8))
-                                    .cloned()
-                                    .unwrap_or_default();
-                                self.search.clear();
-                                self.status = None;
-                            }
+                            self.selection_history
+                                .insert(self.view as u8, self.selected.clone());
+                            self.view = view;
+                            self.selected = self
+                                .selection_history
+                                .get(&(view as u8))
+                                .cloned()
+                                .unwrap_or_default();
+                            self.search.clear();
+                            self.status = None;
                         }
                     }
                 }

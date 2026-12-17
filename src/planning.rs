@@ -45,10 +45,10 @@ pub struct Data {
 static CACHE: OnceLock<Mutex<BTreeMap<std::path::PathBuf, crate::reference_cache::Cache<Data>>>> =
     OnceLock::new();
 pub fn invalidate(root: &Path) {
-    if let Some(cache) = CACHE.get() {
-        if let Some(cache) = cache.lock().unwrap().get_mut(root) {
-            cache.invalidate();
-        }
+    if let Some(cache) = CACHE.get()
+        && let Some(cache) = cache.lock().unwrap().get_mut(root)
+    {
+        cache.invalidate();
     }
 }
 pub(crate) fn load_state(root: &Path, ctx: &egui::Context) -> crate::reference_cache::State<Data> {

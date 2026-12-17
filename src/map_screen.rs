@@ -449,7 +449,7 @@ impl Atlas {
             map_biomes: assets::bytes("biomes.bin").to_vec(),
             map_data_root: assets::loaded_directory()
                 .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| storage::data_dir()),
+                .unwrap_or_else(storage::data_dir),
             meta,
             objects,
             slots,
@@ -702,16 +702,16 @@ impl Atlas {
             return;
         }
         self.update_floating_island_bounds();
-        if self.alternate_surface.is_none() {
-            if let Some(bounds) = self.floating_island_bounds {
-                self.alternate_surface = Some(maps::without_floating_island(
-                    ctx,
-                    &self.meta,
-                    &self.maps[1],
-                    &self.cave_intervals,
-                    bounds,
-                ));
-            }
+        if self.alternate_surface.is_none()
+            && let Some(bounds) = self.floating_island_bounds
+        {
+            self.alternate_surface = Some(maps::without_floating_island(
+                ctx,
+                &self.meta,
+                &self.maps[1],
+                &self.cave_intervals,
+                bounds,
+            ));
         }
         if let Some(alternate) = &mut self.alternate_surface {
             std::mem::swap(&mut self.maps[1], alternate);

@@ -407,12 +407,12 @@ fn matches_text(text: &str, query: &str) -> bool {
 pub fn resource_sources(app: &DistributionApp, args: &Value) -> Result<Value, String> {
     let query = string(args, "query")?;
     let mut names = std::collections::BTreeMap::<String, String>::new();
-    if let Ok(value) = read("planning") {
-        if let Some(table) = value["names"].as_object() {
-            for (k, v) in table {
-                if let Some(name) = v.as_str() {
-                    names.insert(k.clone(), name.into());
-                }
+    if let Ok(value) = read("planning")
+        && let Some(table) = value["names"].as_object()
+    {
+        for (k, v) in table {
+            if let Some(name) = v.as_str() {
+                names.insert(k.clone(), name.into());
             }
         }
     }

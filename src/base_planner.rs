@@ -272,12 +272,12 @@ impl Planner {
         }
         let size = egui::vec2(36., 36.);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if ui.is_rect_visible(rect) {
-            if let Some(texture) = self.icons.get(ui.ctx(), &self.root, &piece.icon, 0) {
-                egui::Image::new(&texture)
-                    .fit_to_exact_size(size)
-                    .paint_at(ui, rect);
-            }
+        if ui.is_rect_visible(rect)
+            && let Some(texture) = self.icons.get(ui.ctx(), &self.root, &piece.icon, 0)
+        {
+            egui::Image::new(&texture)
+                .fit_to_exact_size(size)
+                .paint_at(ui, rect);
         }
     }
     fn compact_cost(&self, piece: &Piece) -> String {
@@ -355,10 +355,10 @@ impl Planner {
                             )
                         });
                     let button = ui.add_enabled(allowed.is_ok(), egui::Button::new("Add"));
-                    if button.clicked() {
-                        if let Some(parent) = parent {
-                            self.add_attachment(parent, &piece, target_slot);
-                        }
+                    if button.clicked()
+                        && let Some(parent) = parent
+                    {
+                        self.add_attachment(parent, &piece, target_slot);
                     }
                     if let Err(reason) = allowed {
                         button.on_disabled_hover_text(reason);
@@ -1493,30 +1493,28 @@ impl Planner {
                                             })
                                 })
                         });
-                        if matches!(role, "floor_cover" | "ceiling_cover") {
-                            if let Some(cell) = part
+                        if matches!(role, "floor_cover" | "ceiling_cover")
+                            && let Some(cell) = part
                                 .get("cell")
                                 .and_then(|v| serde_json::from_value::<[i32; 3]>(v.clone()).ok())
-                            {
-                                if rules::cover_is_open(
-                                    &self.data.pieces,
-                                    &self.plan.placements,
-                                    &openings,
-                                    p.id,
-                                    cell,
-                                    role == "ceiling_cover",
-                                ) {
-                                    if let Some(opened) = part["opened_mesh"].as_str() {
-                                        meshes.push(opened);
-                                        continue;
-                                    }
-                                    // Older corridor imports lack the opened
-                                    // insert; keep the surrounding panel until
-                                    // reimport rather than leaving a full hole.
-                                    if piece.cell_type != "Corridor" {
-                                        continue;
-                                    }
-                                }
+                            && rules::cover_is_open(
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                &openings,
+                                p.id,
+                                cell,
+                                role == "ceiling_cover",
+                            )
+                        {
+                            if let Some(opened) = part["opened_mesh"].as_str() {
+                                meshes.push(opened);
+                                continue;
+                            }
+                            // Older corridor imports lack the opened
+                            // insert; keep the surrounding panel until
+                            // reimport rather than leaving a full hole.
+                            if piece.cell_type != "Corridor" {
+                                continue;
                             }
                         }
                         if role == "wall" && occupied {
@@ -1538,11 +1536,13 @@ impl Planner {
                         if role == "exterior_support" {
                             continue;
                         }
-                        if role == "exterior_floor" && foundation_below && !below {
-                            if let Some(mesh) = part["foundation_mesh"].as_str() {
-                                meshes.push(mesh);
-                                continue;
-                            }
+                        if role == "exterior_floor"
+                            && foundation_below
+                            && !below
+                            && let Some(mesh) = part["foundation_mesh"].as_str()
+                        {
+                            meshes.push(mesh);
+                            continue;
                         }
                         if roof && matches!(role, "roof" | "interior_roof" | "ceiling_cover")
                             || role == "roof" && above
@@ -2123,47 +2123,43 @@ impl Planner {
                     // Use the imported physical mounting surface, rather than
                     // treating a room's visible bounding box as a solid object.
                     let mut surface_error = None;
-                    if !piece.is_cell() {
-                        if let Some((origin, direction)) = input.ray {
-                            if let Some(hit) = crate::base_planner_collision::raycast(
-                                &self.data.pieces,
-                                &self.plan.placements,
-                                origin,
-                                direction,
-                            ) {
-                                let construction = piece.extra.get("constructable");
-                                let field = if hit.normal[1] < -0.33 {
-                                    "allowedOnCeiling"
-                                } else if hit.normal[1] < 0.33 {
-                                    "allowedOnWall"
-                                } else {
-                                    "allowedOnGround"
-                                };
-                                if construction
-                                    .and_then(|c| c.get(field))
-                                    .and_then(serde_json::Value::as_bool)
-                                    == Some(false)
-                                {
-                                    surface_error =
-                                        Some("This piece cannot mount on that surface".to_owned());
-                                }
-                                if hit.constructable == Some(true)
-                                    && construction
-                                        .and_then(|c| c.get("allowedOnConstructables"))
-                                        .and_then(serde_json::Value::as_bool)
-                                        == Some(false)
-                                {
-                                    surface_error = Some(
-                                        "This piece cannot mount on another constructable"
-                                            .to_owned(),
-                                    );
-                                }
-                                candidate.position = hit.position;
-                                candidate.surface_normal = Some(hit.normal);
-                                candidate.allowed_surface =
-                                    Some((hit.placement_id, hit.collider_id));
-                            }
+                    if !piece.is_cell()
+                        && let Some((origin, direction)) = input.ray
+                        && let Some(hit) = crate::base_planner_collision::raycast(
+                            &self.data.pieces,
+                            &self.plan.placements,
+                            origin,
+                            direction,
+                        )
+                    {
+                        let construction = piece.extra.get("constructable");
+                        let field = if hit.normal[1] < -0.33 {
+                            "allowedOnCeiling"
+                        } else if hit.normal[1] < 0.33 {
+                            "allowedOnWall"
+                        } else {
+                            "allowedOnGround"
+                        };
+                        if construction
+                            .and_then(|c| c.get(field))
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(false)
+                        {
+                            surface_error =
+                                Some("This piece cannot mount on that surface".to_owned());
                         }
+                        if hit.constructable == Some(true)
+                            && construction
+                                .and_then(|c| c.get("allowedOnConstructables"))
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(false)
+                        {
+                            surface_error =
+                                Some("This piece cannot mount on another constructable".to_owned());
+                        }
+                        candidate.position = hit.position;
+                        candidate.surface_normal = Some(hit.normal);
+                        candidate.allowed_surface = Some((hit.placement_id, hit.collider_id));
                     }
                     let valid = surface_error.map_or_else(
                         || {
@@ -2256,6 +2252,118 @@ impl Planner {
         self.dirty = false;
         import
     }
+}
+
+/// Private rendering fixture entry point; never compiled into the distributed
+/// application and never changes the user plan or imported data.
+#[cfg(test)]
+pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Vec<Instance> {
+    let mut planner = Planner::new(root, state.clone());
+    planner.plan =
+        serde_json::from_slice(&std::fs::read(state.join("base-plan.json")).unwrap()).unwrap();
+    assert!(planner.error.is_none(), "{:?}", planner.error);
+    planner.instances()
+}
+
+/// Reproducible CPU benchmark using a private plan; no user workspace is changed.
+pub(crate) fn benchmark_cpu(args: Vec<PathBuf>) -> Result<(), String> {
+    if args.len() != 3 {
+        return Err("Expected DATA PLAN OUTPUT paths".into());
+    }
+    let mut app = Planner::new(
+        args[0].clone(),
+        args[2]
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("benchmark-state"),
+    );
+    if let Some(error) = &app.error {
+        return Err(error.clone());
+    }
+    let full: Plan = serde_json::from_slice(&std::fs::read(&args[1]).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    // Benchmark warmed UI work rather than the newly asynchronous reference load.
+    let warm_context = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let state = crate::planning::load_state(&args[0], &warm_context);
+        if state.ready && !state.loading {
+            if let Some(error) = state.error {
+                return Err(error);
+            }
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("Planning reference warmup timed out".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut cases = Vec::new();
+    for limit in [
+        100usize,
+        400,
+        full.placements.len() + full.attachments.len(),
+    ] {
+        app.plan = full.clone();
+        if limit < full.placements.len() + full.attachments.len() {
+            let room_count = (limit / 8).max(1);
+            let members: Vec<_> = full
+                .placements
+                .iter()
+                .take(room_count)
+                .map(|p| p.id)
+                .collect();
+            app.plan = app.snapshot(Some(&members));
+        }
+        let context = egui::Context::default();
+        let mut scenes = Vec::new();
+        let mut panels = Vec::new();
+        let mut snapshots = Vec::new();
+        for frame in 0..8 {
+            let snapshot_start = std::time::Instant::now();
+            let before = std::hint::black_box(app.plan.clone());
+            let snapshot_ms = snapshot_start.elapsed().as_secs_f64() * 1000.;
+            let start = std::time::Instant::now();
+            let count = std::hint::black_box(app.instances()).len();
+            let scene_ms = start.elapsed().as_secs_f64() * 1000.;
+            let start = std::time::Instant::now();
+            let output = context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1450., 930.),
+                    )),
+                    time: Some(frame as f64 / 60.),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("bench-left")
+                        .exact_width(320.)
+                        .show(ctx, |ui| {
+                            app.left(ui);
+                        });
+                    egui::SidePanel::right("bench-right")
+                        .exact_width(360.)
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| app.right(ui));
+                        });
+                },
+            );
+            std::hint::black_box(output);
+            if frame > 0 {
+                scenes.push(scene_ms);
+                panels.push(start.elapsed().as_secs_f64() * 1000.);
+                snapshots.push(snapshot_ms);
+            }
+            app.record_edit(before);
+            if frame == 7 {
+                cases.push(serde_json::json!({"components":app.plan.placements.len()+app.plan.attachments.len(),"instances":count,"scene_ms":scenes,"panels_ms":panels,"snapshot_ms":snapshots}));
+            }
+        }
+    }
+    std::fs::write(&args[2],serde_json::to_vec_pretty(&serde_json::json!({"scope":"Native release CPU scene preparation and egui side panels; excludes GPU draw and disk model loading", "cases":cases})).unwrap()).map_err(|e|e.to_string())?;
+    println!("Wrote {}", args[2].display());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2847,116 +2955,4 @@ mod tests {
         assert!(power.integrity_known);
         assert!(power.unknown.is_empty(), "{:?}", power.unknown);
     }
-}
-
-/// Private rendering fixture entry point; never compiled into the distributed
-/// application and never changes the user plan or imported data.
-#[cfg(test)]
-pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Vec<Instance> {
-    let mut planner = Planner::new(root, state.clone());
-    planner.plan =
-        serde_json::from_slice(&std::fs::read(state.join("base-plan.json")).unwrap()).unwrap();
-    assert!(planner.error.is_none(), "{:?}", planner.error);
-    planner.instances()
-}
-
-/// Reproducible CPU benchmark using a private plan; no user workspace is changed.
-pub(crate) fn benchmark_cpu(args: Vec<PathBuf>) -> Result<(), String> {
-    if args.len() != 3 {
-        return Err("Expected DATA PLAN OUTPUT paths".into());
-    }
-    let mut app = Planner::new(
-        args[0].clone(),
-        args[2]
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("benchmark-state"),
-    );
-    if let Some(error) = &app.error {
-        return Err(error.clone());
-    }
-    let full: Plan = serde_json::from_slice(&std::fs::read(&args[1]).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    // Benchmark warmed UI work rather than the newly asynchronous reference load.
-    let warm_context = egui::Context::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let state = crate::planning::load_state(&args[0], &warm_context);
-        if state.ready && !state.loading {
-            if let Some(error) = state.error {
-                return Err(error);
-            }
-            break;
-        }
-        if std::time::Instant::now() > deadline {
-            return Err("Planning reference warmup timed out".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let mut cases = Vec::new();
-    for limit in [
-        100usize,
-        400,
-        full.placements.len() + full.attachments.len(),
-    ] {
-        app.plan = full.clone();
-        if limit < full.placements.len() + full.attachments.len() {
-            let room_count = (limit / 8).max(1);
-            let members: Vec<_> = full
-                .placements
-                .iter()
-                .take(room_count)
-                .map(|p| p.id)
-                .collect();
-            app.plan = app.snapshot(Some(&members));
-        }
-        let context = egui::Context::default();
-        let mut scenes = Vec::new();
-        let mut panels = Vec::new();
-        let mut snapshots = Vec::new();
-        for frame in 0..8 {
-            let snapshot_start = std::time::Instant::now();
-            let before = std::hint::black_box(app.plan.clone());
-            let snapshot_ms = snapshot_start.elapsed().as_secs_f64() * 1000.;
-            let start = std::time::Instant::now();
-            let count = std::hint::black_box(app.instances()).len();
-            let scene_ms = start.elapsed().as_secs_f64() * 1000.;
-            let start = std::time::Instant::now();
-            let output = context.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1450., 930.),
-                    )),
-                    time: Some(frame as f64 / 60.),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::SidePanel::left("bench-left")
-                        .exact_width(320.)
-                        .show(ctx, |ui| {
-                            app.left(ui);
-                        });
-                    egui::SidePanel::right("bench-right")
-                        .exact_width(360.)
-                        .show(ctx, |ui| {
-                            egui::ScrollArea::vertical().show(ui, |ui| app.right(ui));
-                        });
-                },
-            );
-            std::hint::black_box(output);
-            if frame > 0 {
-                scenes.push(scene_ms);
-                panels.push(start.elapsed().as_secs_f64() * 1000.);
-                snapshots.push(snapshot_ms);
-            }
-            app.record_edit(before);
-            if frame == 7 {
-                cases.push(serde_json::json!({"components":app.plan.placements.len()+app.plan.attachments.len(),"instances":count,"scene_ms":scenes,"panels_ms":panels,"snapshot_ms":snapshots}));
-            }
-        }
-    }
-    std::fs::write(&args[2],serde_json::to_vec_pretty(&serde_json::json!({"scope":"Native release CPU scene preparation and egui side panels; excludes GPU draw and disk model loading", "cases":cases})).unwrap()).map_err(|e|e.to_string())?;
-    println!("Wrote {}", args[2].display());
-    Ok(())
 }

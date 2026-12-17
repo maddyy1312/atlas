@@ -348,15 +348,15 @@ impl Dashboard {
                 ui.label("Water");
                 ui.add(egui::DragValue::new(&mut self.starting_water).range(0.0..=100.));
             });
-            if let Some(s) = save {
-                if ui.small_button("Use player condition").clicked() {
-                    self.starting_food = s["condition"]["Food"]
-                        .as_f64()
-                        .unwrap_or(self.starting_food);
-                    self.starting_water = s["condition"]["Water"]
-                        .as_f64()
-                        .unwrap_or(self.starting_water);
-                }
+            if let Some(s) = save
+                && ui.small_button("Use player condition").clicked()
+            {
+                self.starting_food = s["condition"]["Food"]
+                    .as_f64()
+                    .unwrap_or(self.starting_food);
+                self.starting_water = s["condition"]["Water"]
+                    .as_f64()
+                    .unwrap_or(self.starting_water);
             }
             for (label, rate, packed, starting, color) in [
                 (

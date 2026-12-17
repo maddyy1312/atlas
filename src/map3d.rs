@@ -355,28 +355,27 @@ impl Viewer {
             }
             return;
         }
-        if g.top_down || !camera_input_active(ctx) {
-            if let Some((entry, result)) =
+        if (g.top_down || !camera_input_active(ctx))
+            && let Some((entry, result)) =
                 self.tile_receiver.as_ref().and_then(|r| r.try_recv().ok())
-            {
-                self.tile_receiver = None;
-                self.tile_pending = None;
-                match result.and_then(|(m, types)| {
-                    DetailGeometry::new(
-                        gl,
-                        &entry,
-                        m,
-                        atlas,
-                        g.top_down,
-                        types,
-                        g.terrain_colours.as_ref(),
-                    )
-                }) {
-                    Ok(tile) => g.tiles.push(tile),
-                    Err(e) => {
-                        self.tile_failed.insert(entry.key);
-                        self.detail_status = e;
-                    }
+        {
+            self.tile_receiver = None;
+            self.tile_pending = None;
+            match result.and_then(|(m, types)| {
+                DetailGeometry::new(
+                    gl,
+                    &entry,
+                    m,
+                    atlas,
+                    g.top_down,
+                    types,
+                    g.terrain_colours.as_ref(),
+                )
+            }) {
+                Ok(tile) => g.tiles.push(tile),
+                Err(e) => {
+                    self.tile_failed.insert(entry.key);
+                    self.detail_status = e;
                 }
             }
         }
@@ -1229,9 +1228,8 @@ impl Viewer {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(a) = atlas.as_deref() {
-                        if ui.button("Export Map PNG").clicked() { self.request_export(a); }
-                    }
+                    if let Some(a) = atlas.as_deref()
+                        && ui.button("Export Map PNG").clicked() { self.request_export(a); }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(&self.detail_status).small().weak()).truncate());
                     });

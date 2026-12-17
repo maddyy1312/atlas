@@ -1109,10 +1109,10 @@ impl Atlas {
                         .unwrap_or_default()
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some((viewer, _)) = terrain_view.as_mut() {
-                        if ui.button("Export Map PNG").clicked() {
-                            viewer.request_export(self);
-                        }
+                    if let Some((viewer, _)) = terrain_view.as_mut()
+                        && ui.button("Export Map PNG").clicked()
+                    {
+                        viewer.request_export(self);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(

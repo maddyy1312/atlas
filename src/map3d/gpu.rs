@@ -160,7 +160,7 @@ impl Gpu {
         &mut self,
         gl: &glow::Context,
         surface: ModelSurface,
-        mut shared: Option<&mut std::collections::HashMap<String, glow::Texture>>,
+        shared: Option<&mut std::collections::HashMap<String, glow::Texture>>,
     ) -> Result<(), String> {
         let shared_textures = shared.is_some();
         unsafe {
@@ -173,7 +173,7 @@ impl Gpu {
             gl.bind_vertex_array(None);
             let mut materials = vec![];
             let mut local = std::collections::HashMap::new();
-            let uploaded = shared.as_deref_mut().unwrap_or(&mut local);
+            let uploaded = shared.unwrap_or(&mut local);
             for mut m in surface.materials {
                 // Older imports retained these names but not shader visibility.
                 // Hide technical render passes immediately; refreshed imports
@@ -973,10 +973,10 @@ impl Gpu {
                 gl.depth_func(glow::LESS);
             }
             let mut authored = Vec::new();
-            if let Some(state) = options.scene.aurora {
-                if let Some(model) = &self.aurora[usize::from(state)] {
-                    authored.push(model.as_ref());
-                }
+            if let Some(state) = options.scene.aurora
+                && let Some(model) = &self.aurora[usize::from(state)]
+            {
+                authored.push(model.as_ref());
             }
             for id in &options.scene.structures {
                 if let Some(model) = self

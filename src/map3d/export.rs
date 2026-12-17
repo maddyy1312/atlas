@@ -368,12 +368,12 @@ impl Queue {
                 self.record(message);
             }
         }
-        if self.active.is_none() {
-            if let Some(config) = self.pending.pop_front() {
-                match spawn(config) {
-                    Ok(job) => self.active = Some(job),
-                    Err(error) => self.record(error),
-                }
+        if self.active.is_none()
+            && let Some(config) = self.pending.pop_front()
+        {
+            match spawn(config) {
+                Ok(job) => self.active = Some(job),
+                Err(error) => self.record(error),
             }
         }
     }
@@ -418,10 +418,8 @@ impl Queue {
                 });
             });
         }
-        if cancel {
-            if let Some(job) = self.active.take() {
-                self.record(format!("Cancelled {}", job.destination.display()));
-            }
+        if cancel && let Some(job) = self.active.take() {
+            self.record(format!("Cancelled {}", job.destination.display()));
         }
         if dismiss {
             self.history.clear();
@@ -487,10 +485,8 @@ impl Queue {
             if let Some(index) = remove {
                 self.pending.remove(index);
             }
-            if cancel_active {
-                if let Some(job) = self.active.take() {
-                    self.record(format!("Cancelled {}", job.destination.display()));
-                }
+            if cancel_active && let Some(job) = self.active.take() {
+                self.record(format!("Cancelled {}", job.destination.display()));
             }
         }
         if self.active.is_some() || !self.pending.is_empty() {
@@ -809,10 +805,10 @@ impl Viewer {
             {
                 path.set_extension("png");
             }
-            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-                if let Ok(parent) = parent.canonicalize() {
-                    path = parent.join(name);
-                }
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+                && let Ok(parent) = parent.canonicalize()
+            {
+                path = parent.join(name);
             }
             state = if path.exists() {
                 ExportState::Message(
@@ -1047,7 +1043,7 @@ impl Job {
             .write(true)
             .open(&temporary)
             .map_err(|e| e.to_string())?;
-        let writer = (|| {
+        let writer = {
             let mut encoder = png::Encoder::new(BufWriter::new(file), size as u32, size as u32);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
@@ -1058,7 +1054,7 @@ impl Job {
                 .write_header()
                 .and_then(|w| w.into_stream_writer())
                 .map_err(|e| e.to_string())
-        })();
+        };
         let writer = match writer {
             Ok(w) => w,
             Err(e) => {
@@ -1199,7 +1195,7 @@ impl Job {
                         }
                     }
                     intersections.sort_by(f32::total_cmp);
-                    for pair in intersections.chunks_exact(2) {
+                    for pair in intersections.as_chunks::<2>().0 {
                         let left = ((pair[0] - atlas.meta.origin[0]) / step - self.x as f32 - 0.5)
                             .ceil()
                             .max(0.) as usize;
@@ -1248,7 +1244,7 @@ impl Job {
                             }
                         }
                         intersections.sort_by(f32::total_cmp);
-                        for pair in intersections.chunks_exact(2) {
+                        for pair in intersections.as_chunks::<2>().0 {
                             let left =
                                 ((pair[0] - atlas.meta.origin[0]) / step - self.x as f32 - 0.5)
                                     .ceil()

@@ -248,8 +248,8 @@ mod tests {
     fn selected_local_reference_deserializes() {
         if let Some(path) = std::env::var_os("ATLAS_FIELD_GUIDE_TEST") {
             let guide: Guide = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert!(guide.foods.len() > 0);
-            assert!(guide.resources.len() > 0);
+            assert!(!guide.foods.is_empty());
+            assert!(!guide.resources.is_empty());
         }
     }
 }

@@ -118,11 +118,9 @@ impl Planner {
                 self.history.undo.push_back(self.plan.clone());
                 self.restore_history(plan);
             }
-        } else if undo {
-            if let Some(plan) = self.history.undo.pop_back() {
-                self.history.redo.push_back(self.plan.clone());
-                self.restore_history(plan);
-            }
+        } else if undo && let Some(plan) = self.history.undo.pop_back() {
+            self.history.redo.push_back(self.plan.clone());
+            self.restore_history(plan);
         }
     }
     fn copy_components(&mut self, ctx: &egui::Context, cut: bool) {

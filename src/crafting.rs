@@ -238,12 +238,12 @@ impl Crafting {
         }
         let size = egui::vec2(size, size);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if ui.is_rect_visible(rect) {
-            if let Some(texture) = self.icons.get(ui.ctx(), &self.data_dir, name, 0) {
-                egui::Image::new(&texture)
-                    .fit_to_exact_size(size)
-                    .paint_at(ui, rect);
-            }
+        if ui.is_rect_visible(rect)
+            && let Some(texture) = self.icons.get(ui.ctx(), &self.data_dir, name, 0)
+        {
+            egui::Image::new(&texture)
+                .fit_to_exact_size(size)
+                .paint_at(ui, rect);
         }
     }
     fn item_row(&mut self, ui: &mut egui::Ui, item: &Item) {
@@ -506,7 +506,7 @@ impl Crafting {
                             self.category_tree(ui,&browse.tree,"categories",!query.is_empty());
                         } else {
                             for item in items {
-                                self.item_row(ui, &item);
+                                self.item_row(ui, item);
                             }
                         }
                     });
@@ -548,7 +548,7 @@ impl Crafting {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 if indent > 0.0 { ui.add_space(indent); }
-                                self.check_item(ui, &id, &format!("{name}   × {quantity}"));
+                                self.check_item(ui, id, &format!("{name}   × {quantity}"));
                             });
                         }
                     }
@@ -562,6 +562,48 @@ impl Crafting {
         });
         import_icons
     }
+}
+
+// Synchronous decode is retained only for explicit fixture validation.
+#[cfg(test)]
+fn load_icon(
+    ctx: &egui::Context,
+    root: &std::path::Path,
+    name: &str,
+) -> Result<egui::TextureHandle, String> {
+    if !crate::crafting_model::valid_icon_path(name) {
+        return Err("Invalid icon path".into());
+    }
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = root.join(name).canonicalize().map_err(|e| e.to_string())?;
+    if !path.starts_with(&root)
+        || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024
+    {
+        return Err("Invalid icon file".into());
+    }
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    if reader.format() != Some(image::ImageFormat::Png) {
+        return Err("Expected PNG icon".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader
+        .decode()
+        .map_err(|e| e.to_string())?
+        .thumbnail(128, 128)
+        .to_rgba8();
+    let size = [decoded.width() as usize, decoded.height() as usize];
+    Ok(ctx.load_texture(
+        format!("crafting/{name}"),
+        egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw()),
+        egui::TextureOptions::LINEAR,
+    ))
 }
 #[cfg(test)]
 mod tests {
@@ -737,46 +779,4 @@ mod tests {
             assert!(!app.ui(ctx));
         });
     }
-}
-
-// Synchronous decode is retained only for explicit fixture validation.
-#[cfg(test)]
-fn load_icon(
-    ctx: &egui::Context,
-    root: &std::path::Path,
-    name: &str,
-) -> Result<egui::TextureHandle, String> {
-    if !crate::crafting_model::valid_icon_path(name) {
-        return Err("Invalid icon path".into());
-    }
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let path = root.join(name).canonicalize().map_err(|e| e.to_string())?;
-    if !path.starts_with(&root)
-        || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024
-    {
-        return Err("Invalid icon file".into());
-    }
-    let mut reader = image::ImageReader::open(path)
-        .map_err(|e| e.to_string())?
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    if reader.format() != Some(image::ImageFormat::Png) {
-        return Err("Expected PNG icon".into());
-    }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
-    limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader
-        .decode()
-        .map_err(|e| e.to_string())?
-        .thumbnail(128, 128)
-        .to_rgba8();
-    let size = [decoded.width() as usize, decoded.height() as usize];
-    Ok(ctx.load_texture(
-        format!("crafting/{name}"),
-        egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw()),
-        egui::TextureOptions::LINEAR,
-    ))
 }

@@ -101,22 +101,22 @@ fn title(data: &Knowledge, id: &str) -> String {
         return pretty(id);
     };
     let name = label(event, "title");
-    if event["category"] == "Radio" && name.starts_with("Radio ") {
-        if let Some(rest) = event["message"]
+    if event["category"] == "Radio"
+        && name.starts_with("Radio ")
+        && let Some(rest) = event["message"]
             .as_str()
             .and_then(|s| s.split_once("This is ").map(|(_, v)| v))
-        {
-            let speaker = rest
-                .split(" from ")
-                .next()
-                .unwrap_or(rest)
-                .split([',', '.', '!', '\n'])
-                .next()
-                .unwrap_or("")
-                .trim();
-            if !speaker.is_empty() && speaker.len() < 55 {
-                return format!("Radio call: {speaker}");
-            }
+    {
+        let speaker = rest
+            .split(" from ")
+            .next()
+            .unwrap_or(rest)
+            .split([',', '.', '!', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !speaker.is_empty() && speaker.len() < 55 {
+            return format!("Radio call: {speaker}");
         }
     }
     name
@@ -147,10 +147,10 @@ fn condition_name(data: &Knowledge, condition: &str) -> String {
             .collect::<Vec<_>>()
             .join(" + ");
     }
-    if let Some(rest) = condition.strip_prefix("Add ") {
-        if let Some((item, _)) = rest.split_once(" to inventory") {
-            return format!("Acquire {}", pretty(item));
-        }
+    if let Some(rest) = condition.strip_prefix("Add ")
+        && let Some((item, _)) = rest.split_once(" to inventory")
+    {
+        return format!("Acquire {}", pretty(item));
     }
     condition
         .split(". Then")
@@ -231,10 +231,10 @@ impl Dashboard {
                         .contains(&self.search.to_lowercase())
             })
             .collect::<Vec<_>>();
-        if self.selected.is_empty() {
-            if let Some(e) = rows.first() {
-                self.selected = label(e, "id");
-            }
+        if self.selected.is_empty()
+            && let Some(e) = rows.first()
+        {
+            self.selected = label(e, "id");
         }
         if save.is_none() {
             ui.weak("Load a save to see your current progress.");
@@ -436,13 +436,12 @@ impl Dashboard {
                                 }
                                 if let Some(item) = c.strip_prefix("Add ").and_then(|s| {
                                     s.split_once(" to inventory").map(|(item, _)| item)
-                                }) {
-                                    if ui.small_button("Find item on map").clicked() {
-                                        *action = Some(Action::Map {
-                                            tech: Some(item.into()),
-                                            position: None,
-                                        });
-                                    }
+                                }) && ui.small_button("Find item on map").clicked()
+                                {
+                                    *action = Some(Action::Map {
+                                        tech: Some(item.into()),
+                                        position: None,
+                                    });
                                 }
                             }
                         });
@@ -572,17 +571,16 @@ impl Dashboard {
                 galley,
                 color,
             );
-            if let Some(id) = id {
-                if ui
+            if let Some(id) = id
+                && ui
                     .interact(
                         r,
                         ui.id().with(("progression", col, &id, r.top().to_bits())),
                         egui::Sense::click(),
                     )
                     .clicked()
-                {
-                    self.selected = display_id(data, &id);
-                }
+            {
+                self.selected = display_id(data, &id);
             }
         }
         ui.painter().text(

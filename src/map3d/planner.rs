@@ -71,7 +71,9 @@ impl PickGeometry {
         };
         let triangles = mesh
             .indices
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .map(|bytes| {
                 std::array::from_fn(|i| {
                     point(u32::from_ne_bytes(
