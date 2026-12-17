@@ -264,3 +264,55 @@ class SectionCacheTests(unittest.TestCase):
             imp.cached_stage("recipes", stage)
             self.assertEqual(len(calls), 2)
             self.assertEqual((imp.build / "data/out.json").read_text(), "good")
+
+
+class ParallelStageTests(unittest.TestCase):
+    def importer(self, root):
+        imp = object.__new__(module.Importer)
+        imp.scratch = root
+        imp.args = argparse.Namespace(cancel_file=None)
+        imp.completed = 0
+        return imp
+
+    def test_parallel_stages_overlap_with_separate_logs(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            seen = {}
+
+            def make(name):
+                def run():
+                    seen[name] = (imp.stage, imp.log.name)
+                    time.sleep(0.3)
+
+                return run
+
+            started = time.monotonic()
+            imp.parallel_stages([(n, make(n)) for n in ("a", "b", "c")])
+            self.assertLess(time.monotonic() - started, 0.8)
+            self.assertEqual(
+                seen,
+                {
+                    "a": ("a", "import-a.log"),
+                    "b": ("b", "import-b.log"),
+                    "c": ("c", "import-c.log"),
+                },
+            )
+
+    def test_parallel_stage_failure_aborts_siblings(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+
+            def fail():
+                raise RuntimeError("boom")
+
+            def wait():
+                for _ in range(100):
+                    imp.check_cancel()
+                    time.sleep(0.05)
+
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                imp.parallel_stages([("bad", fail), ("slow", wait)])

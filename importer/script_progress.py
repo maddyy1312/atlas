@@ -5,6 +5,7 @@ bar. Reused terrain scripts count as completed cached stages. Native asset reads
 and final activation remain visible in the existing operation bar.
 """
 
+import threading
 import time
 
 WORLD = [
@@ -198,7 +199,25 @@ class ScriptProgress:
     advances the bar. Unknown work stays stationary, with a refreshed ETA.
     """
 
+    @property
+    def current(self):
+        return getattr(self._local, "current", None)
+
+    @current.setter
+    def current(self, value):
+        self._local.current = value
+
+    @property
+    def fraction(self):
+        return getattr(self._local, "fraction", 0.0)
+
+    @fraction.setter
+    def fraction(self, value):
+        self._local.fraction = value
+
     def __init__(self, names, emit):
+        self._local = threading.local()
+        self._lock = threading.RLock()
         self.names = list(names)
         self.finished = [False] * len(self.names)
         self.current = None
@@ -211,7 +230,11 @@ class ScriptProgress:
         self.emit = emit
         self.report()
 
-    def report(self):
+    def report(self, *args, **kwargs):
+        with self._lock:
+            return self._report(*args, **kwargs)
+
+    def _report(self):
         done = sum(self.finished)
         total = len(self.names)
         pending = next((i for i, v in enumerate(self.finished) if not v), None)
@@ -239,7 +262,11 @@ class ScriptProgress:
             remaining_seconds=remaining,
         )
 
-    def start(self, name):
+    def start(self, *args, **kwargs):
+        with self._lock:
+            return self._start(*args, **kwargs)
+
+    def _start(self, name):
         self.current = next(
             (i for i, n in enumerate(self.names) if n == name and not self.finished[i]),
             None,
@@ -251,7 +278,11 @@ class ScriptProgress:
         self.fraction = self.prepared.get(self.current, 0.0)
         self.report()
 
-    def update(self, fraction, *, absolute=False):
+    def update(self, *args, **kwargs):
+        with self._lock:
+            return self._update(*args, **kwargs)
+
+    def _update(self, fraction, *, absolute=False):
         if self.current is not None and fraction is not None:
             value = max(0.0, min(1.0, fraction))
             self.fraction = max(
@@ -259,7 +290,11 @@ class ScriptProgress:
             )
             self.report()
 
-    def action(self, fraction):
+    def action(self, *args, **kwargs):
+        with self._lock:
+            return self._action(*args, **kwargs)
+
+    def _action(self, fraction):
         if fraction is None:
             return
         if self.current is not None:
@@ -275,7 +310,11 @@ class ScriptProgress:
             )
         self.report()
 
-    def finalise(self, fraction):
+    def finalise(self, *args, **kwargs):
+        with self._lock:
+            return self._finalise(*args, **kwargs)
+
+    def _finalise(self, fraction):
         if all(self.finished):
             self.final_active = True
             self.final_fraction = max(
@@ -283,7 +322,11 @@ class ScriptProgress:
             )
         self.report()
 
-    def finish(self, name=None):
+    def finish(self, *args, **kwargs):
+        with self._lock:
+            return self._finish(*args, **kwargs)
+
+    def _finish(self, name=None):
         index = (
             self.current
             if name is None

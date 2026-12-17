@@ -76,17 +76,19 @@ class ImportCancelled(Exception):
 
 
 _activity = ("Preparing import", "Preparing import", time.monotonic())
+_emit_lock = threading.Lock()
 
 
 def emit(event="progress", **values):
     global _activity
-    if event == "progress" and values.get("message"):
-        _activity = (
-            values.get("stage", "Importing"),
-            values["message"],
-            time.monotonic(),
-        )
-    print(json.dumps(dict(event=event, **values)), flush=True)
+    with _emit_lock:
+        if event == "progress" and values.get("message"):
+            _activity = (
+                values.get("stage", "Importing"),
+                values["message"],
+                time.monotonic(),
+            )
+        print(json.dumps(dict(event=event, **values)), flush=True)
 
 
 def game_id(root):
@@ -705,6 +707,30 @@ def _code_fingerprint():
 
 
 class Importer:
+    # Stage name and log file are thread-local so independent stages can run
+    # concurrently without interleaving progress or log relay state.
+    @property
+    def stage(self):
+        local = self.__dict__.setdefault("_local", threading.local())
+        return getattr(local, "stage", "initializing")
+
+    @stage.setter
+    def stage(self, value):
+        local = self.__dict__.setdefault("_local", threading.local())
+        local.stage = value
+
+    @property
+    def log(self):
+        local = self.__dict__.setdefault("_local", threading.local())
+        return getattr(local, "log", self.__dict__.get("_log"))
+
+    @log.setter
+    def log(self, value):
+        local = self.__dict__.setdefault("_local", threading.local())
+        local.log = value
+        if threading.current_thread() is threading.main_thread():
+            self.__dict__["_log"] = value
+
     def __init__(self, args):
         self.args = args
         self.game, self.bundles = normalize_game(args.game)
@@ -822,7 +848,11 @@ class Importer:
             self.monitor_thread.join()
 
     def cancelled(self):
-        return self.args.cancel_file and self.args.cancel_file.exists()
+        abort = self.__dict__.get("_abort")
+        return bool(
+            (abort is not None and abort.is_set())
+            or (self.args.cancel_file and self.args.cancel_file.exists())
+        )
 
     def check_cancel(self):
         if self.cancelled():
@@ -1020,7 +1050,8 @@ class Importer:
     def step(self, name):
         self.stage = name
         emit(stage=name, message=name, progress=None)
-        self.completed += 1
+        with self.__dict__.setdefault("_step_lock", threading.Lock()):
+            self.completed += 1
 
     def tool(self, name, *arguments):
         tracker = (
@@ -1123,6 +1154,11 @@ class Importer:
         shutil.copy2(candidates[0], target)
 
     def schema(self, events=False, reference=False, types=None):
+        lock = self.__dict__.setdefault("_schema_lock", threading.Lock())
+        with lock:
+            return self._schema_locked(events=events, reference=reference, types=types)
+
+    def _schema_locked(self, events=False, reference=False, types=None):
         # Every SchemaProbe run rescans the whole assembly (enums, hierarchy,
         # IL grant scan, FMOD binding), so request the union of types once
         # and reuse the evidence for later stages in the same import.
@@ -1440,7 +1476,7 @@ class Importer:
             json.dumps(payload, sort_keys=True, default=str).encode()
         ).hexdigest()
 
-    def cached_stage(self, name, run, extra=None):
+    def cached_stage(self, name, run, extra=None, entries=None):
         """Skip a stage whose inputs are unchanged since a previous import.
 
         Outputs are the top-level data entries the stage created or changed;
@@ -1474,16 +1510,23 @@ class Importer:
                         destination.unlink()
                     _link_entry(cache / "files" / entry, destination)
                 return
-        before = {
-            entry.name: _entry_signature(entry)
-            for entry in data.iterdir()
-        } if data.is_dir() else {}
+        before = (
+            {
+                entry.name: _entry_signature(entry)
+                for entry in data.iterdir()
+            }
+            if entries is None and data.is_dir()
+            else {}
+        )
         run()
-        changed = [
-            entry.name
-            for entry in sorted(data.iterdir())
-            if before.get(entry.name) != _entry_signature(entry)
-        ]
+        if entries is not None:
+            changed = [entry for entry in entries if (data / entry).exists()]
+        else:
+            changed = [
+                entry.name
+                for entry in sorted(data.iterdir())
+                if before.get(entry.name) != _entry_signature(entry)
+            ]
         staging = cache.parent / (name + ".staging-" + uuid.uuid4().hex)
         try:
             (staging / "files").mkdir(parents=True)
@@ -2569,6 +2612,42 @@ class Importer:
             output=str(self.output),
         )
 
+    def parallel_stages(self, stages):
+        """Run independent (name, callable) stages concurrently.
+
+        Each stage gets its own log file and thread-local stage name; emit()
+        and script progress are lock-guarded. The first failure aborts the
+        others through the same cancellation path as a user cancel, so
+        subprocess groups are killed and the previous dataset is retained.
+        """
+        if len(stages) == 1:
+            stages[0][1]()
+            return
+        self._abort = threading.Event()
+        errors = []
+
+        def worker(name, run):
+            self.log = self.scratch / ("import-" + name + ".log")
+            self.stage = name
+            try:
+                run()
+            except BaseException as error:  # noqa: BLE001 - re-raised below
+                errors.append(error)
+                self._abort.set()
+
+        workers = min(4, len(stages), max(1, (os.cpu_count() or 2) // 2))
+        try:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=workers
+            ) as pool:
+                futures = [pool.submit(worker, name, run) for name, run in stages]
+                for future in futures:
+                    future.result()
+        finally:
+            self._abort = threading.Event()
+        if errors:
+            raise errors[0]
+
     def execute(self):
         self.step("Validating tools and game files")
         self.run([self.args.dotnet, "--info"])
@@ -2584,23 +2663,98 @@ class Importer:
             self.map_data()
             self.terrain_colours(self.build / "data")
 
-        self.cached_stage(
-            "map",
-            map_stage,
-            extra={
-                "terrain_source": getattr(self.args, "terrain_source", "mini2"),
-                "terrain_resolution": getattr(self.args, "terrain_resolution", 2048),
-                "mesh_detail": getattr(self.args, "mesh_detail", None),
-                "tiled_mesh": getattr(self.args, "tiled_mesh", False),
-            },
+        map_entries = [
+            name
+            for part in sections.selected("map", self.identity)
+            if part["key"] not in ("aurora-models", "base-models", "object-models")
+            for name in part["files"]
+        ]
+        # Independent stages overlap; reference/planning/base-planner read
+        # encyclopedia/recipes/events/map outputs, field-guide reads the
+        # assembled context, so those form later groups.
+        self.parallel_stages(
+            [
+                (
+                    "map",
+                    lambda: self.cached_stage(
+                        "map",
+                        map_stage,
+                        extra={
+                            "terrain_source": getattr(
+                                self.args, "terrain_source", "mini2"
+                            ),
+                            "terrain_resolution": getattr(
+                                self.args, "terrain_resolution", 2048
+                            ),
+                            "mesh_detail": getattr(self.args, "mesh_detail", None),
+                            "tiled_mesh": getattr(self.args, "tiled_mesh", False),
+                        },
+                        entries=map_entries,
+                    ),
+                ),
+                (
+                    "encyclopedia",
+                    lambda: self.cached_stage(
+                        "encyclopedia",
+                        self.encyclopedia,
+                        entries=["encyclopedia.json", "encyclopedia-images"],
+                    ),
+                ),
+                (
+                    "recipes",
+                    lambda: self.cached_stage(
+                        "recipes",
+                        self.recipes,
+                        entries=[
+                            "recipes.json",
+                            "crafting-icons",
+                            "crafting-icons.json",
+                        ],
+                    ),
+                ),
+                (
+                    "events",
+                    lambda: self.cached_stage(
+                        "events",
+                        self.events,
+                        entries=["events.json", "event-audio", "event-audio.json"],
+                    ),
+                ),
+            ]
         )
-        self.cached_stage("encyclopedia", self.encyclopedia)
-        self.cached_stage("recipes", self.recipes)
-        self.cached_stage("events", self.events)
-        self.cached_stage("base-planner", self.base_planner)
-        self.cached_stage("encyclopedia-reference", self.encyclopedia_reference)
-        self.cached_stage("planning", self.planning)
-        self.cached_stage("field-guide", self.field_guide)
+        self.parallel_stages(
+            [
+                (
+                    "base-planner",
+                    lambda: self.cached_stage(
+                        "base-planner",
+                        self.base_planner,
+                        entries=["base-planner.json", "base-planner-models"],
+                    ),
+                ),
+                (
+                    "encyclopedia-reference",
+                    lambda: self.cached_stage(
+                        "encyclopedia-reference",
+                        self.encyclopedia_reference,
+                        entries=[
+                            "encyclopedia-details.json",
+                            "encyclopedia-prefab-data.json",
+                            "encyclopedia-models",
+                        ],
+                    ),
+                ),
+                (
+                    "planning",
+                    lambda: self.cached_stage(
+                        "planning", self.planning, entries=["planning.json"]
+                    ),
+                ),
+            ]
+        )
+        self.cached_stage(
+            "field-guide", self.field_guide, entries=["field-guide.json"]
+        )
         self.step("Validating complete dataset")
         counts = validate_data(self.build / "data")
         validate_reference_data(self.build / "data")
