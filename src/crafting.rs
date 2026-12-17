@@ -616,6 +616,10 @@ fn load_icon(
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn imported_recipes_render_a_multiple_item_plan_at_large_text_size() {
         let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(PathBuf::from) else {
             return;
@@ -760,6 +764,10 @@ mod tests {
         std::fs::remove_dir_all(temp).unwrap();
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn imported_item_icons_decode_to_textures() {
         let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(PathBuf::from) else {
             return;

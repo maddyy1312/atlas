@@ -747,6 +747,10 @@ impl Overlays {
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn new_features_are_opt_in_and_old_cache_still_opens() {
         if !atlas_core::assets::test_ready() {
             return;
@@ -766,6 +770,10 @@ mod tests {
         }
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn enabled_overlays_render_finite_geometry() {
         if !atlas_core::assets::test_ready() {
             return;
@@ -821,6 +829,10 @@ mod tests {
         }
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn promoted_pda_visits_sync_with_object_placements_and_keep_old_checks() {
         if !atlas_core::assets::test_ready() {
             return;
@@ -847,6 +859,10 @@ mod tests {
         );
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn source_overlays_load_without_default_selection() {
         if !atlas_core::assets::test_ready() {
             return;

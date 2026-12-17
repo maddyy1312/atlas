@@ -199,6 +199,10 @@ pub fn pretty(s: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn imported_reference_snapshot_when_requested() {
         let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(std::path::PathBuf::from) else {
             return;

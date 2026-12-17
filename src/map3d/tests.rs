@@ -977,6 +977,10 @@ fn texture_uv_seams_expand_only_the_preview_copy() {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn start_area_uses_its_own_resolution_and_north_first_rows() {
     if !assets::test_ready() {
         return;
@@ -990,6 +994,10 @@ fn start_area_uses_its_own_resolution_and_north_first_rows() {
     assert_eq!(north_mask_point(&meta, 512, 0, 0), p);
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn surface_mesh_keeps_cliffs_and_roofs_in_cave_tagged_batches() {
     if !assets::test_ready() {
         return;
@@ -1014,6 +1022,10 @@ fn surface_mesh_keeps_cliffs_and_roofs_in_cave_tagged_batches() {
     assert!(terrain_in_view(&atlas, [p[0], -400.0, p[2]]));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn selected_layer_removes_overburden_and_unrelated_cave_geometry() {
     if !assets::test_ready() {
         return;
@@ -1144,6 +1156,10 @@ fn old_cache_duplicate_faces_are_removed_without_touching_the_file() {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn scene_uses_shared_selection_and_cave_occupancy() {
     if !assets::test_ready() {
         return;

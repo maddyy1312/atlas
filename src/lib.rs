@@ -151,6 +151,10 @@ pub fn eligible(candidate: &Candidate, slot: &Slot) -> bool {
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn bundled_data_integrity() {
         if !assets::test_ready() {
             return;
@@ -657,6 +661,10 @@ mod biome_tests {
         assert_eq!(row.entities.len(), 2);
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn biome_orientation_and_inventory() {
         if !assets::test_ready() {
             return;
@@ -681,6 +689,10 @@ mod biome_tests {
         assert!(inventory(&m, g, &[p], &[], -10.0, 0.0)[b].is_empty());
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn biome_inventory_merges_candidate_variants_per_slot() {
         if !assets::test_ready() {
             return;
@@ -719,6 +731,10 @@ mod biome_tests {
         assert_eq!(entry.placements, 0);
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn game_prefab_groups() {
         if !assets::test_ready() {
             return;
@@ -766,6 +782,10 @@ mod biome_tests {
         }
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn lifepod_mask_orientation_and_boundaries() {
         if !assets::test_ready() {
             return;
@@ -908,6 +928,10 @@ mod layer_tests {
         assert_eq!(cave_layer("lilyPads_Deep"), Some(3));
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn cave_tags_and_slot_override_route_to_layers() {
         if !assets::test_ready() {
             return;
@@ -942,6 +966,10 @@ mod layer_tests {
 mod catalog_tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn merged_numbered_prefabs_share_inventory_counts() {
         if !assets::test_ready() {
             return;

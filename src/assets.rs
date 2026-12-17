@@ -123,6 +123,10 @@ pub fn test_ready() -> bool {
             return true;
         }
         let Some(path) = std::env::var_os("ATLAS_TEST_DATA") else {
+            // With the feature on, missing data is a failure, not a pass.
+            #[cfg(feature = "game-data-tests")]
+            panic!("game-data-tests enabled but ATLAS_TEST_DATA is not set");
+            #[cfg(not(feature = "game-data-tests"))]
             return false;
         };
         if let Err(error) = load_directory(Path::new(&path)) {

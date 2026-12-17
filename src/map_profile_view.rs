@@ -106,6 +106,10 @@ impl Atlas {
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn profile_switch_preserves_catalogue_and_checked_selections() {
         if !atlas_core::assets::test_ready() {
             return;

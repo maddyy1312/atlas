@@ -781,6 +781,10 @@ mod tests {
         );
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn imported_radio_and_world_events_render_at_large_text_size() {
         let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(PathBuf::from) else {
             return;

@@ -1181,6 +1181,10 @@ mod tests {
         assert!(cave.floor_cut(0, f32::NAN).is_nan());
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn small_caves_have_distinct_authored_regions_and_vertical_membership() {
         if !atlas_core::assets::test_ready() {
             return;
@@ -1226,6 +1230,10 @@ mod tests {
         }
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn cave_slices_preserve_overlaps_and_crater_outline() {
         if !atlas_core::assets::test_ready() {
             return;
@@ -1428,6 +1436,10 @@ mod tests {
         assert!(contours(&vec![0; 256], 16, 16, 1).is_empty());
     }
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn all_layers_load_with_valid_regions_and_geometry() {
         if !atlas_core::assets::test_ready() {
             return;

@@ -87,6 +87,10 @@ pub(super) use crate::crafting_model_cache::{CalculationCache, ChecklistCache};
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(
+        not(feature = "game-data-tests"),
+        ignore = "requires ATLAS_TEST_DATA game data"
+    )]
     fn imported_calculation_benchmark_when_requested() {
         let Some(root) = std::env::var_os("ATLAS_TEST_DATA").map(PathBuf::from) else {
             return;

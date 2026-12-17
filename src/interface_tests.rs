@@ -1,5 +1,9 @@
 use super::*;
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn authored_sites_follow_objects_selection() {
     if !assets::test_ready() {
         return;
@@ -42,6 +46,10 @@ fn loaded_search_matches_names_categories_and_identifiers() {
     ));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn saved_object_inspector_keeps_inventories_with_their_owner_and_uses_category_colors() {
     if !assets::test_ready() {
         return;
@@ -85,6 +93,10 @@ fn saved_object_inspector_keeps_inventories_with_their_owner_and_uses_category_c
     assert!(!locker.contains("Player titanium"));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn loaded_category_expansion_preserves_visible_independent_checkboxes() {
     if !assets::test_ready() {
         return;
@@ -125,6 +137,10 @@ fn loaded_category_expansion_preserves_visible_independent_checkboxes() {
     text_position(&output, &row);
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn saved_markers_follow_depth_controls_and_refresh_names_without_a_new_save() {
     if !assets::test_ready() {
         return;
@@ -162,6 +178,10 @@ fn saved_markers_follow_depth_controls_and_refresh_names_without_a_new_save() {
     assert_eq!(label, &atlas.names.label(&atlas.meta.types[0]));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn save_overlay_indexes_are_cached_and_default_to_no_loaded_markers() {
     if !assets::test_ready() {
         return;
@@ -261,6 +281,10 @@ fn unfinished_features_default_off_and_preferences_roundtrip() {
     assert!(loaded.object_renders && loaded.alien_arches);
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn top_tabs_switch_screens_and_preserve_map_state() {
     if !assets::test_ready() {
         return;
@@ -386,6 +410,10 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
     assert!(app.screen == AppScreen::GameData);
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn object_layer_toggle_is_shared_across_surface_and_cave_modes() {
     if !assets::test_ready() {
         return;
@@ -401,6 +429,10 @@ fn object_layer_toggle_is_shared_across_surface_and_cave_modes() {
     assert!(atlas.in_layer([0., 100., 0.], 0, None));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn real_ui_go_pin_placement_and_clear_selection() {
     if !assets::test_ready() {
         return;
@@ -448,6 +480,10 @@ fn real_ui_go_pin_placement_and_clear_selection() {
     assert_eq!(atlas.pins.len(), 1);
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn searched_category_closes_from_name_and_nearby_area() {
     if !assets::test_ready() {
         return;
@@ -471,6 +507,10 @@ fn searched_category_closes_from_name_and_nearby_area() {
     assert!(!has_row(&output));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn side_panels_can_be_hidden_and_reopened() {
     if !assets::test_ready() {
         return;
@@ -490,6 +530,10 @@ fn side_panels_can_be_hidden_and_reopened() {
     text_position(&output, "Clear selection");
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn map_modes_keep_main_biomes_separate_from_small_caves_and_slice() {
     if !assets::test_ready() {
         return;
@@ -543,6 +587,10 @@ fn map_modes_keep_main_biomes_separate_from_small_caves_and_slice() {
     assert_eq!(atlas.min_y, -2200.0);
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn shared_type_filter_controls_allow_multiple_and_clear_to_all() {
     if !assets::test_ready() {
         return;
@@ -580,6 +628,10 @@ fn shared_type_filter_controls_allow_multiple_and_clear_to_all() {
     assert!(atlas.meta.types.iter().all(|e| atlas.filters.matches(e)));
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn small_caves_dropdown_selects_a_named_region() {
     if !assets::test_ready() {
         return;
@@ -600,6 +652,10 @@ fn small_caves_dropdown_selects_a_named_region() {
     assert_eq!(atlas.maps[7].names[0], "Sparse Reef Deep");
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn starts_without_selected_objects_or_overlays() {
     if !assets::test_ready() {
         return;
@@ -615,6 +671,10 @@ fn starts_without_selected_objects_or_overlays() {
     assert!(atlas.overlays.none_selected());
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn expanded_categories_keep_checkboxes_inside_panel() {
     if !assets::test_ready() {
         return;
@@ -652,6 +712,10 @@ fn expanded_categories_keep_checkboxes_inside_panel() {
     }
 }
 #[test]
+#[cfg_attr(
+    not(feature = "game-data-tests"),
+    ignore = "requires ATLAS_TEST_DATA game data"
+)]
 fn object_rows_do_not_fill_the_panel_height() {
     if !assets::test_ready() {
         return;
