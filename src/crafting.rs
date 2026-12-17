@@ -106,6 +106,7 @@ impl Crafting {
         }
         out
     }
+    #[cfg(test)]
     pub fn new(data_dir: PathBuf, state_dir: PathBuf) -> Self {
         Self::with_loading(data_dir, state_dir, true)
     }

@@ -477,7 +477,7 @@ impl Dashboard {
         conditions: &[Value],
         next: &[String],
     ) {
-        let h = (conditions.len().max(next.len()).min(5).max(1) as f32 * 74.).max(120.);
+        let h = (conditions.len().max(next.len()).clamp(1, 5) as f32 * 74.).max(120.);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), h + 25.),
             egui::Sense::hover(),
@@ -493,7 +493,7 @@ impl Dashboard {
             let r = egui::Rect::from_center_size(
                 Pos2::new(
                     rect.left() + rect.width() / 6.,
-                    rect.top() + h * (i as f32 + 0.5) / conditions.len().min(5).max(1) as f32,
+                    rect.top() + h * (i as f32 + 0.5) / conditions.len().clamp(1, 5) as f32,
                 ),
                 egui::vec2(w, 62.),
             );
@@ -523,7 +523,7 @@ impl Dashboard {
             let r = egui::Rect::from_center_size(
                 Pos2::new(
                     rect.right() - rect.width() / 6.,
-                    rect.top() + h * (i as f32 + 0.5) / next.len().min(5).max(1) as f32,
+                    rect.top() + h * (i as f32 + 0.5) / next.len().clamp(1, 5) as f32,
                 ),
                 egui::vec2(w, 62.),
             );

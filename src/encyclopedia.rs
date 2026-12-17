@@ -89,6 +89,7 @@ pub struct Encyclopedia {
     loaded: bool,
 }
 impl Encyclopedia {
+    #[cfg(test)]
     pub fn new(data_dir: PathBuf) -> Self {
         Self::with_loading(data_dir, true)
     }

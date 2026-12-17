@@ -149,6 +149,7 @@ fn kind(piece: &Piece) -> &str {
         _ => "",
     }
 }
+#[allow(clippy::too_many_arguments)] // internal aggregation helper; grouping would obscure call sites
 fn power_piece(
     summary: &mut Summary,
     rules: &Value,

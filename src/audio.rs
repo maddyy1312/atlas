@@ -218,8 +218,10 @@ mod tests {
     }
     #[test]
     fn changing_entry_clears_stale_playback_errors() {
-        let mut player = Player::default();
-        player.error = Some("Previous entry failed".into());
+        let mut player = Player {
+            error: Some("Previous entry failed".into()),
+            ..Default::default()
+        };
         player.stop();
         assert!(player.error.is_none());
         assert!(player.current.is_none());

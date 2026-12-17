@@ -116,8 +116,10 @@ mod tests {
     use super::*;
     #[test]
     fn resolves_item_casing_and_verified_plant_links() {
-        let mut data = Knowledge::default();
-        data.icons = serde_json::json!({"HaNgInGfRuIt":"crafting-icons/fruit.png","seed":"crafting-icons/seed.png"});
+        let mut data = Knowledge {
+            icons: serde_json::json!({"HaNgInGfRuIt":"crafting-icons/fruit.png","seed":"crafting-icons/seed.png"}),
+            ..Default::default()
+        };
         data.guide.foods.push(crate::companion_data::Food {
             tech: "Seed".into(),
             map_tech: Some("Plant".into()),

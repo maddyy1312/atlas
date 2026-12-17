@@ -121,6 +121,7 @@ pub(crate) struct View {
     camera: Camera,
     speed: f32,
     gpu: Option<Arc<Mutex<Graphics>>>,
+    #[allow(clippy::type_complexity)] // channel payload mirrors producer result
     pending: BTreeMap<String, mpsc::Receiver<Result<(Mesh, Option<ModelSurface>), String>>>,
     failed: BTreeMap<String, String>,
     picking: BTreeMap<String, PickGeometry>,
@@ -841,6 +842,7 @@ impl Graphics {
             })
         }
     }
+    #[allow(clippy::too_many_arguments)] // render entry point mirroring caller state
     fn paint(
         &mut self,
         gl: &glow::Context,

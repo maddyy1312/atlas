@@ -801,6 +801,7 @@ impl MapTools {
    ui.horizontal(|ui|{ui.colored_label(Color32::from_rgb(35,95,230),"Cold");ui.label("0°C → 100°C");ui.colored_label(Color32::from_rgb(255,65,20),"Hot");});
   });
     }
+    #[allow(clippy::too_many_arguments)] // render entry point mirroring caller state
     pub fn paint(
         &mut self,
         ctx: &egui::Context,
@@ -984,6 +985,7 @@ pub struct Forecast {
 }
 /// Integrate energy in game seconds, clamping storage at each step. Solar uses
 /// an explicit smooth daylight assumption, not an invented exact weather model.
+#[allow(clippy::too_many_arguments)] // simulation inputs are independent scalars
 pub fn forecast(
     base: f32,
     solar: f32,

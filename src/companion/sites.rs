@@ -13,7 +13,9 @@ pub(super) struct SiteResult {
     travel: Option<f32>,
     expected: f64,
     groups: [f64; 4],
+    #[allow(clippy::type_complexity)] // channel payload mirrors producer result
     resources: Vec<(String, String, f64, Vec<(String, String, f64)>)>,
+    #[allow(clippy::type_complexity)] // channel payload mirrors producer result
     materials: Vec<(String, String, f64)>,
 }
 #[derive(serde::Serialize)]
@@ -30,6 +32,7 @@ struct Entity {
 fn in_range(a: [f32; 3], b: [f32; 3], radius: f32) -> bool {
     crate::planning::distance_squared(a, b) <= radius * radius
 }
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // internal scoring helper with independent inputs
 fn compare(
     sites: Vec<Site>,
     radius: f32,
@@ -291,6 +294,7 @@ impl Dashboard {
         }));
     }
 
+    #[allow(clippy::too_many_arguments)] // UI entry point mirroring caller state
     pub(super) fn sites_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -527,7 +531,7 @@ impl Dashboard {
     }
 }
 fn radar(ui: &mut egui::Ui, counts: [f64; 4], maximum: f64) {
-    let size = ui.available_width().min(190.).max(70.);
+    let size = ui.available_width().clamp(70., 190.);
     let (r, _) = ui.allocate_exact_size(egui::vec2(size, size + 35.), egui::Sense::hover());
     let center = r.center() - egui::vec2(0., 12.);
     let radius = size * 0.31;

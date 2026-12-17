@@ -54,6 +54,7 @@ pub struct Events {
     loaded: bool,
 }
 impl Events {
+    #[cfg(test)]
     pub fn new(data_dir: PathBuf) -> Self {
         Self::with_loading(data_dir, true)
     }

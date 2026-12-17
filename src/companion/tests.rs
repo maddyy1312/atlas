@@ -128,8 +128,10 @@ fn navigation_and_food_views_are_interactive() {
     let root = fixture();
     let ctx = egui::Context::default();
     ctx.style_mut(|s| s.animation_time = 0.);
-    let mut d = Dashboard::default();
-    d.manual_path = root.join("completion.json");
+    let mut d = Dashboard {
+        manual_path: root.join("completion.json"),
+        ..Default::default()
+    };
     d.farm.packed.insert("Food".into(), 2);
     frame(&mut d, &ctx, &root, vec![]);
     let (out, _) = frame(&mut d, &ctx, &root, vec![]);
@@ -160,8 +162,10 @@ fn completion_marks_and_single_file_preview_do_not_apply_the_plan() {
     let root = fixture();
     let ctx = egui::Context::default();
     ctx.style_mut(|s| s.animation_time = 0.);
-    let mut d = Dashboard::default();
-    d.manual_path = root.join("completion.json");
+    let mut d = Dashboard {
+        manual_path: root.join("completion.json"),
+        ..Default::default()
+    };
     d.view = View::Completion;
     frame(&mut d, &ctx, &root, vec![]);
     let (out, _) = frame(&mut d, &ctx, &root, vec![]);
@@ -203,8 +207,10 @@ fn completion_marks_and_single_file_preview_do_not_apply_the_plan() {
 fn all_tool_views_render_and_empty_data_has_an_import_action() {
     let root = fixture();
     let ctx = egui::Context::default();
-    let mut d = Dashboard::default();
-    d.manual_path = root.join("completion.json");
+    let mut d = Dashboard {
+        manual_path: root.join("completion.json"),
+        ..Default::default()
+    };
     for view in [
         View::Food,
         View::Garden,

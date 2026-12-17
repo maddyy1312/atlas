@@ -57,8 +57,10 @@ pub struct Viewer {
     export_worker: bool,
     export_options: export::Options,
     export_queue: export::Queue,
+    #[allow(clippy::type_complexity)] // channel payload mirrors producer result
     aurora_receiver: Option<mpsc::Receiver<(bool, Result<(Mesh, Option<ModelSurface>), String>)>>,
     aurora_attempted: [bool; 2],
+    #[allow(clippy::type_complexity)] // channel payload mirrors producer result
     base_receiver: Option<mpsc::Receiver<(String, Result<(Mesh, Option<ModelSurface>), String>)>>,
     base_attempted: std::collections::HashSet<String>,
     root: PathBuf,
@@ -718,7 +720,9 @@ impl Viewer {
                 }
             }
         }
-        if self.gpu.is_some() && self.base_receiver.is_none() {
+        if let Some(gpu) = self.gpu.clone()
+            && self.base_receiver.is_none()
+        {
             let priority = LoadPriority {
                 focus: self.camera.eye(),
                 radius: f32::INFINITY,
@@ -750,16 +754,8 @@ impl Viewer {
             {
                 let id = record.id.clone();
                 self.base_attempted.insert(id.clone());
-                let known: std::collections::HashSet<String> = self
-                    .gpu
-                    .as_ref()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .model_textures
-                    .keys()
-                    .cloned()
-                    .collect();
+                let known: std::collections::HashSet<String> =
+                    gpu.lock().unwrap().model_textures.keys().cloned().collect();
                 let filename = record.mesh.clone();
                 let dataset = record.dataset.clone();
                 let root = assets::loaded_directory()

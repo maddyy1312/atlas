@@ -428,7 +428,6 @@ impl Planner {
                     wall_slot: slot,
                     temperature: 80.,
                     charging: crate::base_planner_energy::is_charger(piece.key()),
-                    ..Default::default()
                 });
                 self.select_components(std::iter::once(id).collect(), false, Some(parent));
                 self.dirty = true;
@@ -2257,6 +2256,7 @@ impl Planner {
 /// Private rendering fixture entry point; never compiled into the distributed
 /// application and never changes the user plan or imported data.
 #[cfg(test)]
+#[allow(dead_code)] // private rendering fixture entry point, invoked manually
 pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Vec<Instance> {
     let mut planner = Planner::new(root, state.clone());
     planner.plan =

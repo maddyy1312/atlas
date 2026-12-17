@@ -1495,8 +1495,8 @@ pub fn partition_visual(
     };
     let remap = [[0, 1, 2, 3], [2, 3, 1, 0], [1, 0, 3, 2], [3, 2, 0, 1]];
     let mut local_mask = 0u8;
-    for i in 0..4 {
-        if mask & (1 << remap[rotation][i]) != 0 {
+    for (i, &source) in remap[rotation].iter().enumerate() {
+        if mask & (1 << source) != 0 {
             local_mask |= 1 << i;
         }
     }
