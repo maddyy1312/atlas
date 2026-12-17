@@ -274,10 +274,12 @@ impl Atlas {
                                 });
                             },
                         );
-                        crate::ui_polish::resizable_section_state(
-                            ui, "map-save-data", "Save Data", 280., 80., false, None, |ui| {
+                        crate::ui_polish::resizable_section_enabled(
+                            ui, "map-save-data", "Save Data", 280., 80., false, None,
+                            self.save.is_some(),
+                            Some("load a save first"),
+                            |ui| {
                             let active = self.save.is_some();
-                            if !active { ui.weak("Load a save in the Saves tab to show saved locations."); }
                             ui.add_enabled_ui(active, |ui| {
                                 ui.checkbox(&mut self.save_player, "Player");
                                 ui.checkbox(&mut self.save_lifepod, "Lifepod");

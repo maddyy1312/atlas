@@ -292,6 +292,35 @@ pub fn resizable_section_state<R>(
     open: Option<bool>,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (Option<R>, bool) {
+    resizable_section_enabled(
+        ui,
+        id,
+        title,
+        default_height,
+        min_height,
+        default_open,
+        open,
+        true,
+        None,
+        content,
+    )
+}
+
+/// Like `resizable_section_state`, but a disabled section cannot be
+/// expanded: greyed header, forced closed, optional hint beside the title.
+#[allow(clippy::too_many_arguments)]
+pub fn resizable_section_enabled<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    default_height: f32,
+    min_height: f32,
+    default_open: bool,
+    open: Option<bool>,
+    enabled: bool,
+    hint: Option<&str>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Option<R>, bool) {
     let height_id = ui.make_persistent_id(("resizable-section-height", id));
     let mut height = ui
         .ctx()
@@ -307,25 +336,33 @@ pub fn resizable_section_state<R>(
         height
     };
     let mut result = None;
-    let response = egui::CollapsingHeader::new(title)
-        .id_salt(("resizable-section", id))
-        .default_open(default_open)
-        .open(open)
-        .show(ui, |ui| {
-            result = Some(
-                egui::ScrollArea::both()
-                    .id_salt(("resizable-section-scroll", id))
-                    .auto_shrink([false, false])
-                    .max_width(ui.available_width())
-                    .max_height(shown_height)
-                    .show(ui, |ui| {
-                        ui.set_width((ui.available_width() - 14.).max(24.));
-                        ui.set_max_width((ui.available_width() - 14.).max(24.));
-                        content(ui)
-                    })
-                    .inner,
-            );
-        });
+    let heading = match hint {
+        Some(hint) if !enabled => format!("{title} — {hint}"),
+        _ => title.to_owned(),
+    };
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::CollapsingHeader::new(heading)
+                .id_salt(("resizable-section", id))
+                .default_open(default_open && enabled)
+                .open(if enabled { open } else { Some(false) })
+                .show(ui, |ui| {
+                    result = Some(
+                        egui::ScrollArea::both()
+                            .id_salt(("resizable-section-scroll", id))
+                            .auto_shrink([false, false])
+                            .max_width(ui.available_width())
+                            .max_height(shown_height)
+                            .show(ui, |ui| {
+                                ui.set_width((ui.available_width() - 14.).max(24.));
+                                ui.set_max_width((ui.available_width() - 14.).max(24.));
+                                content(ui)
+                            })
+                            .inner,
+                    );
+                })
+        })
+        .inner;
     // Drag divider under the section, rendered whether open or closed so
     // it can serve as the one separator line between stacked sections.
     let (rect, divider) =
@@ -436,6 +473,66 @@ mod tests {
             )),
             "label truncated despite room"
         );
+    }
+
+    #[test]
+    fn disabled_section_cannot_expand() {
+        let ctx = egui::Context::default();
+        let render = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        resizable_section_enabled(
+                            ui,
+                            "test-disabled",
+                            "Save Data",
+                            120.,
+                            60.,
+                            true,
+                            None,
+                            false,
+                            Some("load a save first"),
+                            |ui| {
+                                ui.label("secret body");
+                            },
+                        );
+                    });
+                },
+            )
+        };
+        let has_body = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "secret body")
+            })
+        };
+        assert!(!has_body(&render(vec![])));
+        // Clicking the header must not expand it.
+        let pos = egui::pos2(60., 20.);
+        render(vec![egui::Event::PointerMoved(pos)]);
+        render(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let output = render(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(!has_body(&output));
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("load a save first"))
+        }));
     }
 
     #[test]
