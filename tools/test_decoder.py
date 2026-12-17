@@ -1,7 +1,18 @@
 import unittest
-from extract_world import point, fields, msg
+
+try:
+    from extract_world import point, fields, msg
+except Exception as error:  # extract_world resolves the game at import time
+    point = fields = msg = None
+    IMPORT_ERROR = error
+else:
+    IMPORT_ERROR = None
 
 
+@unittest.skipUnless(
+    IMPORT_ERROR is None,
+    "extract_world needs an installed game world: %r" % (IMPORT_ERROR,),
+)
 class DecoderTests(unittest.TestCase):
     def test_parent_rotation_scale_translation(self):
         root = dict(id="r", parent="", trs=([10, 20, 30], [0, 0, 1, 0], [2, 3, 4]))
