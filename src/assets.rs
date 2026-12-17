@@ -116,11 +116,12 @@ pub fn text(name: &str) -> &'static str {
 
 /// Explicit opt-in integration fixtures; no game files are built into test executables.
 pub fn test_ready() -> bool {
-    if is_loaded() {
-        return true;
-    }
+    let loaded = is_loaded();
     #[cfg(any(test, feature = "game-data-tests"))]
     {
+        if loaded {
+            return true;
+        }
         let Some(path) = std::env::var_os("ATLAS_TEST_DATA") else {
             return false;
         };
@@ -131,7 +132,7 @@ pub fn test_ready() -> bool {
     }
     #[cfg(not(any(test, feature = "game-data-tests")))]
     {
-        false
+        loaded
     }
 }
 
@@ -647,6 +648,10 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
     Ok(())
 }
 
+pub fn catalog() -> &'static BTreeMap<String, crate::CatalogEntry> {
+    &store().get().expect("Loaded game catalog").catalog
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,7 +730,7 @@ mod tests {
             files.insert(name.into(), vec![0; size].into_boxed_slice());
         }
         let mut offsets = vec![0; (PIXELS + 1) * 4];
-        for b in offsets[4..].chunks_exact_mut(4) {
+        for b in offsets[4..].as_chunks_mut::<4>().0 {
             b.copy_from_slice(&1u32.to_le_bytes());
         }
         files.insert(
@@ -809,7 +814,7 @@ mod tests {
             files.insert(name.into(), vec![0; pixels].into_boxed_slice());
         }
         let mut offsets = vec![0; (pixels + 1) * 4];
-        for bytes in offsets[4..].chunks_exact_mut(4) {
+        for bytes in offsets[4..].as_chunks_mut::<4>().0 {
             bytes.copy_from_slice(&1u32.to_le_bytes());
         }
         files.insert(
@@ -938,8 +943,4 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
-}
-
-pub fn catalog() -> &'static BTreeMap<String, crate::CatalogEntry> {
-    &store().get().expect("Loaded game catalog").catalog
 }
