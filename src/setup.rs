@@ -690,17 +690,27 @@ impl Setup {
                     steps.len()
                 ));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(self.eta_text());
-            });
+            // ETA only once telemetry exists; before that the bar row's
+            // "Preparing…" already says it, and an untruncated right-to-left
+            // label overflows narrow panels.
+            if self.scripts.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(self.eta_text()).weak())
+                            .truncate()
+                            .halign(egui::Align::Max),
+                    );
+                });
+            }
         });
-        let bar = match self.overall_fraction() {
-            Some(fraction) => egui::ProgressBar::new(fraction).show_percentage(),
-            None => egui::ProgressBar::new(0.)
-                .animate(self.running)
-                .text("Preparing…"),
-        };
-        ui.add(bar.desired_width(ui.available_width()).desired_height(18.));
+        // Status text outside the bar: egui's animated bar paints its
+        // spinner arc over in-bar text at low progress.
+        let fraction = self.overall_fraction();
+        let status = fraction.map_or_else(
+            || "Preparing…".to_owned(),
+            |fraction| format!("{}%", (fraction * 100.) as usize),
+        );
+        crate::ui_polish::bar_row(ui, None, fraction, &status, 18.);
     }
     /// Per-step bars grouped by state: active steps get a labelled bar each,
     /// finished steps collapse to a checklist, pending steps are dimmed.
@@ -727,18 +737,13 @@ impl Setup {
             );
         }
         for (label, _, fraction) in &active {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [230f32.min(ui.available_width() * 0.4), 18.],
-                    egui::Label::new(label.as_str()).truncate(),
-                );
-                ui.add(
-                    egui::ProgressBar::new(*fraction)
-                        .show_percentage()
-                        .desired_width((ui.available_width() - 8.).max(60.))
-                        .desired_height(14.),
-                );
-            });
+            crate::ui_polish::bar_row(
+                ui,
+                Some(label),
+                Some(*fraction),
+                &format!("{}%", (fraction * 100.) as usize),
+                14.,
+            );
         }
         if !pending.is_empty() {
             let names: Vec<_> = pending.iter().map(|(label, _, _)| label.as_str()).collect();
@@ -807,21 +812,15 @@ impl Setup {
             ui.add_space(4.);
             // Fine-grained progress inside the current operation, distinct
             // from the per-step bars above.
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [230f32.min(ui.available_width() * 0.4), 18.],
-                    egui::Label::new("Current operation").truncate(),
-                );
-                let bar = if self.progress.is_finite() {
-                    egui::ProgressBar::new(self.progress.clamp(0., 1.)).show_percentage()
-                } else {
-                    egui::ProgressBar::new(0.).animate(true).text("Working…")
-                };
-                ui.add(
-                    bar.desired_width((ui.available_width() - 8.).max(60.))
-                        .desired_height(14.),
-                );
-            });
+            let fraction = self
+                .progress
+                .is_finite()
+                .then(|| self.progress.clamp(0., 1.));
+            let status = fraction.map_or_else(
+                || "Working…".to_owned(),
+                |fraction| format!("{}%", (fraction * 100.) as usize),
+            );
+            crate::ui_polish::bar_row(ui, Some("Current operation"), fraction, &status, 14.);
             if let Some(message) = self.logs.back() {
                 ui.add(egui::Label::new(message.as_str()).truncate());
             }
@@ -1659,6 +1658,78 @@ mod progress_tests {
             .find(|(t, _, _)| t == "log line 79")
             .unwrap();
         assert!(newest.1.y > 700., "newest log line at {}", newest.1.y);
+    }
+
+    #[test]
+    fn preparing_bars_do_not_overlap_at_narrow_width() {
+        // Photo regression: the animated overall bar painted its spinner
+        // over "Preparing…" and the current-operation percentage sat on
+        // the bar. Status text now lives outside the bars.
+        let mut setup = Setup::new(None);
+        setup.running = true;
+        setup.progress = f32::NAN;
+        setup.scripts = None;
+        setup
+            .logs
+            .push_back("Checking local extraction tools".into());
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 700.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            ));
+        }
+        let output = output.unwrap();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
+        for name in [
+            "Overall import",
+            "Preparing…",
+            "Current operation",
+            "Working…",
+        ] {
+            assert!(
+                texts.iter().any(|(text, _)| text == name),
+                "missing {name}: {texts:?}"
+            );
+        }
+        // No two text rects overlap, and none leaves the panel.
+        for (i, (name, rect)) in texts.iter().enumerate() {
+            assert!(
+                rect.right() <= 421.,
+                "{name} extends to {} rect {rect:?} all {texts:?}",
+                rect.right()
+            );
+            for (other, other_rect) in &texts[i + 1..] {
+                let overlap = rect.intersect(*other_rect);
+                assert!(
+                    overlap.width() <= 1. || overlap.height() <= 1.,
+                    "{name} {rect:?} overlaps {other} {other_rect:?}"
+                );
+            }
+        }
+        // Preparing/Working sit right of their bars, not on them: their
+        // left edge is past the panel midpoint at this width.
+        for name in ["Preparing…", "Working…"] {
+            let rect = texts.iter().find(|(text, _)| text == name).unwrap().1;
+            assert!(rect.left() > 210., "{name} at {}", rect.left());
+        }
     }
 
     #[test]

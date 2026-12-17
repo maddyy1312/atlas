@@ -26,14 +26,41 @@ pub fn row(
                     } else {
                         ui.add_sized([18., 18.], egui::Label::new("•"));
                     }
-                    ui.add_sized([110., height], egui::Label::new(status).truncate());
-                    let bar = if progress.is_finite() {
-                        egui::ProgressBar::new(progress.clamp(0., 1.)).show_percentage()
+                    // Status sized to its text and left-aligned, percentage
+                    // outside the bar: fixed centred boxes left "Stopped"
+                    // and "0%" cramped against each other at the left edge.
+                    let status_width =
+                        (crate::ui_polish::text_width(ui, status) + 4.).clamp(48., 150.);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(status_width, height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(egui::Label::new(status).truncate().halign(egui::Align::Min));
+                        },
+                    );
+                    let status_text = if progress.is_finite() {
+                        format!("{}%", (progress.clamp(0., 1.) * 100.) as usize)
                     } else {
                         // Unknown work is active, not a stalled numeric estimate.
-                        egui::ProgressBar::new(0.).text("Working…")
+                        "Working…".to_owned()
                     };
-                    ui.add(bar.desired_width(110.));
+                    let bar_width = 140f32.min((ui.available_width() * 0.35).max(60.));
+                    ui.add(
+                        egui::ProgressBar::new(if progress.is_finite() {
+                            progress.clamp(0., 1.)
+                        } else {
+                            0.
+                        })
+                        .desired_width(bar_width),
+                    );
+                    let pct_width = crate::ui_polish::text_width(ui, &status_text) + 4.;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(pct_width, height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(&status_text);
+                        },
+                    );
                     let eta_width = if remaining.is_empty() {
                         0.
                     } else {

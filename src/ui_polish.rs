@@ -74,6 +74,102 @@ pub fn stat(ui: &mut egui::Ui, label: &str, value: impl Into<String>, color: Col
         },
     );
 }
+
+/// Measure one line of body text without wrapping.
+pub fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+}
+
+/// Paint one line of text inside `rect`, truncating with an ellipsis.
+/// Manual painting: `allocate_ui_at_rect` with a right-to-left layout
+/// does not constrain the child width, so labels escape their rect.
+pub fn paint_truncated(ui: &egui::Ui, rect: egui::Rect, text: &str, color: Color32, right: bool) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap.max_width = rect.width().max(0.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let x = if right {
+        rect.right() - galley.size().x
+    } else {
+        rect.left()
+    };
+    let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.);
+    ui.painter().galley(pos, galley, color);
+}
+
+/// Label, progress bar and status text on one row with exact rects.
+///
+/// Percentage/status text sits outside the bar, never inside it: egui
+/// paints bar text at the left edge, where the animated-bar spinner arc
+/// and the minimum filled width paint over it at low progress. The label
+/// truncates and the bar flexes, so nothing overlaps at any width.
+pub fn bar_row(
+    ui: &mut egui::Ui,
+    label: Option<&str>,
+    fraction: Option<f32>,
+    status: &str,
+    bar_height: f32,
+) {
+    let width = ui.available_width();
+    let height = bar_height.max(ui.spacing().interact_size.y);
+    let gap = 8.;
+    let status_width = (text_width(ui, status) + 2.).min(width * 0.4);
+    let label_width = label.map_or(0., |_| {
+        (width * 0.32)
+            .clamp(0., 230.)
+            .min((width - status_width - gap * 2. - 80.).max(0.))
+    });
+    let bar_width =
+        (width - status_width - label_width - gap * if label.is_some() { 2. } else { 1. }).max(24.);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let mut x = rect.left();
+    if let Some(label) = label {
+        let label_rect =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(label_width, height));
+        paint_truncated(
+            ui,
+            label_rect,
+            label,
+            ui.style().visuals.text_color(),
+            false,
+        );
+        x += label_width + gap;
+    }
+    let bar_rect = egui::Rect::from_min_size(
+        egui::pos2(x, rect.center().y - bar_height / 2.),
+        egui::vec2(bar_width, bar_height),
+    );
+    ui.put(
+        bar_rect,
+        egui::ProgressBar::new(fraction.map_or(0., |f| f.clamp(0., 1.)))
+            .desired_width(bar_width)
+            .desired_height(bar_height),
+    );
+    let status_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - status_width, rect.top()),
+        egui::vec2(status_width, height),
+    );
+    paint_truncated(
+        ui,
+        status_rect,
+        status,
+        ui.style().visuals.text_color(),
+        true,
+    );
+}
+
 /// Slider whose rail flexes so rail + value + text fit the available width.
 pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>, text_chars: usize) -> egui::Response {
     let reserved = 90. + text_chars as f32 * 7.;
@@ -236,6 +332,29 @@ pub fn resizable_section<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_width_measures() {
+        let ctx = egui::Context::default();
+        let mut width = 0.;
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 200.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        width = text_width(ui, "Preparing…");
+                    });
+                },
+            );
+        }
+        assert!(width > 40., "width {width}");
+    }
+
     #[test]
     fn stat_and_slider_fit_narrow_sidebar() {
         let ctx = egui::Context::default();
