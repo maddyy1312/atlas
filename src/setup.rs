@@ -866,7 +866,10 @@ fn read_lines_lossy<R: Read + Send + 'static>(reader: R) -> mpsc::Receiver<Strin
                     }
                     // Invalid UTF-8 must not stop pipe draining: a child
                     // blocked on a full pipe would hang the import queue.
-                    if tx.send(String::from_utf8_lossy(&bytes).into_owned()).is_err() {
+                    if tx
+                        .send(String::from_utf8_lossy(&bytes).into_owned())
+                        .is_err()
+                    {
                         break;
                     }
                 }
