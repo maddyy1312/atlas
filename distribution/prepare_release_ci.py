@@ -52,6 +52,9 @@ def main():
         "TerrainProbe.dll",
         "TerrainProbe.deps.json",
         "TerrainProbe.runtimeconfig.json",
+        "below-zero/TerrainProbe.dll",
+        "below-zero/TerrainProbe.deps.json",
+        "below-zero/TerrainProbe.runtimeconfig.json",
     }
     terrain = tools / "terrain-probe"
     terrain.mkdir(exist_ok=True)
