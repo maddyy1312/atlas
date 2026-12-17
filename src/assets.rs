@@ -187,8 +187,12 @@ fn read_directory(directory: &Path) -> Result<Store, String> {
         validate_manifest(&manifest)?;
     }
     validate_files(&files)?;
+    let catalog = json(&files, "catalog.json")?;
+    // catalog.json is only consumed through the parsed catalog; do not keep
+    // its raw bytes resident for the life of the process.
+    files.remove("catalog.json");
     Ok(Store {
-        catalog: json(&files, "catalog.json")?,
+        catalog,
         root: directory.to_path_buf(),
         files,
     })

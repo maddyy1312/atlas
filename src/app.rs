@@ -460,13 +460,19 @@ impl DistributionApp {
         }
         let root = storage::data_dir();
         if self.atlas.is_none() {
-            // Validate the replacement on disk even when the old immutable cache is loaded.
-            // Never reopen that cache as though it contained the newly imported files.
-            let result = assets::validate_directory(&root);
-            self.map_error = result.err();
-            if self.map_error.is_none() && !self.map_restart {
+            if self.map_restart {
+                // Validate the replacement on disk even when the old immutable
+                // cache is loaded. Never reopen that cache as though it
+                // contained the newly imported files.
+                self.map_error = assets::validate_directory(&root).err();
+            } else {
+                // load_directory validates as part of loading; validating
+                // first would read the whole cache twice.
                 match assets::load_directory(&root) {
-                    Ok(()) => self.atlas = Some(Atlas::from_context(ctx)),
+                    Ok(()) => {
+                        self.map_error = None;
+                        self.atlas = Some(Atlas::from_context(ctx));
+                    }
                     Err(error) => self.map_error = Some(error),
                 }
             }
