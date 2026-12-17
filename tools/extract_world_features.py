@@ -8,7 +8,7 @@ Only local game inputs are read. The output is optional for older Atlas caches.
 """
 
 from pathlib import Path
-import argparse, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess
+import argparse, hashlib, json, math, os, re, struct
 import xml.etree.ElementTree as ET
 
 
@@ -213,24 +213,38 @@ def run(args):
     bundles = bundle_dir(args.game)
     used = set()
 
-    def export(item):
-        cid, entity = item
+    # Batched AssetStudio loads shared with the other prefab stages; the
+    # dump options match prepare_overlay_sites.py so exports are reused.
+    from asset_export_cache import ExportCache, managed_fingerprint
+
+    cache = ExportCache(
+        args.work.parent / "asset-export-cache",
+        args.dotnet,
+        args.assetstudio,
+        args.game / "Managed",
+        extra_fingerprint=managed_fingerprint(args.game / "Managed"),
+    )
+    by_stem = {}
+    for bundle in bundles.glob("*.prefab_*.bundle"):
+        by_stem.setdefault(bundle.name.split(".prefab_")[0].lower(), []).append(
+            bundle
+        )
+    pending = {}
+    for cid, entity in targets.items():
         stem = Path(entity["prefab"]).stem.lower()
-        folder = args.work / stem
-        matches = list(bundles.glob(stem + ".prefab_*.bundle"))
+        matches = by_stem.get(stem, [])
         if len(matches) != 1:
             raise ValueError("Expected one prefab bundle: " + stem)
-        bundle = matches[0]
-        used.add(bundle)
+        used.add(matches[0])
+        folder = args.work / stem
         if not (folder / "complete.json").is_file():
-            if folder.exists():
-                shutil.rmtree(folder)
-            folder.mkdir()
-            with (folder / "export.log").open("w", encoding="utf-8") as log:
-                command = [
-                    str(args.dotnet),
-                    str(args.assetstudio),
-                    str(bundle),
+            pending[cid] = (stem, matches[0], folder)
+    if pending:
+        jobs = [
+            dict(
+                source=bundle,
+                destination=folder,
+                options=[
                     "-m",
                     "dump",
                     "--load-all",
@@ -238,54 +252,52 @@ def run(args):
                     "none",
                     "-f",
                     "pathID",
-                    "--assembly-folder",
-                    str(args.game / "Managed"),
                     "--export-asset-list",
                     "xml",
-                    "-o",
-                    str(folder),
-                ]
-                subprocess.run(
-                    command,
-                    check=True,
-                    stdout=log,
-                    stderr=log,
-                    env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
-                )
-                ids = [
-                    e.findtext("PathID")
-                    for e in ET.parse(folder / "assets.xml").getroot()
-                    if e.findtext("Type") == "BoxCollider"
-                ]
-                if ids:
-                    command = [
-                        str(args.dotnet),
-                        str(args.assetstudio),
-                        str(bundle),
-                        "-m",
-                        "exportRaw",
-                        "--load-all",
-                        "--filter-by-pathid",
-                        ",".join(ids),
-                        "-g",
-                        "none",
-                        "-f",
-                        "pathID",
-                        "-o",
-                        str(folder / "raw"),
-                    ]
-                    subprocess.run(
-                        command,
-                        check=True,
-                        stdout=log,
-                        stderr=log,
-                        env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
+                ],
+                stem=stem,
+                log=folder.parent / (stem + ".log"),
+            )
+            for stem, bundle, folder in pending.values()
+        ]
+        identified = cache.export_many(jobs)
+        raw_jobs = []
+        for stem, bundle, folder in pending.values():
+            ids = [
+                e.findtext("PathID")
+                for e in ET.parse(folder / "assets.xml").getroot()
+                if e.findtext("Type") == "BoxCollider"
+            ]
+            if ids:
+                raw_jobs.append(
+                    dict(
+                        source=bundle,
+                        destination=folder / "raw",
+                        options=[
+                            "-m",
+                            "exportRaw",
+                            "--load-all",
+                            "--filter-by-pathid",
+                            ",".join(ids),
+                            "-g",
+                            "none",
+                            "-f",
+                            "pathID",
+                        ],
+                        stem=stem,
+                        source_name=identified.get(folder),
+                        filter_ids=ids,
+                        log=folder.parent / (stem + ".log"),
                     )
+                )
+        if raw_jobs:
+            cache.export_many(raw_jobs)
+        for stem, bundle, folder in pending.values():
             (folder / "complete.json").write_text("{}", encoding="utf-8")
-        return cid, load_template(folder, cid)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        templates = dict(pool.map(export, targets.items()))
+    templates = {
+        cid: load_template(args.work / Path(entity["prefab"]).stem.lower(), cid)
+        for cid, entity in targets.items()
+    }
     templates = {cid: v for cid, v in templates.items() if v["arches"] or v["brine"]}
     # Read the same serialized source trees as the object import, retaining instance TRS.
     records = list(

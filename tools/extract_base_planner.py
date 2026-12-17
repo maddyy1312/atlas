@@ -490,38 +490,42 @@ def extract(args):
     extra_types = (
         ["BaseRechargePlatform", "BaseControlRoom", "Dockable"] if below_zero else []
     )
-    for name in [
-        "uGUI_BuilderMenu",
-        "KnownTech",
-        "BaseSpotLight",
-        "TechLight",
-        "GhostCrafter",
-        "CoffeeVendingMachine",
-        "VendingMachine",
-        "MedicalCabinet",
-        "Radio",
-        "Base",
-        "CraftData",
-        "BaseHullStrength",
-        "SolarPanel",
-        "ThermalPlant",
-        "BaseBioReactor",
-        "BaseNuclearReactor",
-        "FiltrationMachine",
-        "Charger",
-        "Vehicle",
-        "MapRoomFunctionality",
-    ] + extra_types:
-        run(
-            [
-                args.dotnet,
-                args.schema_probe,
-                "--decompile-type",
-                game / "Managed/Assembly-CSharp.dll",
-                name,
-                evidence / (name + ".cs"),
-            ]
-        )
+    # One SchemaProbe process decompiles every type; previously each type
+    # spawned its own process and rebuilt the decompiler from scratch.
+    run(
+        [
+            args.dotnet,
+            args.schema_probe,
+            "--decompile-types",
+            game / "Managed/Assembly-CSharp.dll",
+            ",".join(
+                [
+                    "uGUI_BuilderMenu",
+                    "KnownTech",
+                    "BaseSpotLight",
+                    "TechLight",
+                    "GhostCrafter",
+                    "CoffeeVendingMachine",
+                    "VendingMachine",
+                    "MedicalCabinet",
+                    "Radio",
+                    "Base",
+                    "CraftData",
+                    "BaseHullStrength",
+                    "SolarPanel",
+                    "ThermalPlant",
+                    "BaseBioReactor",
+                    "BaseNuclearReactor",
+                    "FiltrationMachine",
+                    "Charger",
+                    "Vehicle",
+                    "MapRoomFunctionality",
+                ]
+                + extra_types
+            ),
+            evidence,
+        ]
+    )
     enum = evidence / "TechType.cs"
     run(
         [args.dotnet, args.schema_probe, game / "Managed/Assembly-CSharp.dll", evidence]

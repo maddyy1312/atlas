@@ -140,6 +140,71 @@ class EventAudioTests(unittest.TestCase):
             self.assertEqual([v for v in result if v], [1000, -1000])
             self.assertEqual(result[:8000], [0] * 8000)
 
+    def write_wav(self, file, samples):
+        with wave.open(str(file), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(8000)
+            writer.writeframes(array.array("h", samples).tobytes())
+
+    def test_audio_cache_roundtrip_unavailable_and_corruption(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cache = audio.AudioCache(root / "cache", "fingerprint")
+            wav = root / "event.wav"
+            self.write_wav(wav, [0, 1000, -1000])
+            record = dict(path="event-audio/x.wav", duration_seconds=0.1)
+            cache.store("event:/a", record, wav)
+            out = root / "out.wav"
+            found, loaded = cache.lookup("event:/a", out)
+            self.assertTrue(found)
+            self.assertEqual(loaded, record)
+            self.assertEqual(out.read_bytes(), wav.read_bytes())
+            cache.store("event:/silent", None)
+            self.assertEqual(cache.lookup("event:/silent", out), (True, None))
+            self.assertEqual(cache.lookup("event:/missing", out), (False, None))
+            # Corrupt cached audio is a miss, never served.
+            cached = next((root / "cache").glob("*.wav"))
+            self.write_wav(cached, [0, 0, 0])
+            self.assertEqual(cache.lookup("event:/a", out), (False, None))
+            cache.store_inventory(["event:/a"])
+            self.assertEqual(cache.inventory(), ["event:/a"])
+            other = audio.AudioCache(root / "cache", "different")
+            self.assertIsNone(other.inventory())
+            self.assertEqual(other.lookup("event:/a", out), (False, None))
+
+    def test_render_event_probes_without_inspect_render(self):
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / "event.wav"
+            calls = []
+
+            class FakeRenderer:
+                last_parameters = {}
+                last_parameter_info = [
+                    dict(name="depth", minimum=-100.0, maximum=0.0, flags=0)
+                ]
+
+                def render(self, event, destination, parameters=None, **kw):
+                    calls.append((event, parameters, kw))
+                    audible = parameters == {"depth": -30.0, "time": 0.0}
+                    samples = [1000] * 80 if audible else [0] * 80
+                    with wave.open(str(destination), "wb") as writer:
+                        writer.setnchannels(1)
+                        writer.setsampwidth(2)
+                        writer.setframerate(8000)
+                        writer.writeframes(array.array("h", samples).tobytes())
+                    self.last_parameters = dict(parameters or {})
+                    return 0.01
+
+            record = audio.render_event(
+                FakeRenderer(), "event:/voice/test", file
+            )
+            self.assertIsNotNone(record)
+            self.assertEqual(
+                record["render_parameters"], {"depth": -30.0, "time": 0.0}
+            )
+            self.assertTrue(all(not kw for _, _, kw in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

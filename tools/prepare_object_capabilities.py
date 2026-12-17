@@ -2,7 +2,9 @@
 
 from pathlib import Path
 from game_layout import game_root, bundle_dir, find_bundle, dotnet
-import argparse, concurrent.futures, json, os, subprocess
+from asset_export_cache import ExportCache, managed_fingerprint
+import argparse, json
+from collections import Counter
 
 BASE = Path(__file__).resolve().parents[1]
 ROOT = BASE
@@ -15,49 +17,54 @@ def prepare(game, assetstudio):
     stems = {Path(e["prefab"]).stem.lower() for e in meta["types"]}
     stems.update(["precursor_dgrabandonedbase_key", "precursorkey_orange"])
     roots = ["tech-prefabs", "poi-prefabs", "poi-targets", "capability-prefabs"]
-
-    def dump(stem):
+    # One directory scan instead of a glob per stem.
+    by_stem = {}
+    for bundle in bundles.glob("*.prefab_*.bundle"):
+        by_stem.setdefault(bundle.name.split(".prefab_")[0].lower(), bundle)
+    counts = Counter()
+    jobs = []
+    for stem in sorted(stems):
         if any(
             (ROOT / "work" / folder / stem / "assets.xml").exists() for folder in roots
         ):
-            return "existing"
-        bundle = next(bundles.glob(stem + ".prefab_*.bundle"), None)
-        if not bundle:
-            return "unavailable"
-        dst = ROOT / "work/capability-prefabs" / stem
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        with (dst.parent / (stem + ".log")).open("w", encoding="utf-8") as log:
-            subprocess.run(
-                [
-                    dotnet(),
-                    str(assetstudio),
-                    str(bundle),
-                    "-m",
-                    "dump",
-                    "-t",
-                    "monoBehaviour",
-                    "-g",
-                    "none",
-                    "-f",
-                    "pathID",
-                    "--assembly-folder",
-                    str(game / "Managed"),
-                    "--export-asset-list",
-                    "xml",
-                    "-o",
-                    str(dst),
-                ],
-                env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
-                stdout=log,
-                stderr=log,
-                check=True,
+            counts["existing"] += 1
+        elif stem not in by_stem:
+            counts["unavailable"] += 1
+        else:
+            dst = ROOT / "work/capability-prefabs" / stem
+            jobs.append(
+                dict(
+                    source=by_stem[stem],
+                    destination=dst,
+                    options=[
+                        "-m",
+                        "dump",
+                        "-t",
+                        "monoBehaviour",
+                        "-g",
+                        "none",
+                        "-f",
+                        "pathID",
+                        "--export-asset-list",
+                        "xml",
+                    ],
+                    stem=stem,
+                    log=dst.parent / (stem + ".log"),
+                )
             )
-        return "exported"
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        from collections import Counter
-
-        print(dict(Counter(pool.map(dump, sorted(stems)))))
+    if jobs:
+        # Batched AssetStudio loads shared with the other prefab stages;
+        # identical exports are reused across consumers and reimports.
+        cache = ExportCache(
+            ROOT / "work/asset-export-cache",
+            dotnet(),
+            assetstudio,
+            game / "Managed",
+            extra_fingerprint=managed_fingerprint(game / "Managed"),
+        )
+        cache.export_many(jobs)
+        counts["exported"] += len(jobs)
+    print(dict(counts))
 
 
 if __name__ == "__main__":

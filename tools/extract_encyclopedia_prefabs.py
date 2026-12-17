@@ -769,6 +769,55 @@ def extract(
             )
             batch_cache.prepare(pending, planned)
 
+    # Non-batched model mode still dumps one prefab per TechType record.
+    # Pre-export every needed dump in batched AssetStudio loads (shared
+    # cache with the other prefab stages) instead of one process per tech.
+    from asset_export_cache import ExportCache, managed_fingerprint
+
+    export_cache = ExportCache(
+        work.parent / "asset-export-cache",
+        dotnet,
+        assetstudio,
+        game / "Managed",
+        extra_fingerprint=managed_fingerprint(game / "Managed"),
+    )
+    if batch_cache is None:
+        dump_jobs = {}
+        for tech, records in mapping.items():
+            checkpoint = cache / (tech + ".json")
+            if checkpoint.is_file():
+                data = json.loads(checkpoint.read_text(encoding="utf-8-sig"))
+                if not data.get("model") or (output / data["model"]).is_file():
+                    continue
+            for record in records:
+                stem = record["stem"]
+                bundle = prefab_bundles.get(stem)
+                if bundle is None or stem in dump_jobs:
+                    continue
+                old = existing / stem if existing else None
+                if not models and old is not None and (old / "assets.xml").is_file():
+                    continue
+                dump_jobs[stem] = dict(
+                    source=bundle,
+                    destination=work / stem / "dump",
+                    options=[
+                        "-m",
+                        "dump",
+                        "--load-all",
+                        "-g",
+                        "none",
+                        "-f",
+                        "pathID",
+                        "--export-asset-list",
+                        "xml",
+                        "-r",
+                    ],
+                    stem=stem,
+                    log=work / (stem + ".log"),
+                )
+        if dump_jobs:
+            export_cache.export_many(list(dump_jobs.values()))
+
     def export(item):
         tech, records = item
         cached = cache / (tech + ".json")
@@ -863,7 +912,7 @@ def extract(
                         check=True,
                     )
 
-            if not use_old:
+            if not use_old and not (folder / "dump/assets.xml").is_file():
                 run(["-m", "dump", "--load-all"], folder / "dump")
             dump = old if use_old else folder / "dump"
             parsed, values, texts = read_components(
@@ -875,7 +924,23 @@ def extract(
             for k, v in texts.items():
                 documents.setdefault(k, []).extend(v)
             if models and model is None:
-                run(["-t", "mesh"], folder / "meshes")
+                # Single-bundle mesh export, but cached across reimports.
+                export_cache.export(
+                    bundle,
+                    folder / "meshes",
+                    [
+                        "-t",
+                        "mesh",
+                        "-g",
+                        "none",
+                        "-f",
+                        "pathID",
+                        "--export-asset-list",
+                        "xml",
+                        "-r",
+                    ],
+                    log=work / (stem + ".log"),
+                )
                 name = hashlib.sha256(tech.encode()).hexdigest()[:24] + ".bin"
                 path = output / "encyclopedia-models" / name
                 appearance = {}

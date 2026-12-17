@@ -66,6 +66,8 @@ def required_files(identity="subnautica"):
 
 
 REFERENCE_TYPES = "Warper,WarperSpawner,WarperMeleeAttack,WarperLastTarget,WarpBall,Base,BaseHullStrength,SolarPanel,ThermalPlant,BaseBioReactor,BaseNuclearReactor,KnownTech,PDAEncyclopedia,PDAScanner,Knife,HeatBlade,StasisRifle,RepulsionCannon,PropulsionCannon,PowerSource"
+PLANNING_TYPES = "MapRoomFunctionality,BaseBioReactor,BaseNuclearReactor,DayNightCycle,WaterTemperatureSimulation"
+FIELD_GUIDE_TYPES = "Eatable,Survival,GrowingPlant,Plantable,FruitPlant,PickPrefab,WaterParkCreature,WaterParkCreatureData,WaterPark,CreatureDeath,Stalker,SeaTreader,SeaTreaderSounds"
 EVENT_TYPES = "Story.StoryGoal,Story.StoryGoalManager,Story.StoryGoalScheduler,Story.ItemGoal,Story.ItemGoalTracker,Story.BiomeGoal,Story.BiomeGoalTracker,Story.LocationGoal,Story.LocationGoalTracker,Story.CompoundGoal,Story.OnGoalUnlock,StoryGoalCustomEventHandler,CrashedShipExploder,SeaEmperor,SeaEmperorTeleporterTrigger,PrecursorGunStoryEvents,Radio,Story.GoalType,LeakingRadiation,Story.UnlockBlueprintData,Story.UnlockItemData,Story.UnlockSignalData,Incubator,IntroLifepodDirector,LaunchRocket,SubFire"
 
 
@@ -983,9 +985,35 @@ class Importer:
             raise ValueError(f"Expected one {prefix} bundle; found {len(matches)}")
         return matches[0]
 
+    def export_cache(self):
+        cache = getattr(self, "_export_cache", None)
+        if cache is None:
+            from asset_export_cache import ExportCache, managed_fingerprint
+
+            cache = ExportCache(
+                self.build / "work/asset-export-cache",
+                self.args.dotnet,
+                self.args.assetstudio,
+                self.game / "Managed",
+                runner=lambda command: self.run(
+                    command, label="Reading game assets"
+                ),
+                extra_fingerprint=managed_fingerprint(self.game / "Managed"),
+                # The progress/cancel runner shares one log and stage;
+                # batched chunks still collapse dozens of processes into one.
+                workers=1,
+            )
+            self._export_cache = cache
+        return cache
+
     def asset(self, source, destination, *options):
         # Each call owns its export directory. Mixing retry outputs causes name
-        # collisions and stale MonoScript/component files, even with a zero exit code.
+        # collisions and stale MonoScript/component files, even with a zero exit
+        # code.  Identical exports (same source fingerprint and options) are
+        # served from the shared cache instead of re-running AssetStudio --
+        # the main bundle and resources.assets were previously exported about
+        # nine times each per full import.  Materialisation copies, so a
+        # consumer writing into its directory cannot corrupt the cache entry.
         destination = destination.resolve()
         work = (self.build / "work").resolve()
         if destination == work or work not in destination.parents:
@@ -994,20 +1022,14 @@ class Importer:
             )
         if destination.exists():
             shutil.rmtree(destination)
-        destination.mkdir(parents=True, exist_ok=True)
-        self.run(
-            [
-                self.args.dotnet,
-                self.args.assetstudio,
-                source,
-                "-o",
-                destination,
-                "--assembly-folder",
-                self.game / "Managed",
-                *options,
-            ],
-            label="Reading " + source.name,
-        )
+        cache = self.export_cache()
+        if cache.cached(source, options):
+            emit(
+                stage=self.stage,
+                message="Reusing cached export of " + source.name,
+                progress=None,
+            )
+        cache.export(source, destination, options)
 
     def compile(self, name):
         suffix = ".exe" if os.name == "nt" else ""
@@ -1045,7 +1067,56 @@ class Importer:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(candidates[0], target)
 
-    def schema(self, events=False, reference=False):
+    def schema(self, events=False, reference=False, types=None):
+        # Every SchemaProbe run rescans the whole assembly (enums, hierarchy,
+        # IL grant scan, FMOD binding), so request the union of types once
+        # and reuse the evidence for later stages in the same import.
+        below_zero = getattr(self, "identity", "subnautica") == "below-zero"
+        requested = []
+        if events:
+            requested += (
+                EVENT_TYPES.replace(",IntroLifepodDirector", "")
+                if below_zero
+                else EVENT_TYPES
+            ).split(",")
+        if reference:
+            requested += [
+                t
+                for t in REFERENCE_TYPES.split(",")
+                if not below_zero
+                or t not in {"WarperMeleeAttack", "WarperLastTarget"}
+            ]
+        if types:
+            requested += types.split(",") if isinstance(types, str) else list(types)
+        requested = list(dict.fromkeys(filter(None, requested)))
+        evidence = self.build / "evidence"
+        assembly = self.game / "Managed/Assembly-CSharp.dll"
+        fingerprint = [
+            assembly.stat().st_size,
+            assembly.stat().st_mtime_ns,
+        ]
+        marker = evidence / "schema-types.json"
+        done = []
+        if marker.is_file():
+            try:
+                recorded = json.loads(marker.read_text(encoding="utf-8-sig"))
+                if recorded.get("assembly") == fingerprint:
+                    done = recorded.get("types", [])
+            except (ValueError, OSError):
+                done = []
+        required = ["TechType.cs", "CraftData.cs", "fmod-binding.json"] + [
+            "".join(c if c.isalnum() or c in "_." else "_" for c in name) + ".cs"
+            for name in requested
+        ]
+        if set(requested) <= set(done) and all(
+            (evidence / name).is_file() for name in required
+        ):
+            emit(
+                stage=self.stage,
+                message="Reusing game schema evidence",
+                progress=None,
+            )
+            return
         helper = (
             self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll"
         )
@@ -1055,47 +1126,16 @@ class Importer:
             raise RuntimeError(
                 "SchemaProbe.dll is missing. Use the release package or build importer/SchemaProbe with the documented release tooling."
             )
+        union = list(dict.fromkeys([*done, *requested]))
         self.run(
-            [
-                self.args.dotnet,
-                helper,
-                self.game / "Managed/Assembly-CSharp.dll",
-                self.build / "evidence",
-            ]
-            + (
-                [
-                    ",".join(
-                        filter(
-                            None,
-                            [
-                                EVENT_TYPES.replace(",IntroLifepodDirector", "")
-                                if events
-                                and getattr(self, "identity", "subnautica")
-                                == "below-zero"
-                                else EVENT_TYPES
-                                if events
-                                else "",
-                                (
-                                    ",".join(
-                                        t
-                                        for t in REFERENCE_TYPES.split(",")
-                                        if t
-                                        not in {"WarperMeleeAttack", "WarperLastTarget"}
-                                    )
-                                    if getattr(self, "identity", "subnautica")
-                                    == "below-zero"
-                                    else REFERENCE_TYPES
-                                )
-                                if reference
-                                else "",
-                            ],
-                        )
-                    )
-                ]
-                if events or reference
-                else []
-            ),
+            [self.args.dotnet, helper, assembly, evidence]
+            + ([",".join(union)] if union else []),
             label="Reading game enum, recipe and story schemas",
+        )
+        evidence.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            json.dumps({"assembly": fingerprint, "types": union}) + "\n",
+            encoding="utf-8",
         )
 
     def reference_main(self):
@@ -1454,26 +1494,32 @@ class Importer:
             (self.build / "data/metadata.json").read_text(encoding="utf-8-sig")
         )
 
-        def drill(entity):
-            if not Path(entity["prefab"]).stem.lower().startswith("drillable"):
-                return
+        # Batched AssetStudio loads instead of one process per drillable.
+        drill_jobs = {}
+        for entity in meta["types"]:
             stem = Path(entity["prefab"]).stem.lower()
+            if not stem.startswith("drillable") or stem in drill_jobs:
+                continue
             bundle = next(self.bundles.glob(stem + ".prefab_*.bundle"), None)
             if bundle:
-                self.asset(
-                    bundle,
-                    self.build / "work/tech-drillables" / stem,
-                    "-m",
-                    "dump",
-                    "--load-all",
-                    "-g",
-                    "none",
-                    "--export-asset-list",
-                    "xml",
+                drill_jobs[stem] = dict(
+                    source=bundle,
+                    destination=self.build / "work/tech-drillables" / stem,
+                    options=[
+                        "-m",
+                        "dump",
+                        "--load-all",
+                        "-g",
+                        "none",
+                        "-f",
+                        "pathID",
+                        "--export-asset-list",
+                        "xml",
+                    ],
+                    stem=stem,
                 )
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(drill, meta["types"]))
+        if drill_jobs:
+            self.export_cache().export_many(list(drill_jobs.values()))
 
     def encyclopedia(self):
         self.step("Reading PDA encyclopedia and images")
@@ -1739,20 +1785,7 @@ class Importer:
 
     def planning(self):
         self.step("Reading planning rules from the selected game")
-        helper = (
-            self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll"
-        )
-        types = "MapRoomFunctionality,BaseBioReactor,BaseNuclearReactor,DayNightCycle,WaterTemperatureSimulation"
-        self.run(
-            [
-                self.args.dotnet,
-                helper,
-                self.game / "Managed/Assembly-CSharp.dll",
-                self.build / "evidence",
-                types,
-            ],
-            label="Reading planning rule code",
-        )
+        self.schema(types=PLANNING_TYPES)
         folder = self.build / "work/planning"
         for i, prefix in enumerate(("main.unity_", "essentials.unity_")):
             self.asset(
@@ -1805,20 +1838,7 @@ class Importer:
 
     def field_guide(self):
         self.step("Reading food, crop growth and resource renewal rules")
-        helper = (
-            self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll"
-        )
-        types = "Eatable,Survival,GrowingPlant,Plantable,FruitPlant,PickPrefab,WaterParkCreature,WaterParkCreatureData,WaterPark,CreatureDeath,Stalker,SeaTreader,SeaTreaderSounds"
-        self.run(
-            [
-                self.args.dotnet,
-                helper,
-                self.game / "Managed/Assembly-CSharp.dll",
-                self.build / "evidence",
-                types,
-            ],
-            label="Reading food and renewal code",
-        )
+        self.schema(types=FIELD_GUIDE_TYPES)
         # Harvest output identities connect picked food/seeds to their wild plants.
         techdata = self.build / "work/field-guide-techdata"
         self.asset(
@@ -2380,7 +2400,13 @@ class Importer:
     def execute(self):
         self.step("Validating tools and game files")
         self.run([self.args.dotnet, "--info"])
-        self.schema(events=True)
+        # One union SchemaProbe pass serves events, reference, planning and
+        # field-guide stages; later schema() calls reuse the evidence.
+        self.schema(
+            events=True,
+            reference=True,
+            types=PLANNING_TYPES + "," + FIELD_GUIDE_TYPES,
+        )
         self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
         self.map_data()
         self.terrain_colours(self.build / "data")

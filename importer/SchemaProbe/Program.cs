@@ -28,6 +28,18 @@ if(args.Length>=4 && args[0]=="--scene-transforms") {
  }
  File.WriteAllText(args[2],JsonSerializer.Serialize(result));managerType.GetMethod("Clear")!.Invoke(manager,null);return;
 }
+if(args.Length==4 && args[0]=="--decompile-types") {
+ // Batch mode: one process and one decompiler for every requested type.
+ // The base planner previously spawned a process (and rebuilt the ILSpy
+ // decompiler) per type, rescanning the whole assembly each time.
+ var inspect=new CSharpDecompiler(args[1],new DecompilerSettings {ThrowOnAssemblyResolveErrors=false});
+ Directory.CreateDirectory(args[3]);
+ foreach(var name in args[2].Split(',',StringSplitOptions.RemoveEmptyEntries)) {
+  var safeName=string.Concat(name.Select(c=>char.IsLetterOrDigit(c)||c=='_'||c=='.'?c:'_'));
+  File.WriteAllText(Path.Combine(args[3],safeName+".cs"),inspect.DecompileTypeAsString(new FullTypeName(name)));
+ }
+ return;
+}
 if(args.Length==4 && args[0]=="--decompile-type") {
  var inspect=new CSharpDecompiler(args[1],new DecompilerSettings {ThrowOnAssemblyResolveErrors=false});
  File.WriteAllText(args[3],inspect.DecompileTypeAsString(new FullTypeName(args[2])));return;

@@ -220,6 +220,8 @@ def cleanup_import_work(scratch, build):
             "base-models",
             "object-models",
             "base-planner",
+            "asset-export-cache",
+            "event-audio-cache",
         )
     )
     if not reusable:
@@ -248,6 +250,8 @@ def cleanup_import_work(scratch, build):
             "base-models",
             "object-models",
             "base-planner",
+            "asset-export-cache",
+            "event-audio-cache",
         },
     )
     prune(

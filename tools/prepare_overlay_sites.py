@@ -2,7 +2,8 @@
 
 from pathlib import Path
 from game_layout import game_root, bundle_dir, find_bundle, dotnet
-import argparse, json, re, struct, subprocess, concurrent.futures, os, xml.etree.ElementTree as ET
+import argparse, json, re, struct, xml.etree.ElementTree as ET
+from asset_export_cache import ExportCache, managed_fingerprint
 from extract_world import msg
 from game_world import is_below_zero
 
@@ -24,42 +25,55 @@ for _ in range(count):
     prefabs[k.decode()] = v.decode()
 
 
-# Keep each source export in its own directory to avoid colliding AssetStudio path IDs.
-def dump(item):
-    path, folder = item
-    stem = Path(path).stem.lower()
-    dst = ROOT / "work" / folder / stem
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if (dst / "assets.xml").exists():
-        return
-    bundle = next(BUNDLES.glob(stem + ".prefab_*.bundle"), None)
-    if not bundle:
-        raise FileNotFoundError(path)
-    with (dst.parent / (stem + ".log")).open("w", encoding="utf-8") as log:
-        subprocess.run(
-            [
-                dotnet(),
-                str(a.assetstudio),
-                str(bundle),
-                "-m",
-                "dump",
-                "--load-all",
-                "-g",
-                "none",
-                "-f",
-                "pathID",
-                "--assembly-folder",
-                str(a.game / "Managed"),
-                "--export-asset-list",
-                "xml",
-                "-o",
-                str(dst),
-            ],
-            env=dict(os.environ, DOTNET_ROLL_FORWARD="Major"),
-            stdout=log,
-            stderr=log,
-            check=True,
+# Keep each source export in its own directory to avoid colliding AssetStudio
+# path IDs, but load the bundles in batches: one AssetStudio process per
+# chunk instead of one per prefab, reusing identical exports across stages.
+_by_stem = {}
+for _bundle in BUNDLES.glob("*.prefab_*.bundle"):
+    _by_stem.setdefault(_bundle.name.split(".prefab_")[0].lower(), _bundle)
+_cache = ExportCache(
+    ROOT / "work/asset-export-cache",
+    dotnet(),
+    a.assetstudio,
+    a.game / "Managed",
+    extra_fingerprint=managed_fingerprint(a.game / "Managed"),
+)
+
+
+def dump(items):
+    jobs = []
+    seen = set()
+    for path, folder in items:
+        stem = Path(path).stem.lower()
+        dst = ROOT / "work" / folder / stem
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if (dst / "assets.xml").exists() or (folder, stem) in seen:
+            continue
+        seen.add((folder, stem))
+        bundle = _by_stem.get(stem)
+        if not bundle:
+            raise FileNotFoundError(path)
+        jobs.append(
+            dict(
+                source=bundle,
+                destination=dst,
+                options=[
+                    "-m",
+                    "dump",
+                    "--load-all",
+                    "-g",
+                    "none",
+                    "-f",
+                    "pathID",
+                    "--export-asset-list",
+                    "xml",
+                ],
+                stem=stem,
+                log=dst.parent / (stem + ".log"),
+            )
         )
+    if jobs:
+        _cache.export_many(jobs)
 
 
 def target(path):
@@ -99,8 +113,7 @@ roots = [
 ]
 (ROOT / "work/poi-prefabs").mkdir(parents=True, exist_ok=True)
 (ROOT / "work/poi-targets").mkdir(parents=True, exist_ok=True)
-with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    list(pool.map(dump, [(v, "poi-prefabs") for v in roots]))
+dump([(v, "poi-prefabs") for v in roots])
 targets = set()
 for folder in (ROOT / "work/poi-prefabs").iterdir():
     if not folder.is_dir() or not (folder / "assets.xml").exists():
@@ -119,6 +132,5 @@ for folder in (ROOT / "work/poi-prefabs").iterdir():
                 if target(path):
                     targets.add(path)
 targets.update(e["prefab"] for e in meta["types"] if target(e["prefab"]))
-with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    list(pool.map(dump, [(v, "poi-targets") for v in sorted(targets)]))
+dump([(v, "poi-targets") for v in sorted(targets)])
 print("Prepared", len(roots), "root prefabs and", len(targets), "target prefabs")

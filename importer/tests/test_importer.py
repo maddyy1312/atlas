@@ -173,7 +173,10 @@ class ImporterTests(unittest.TestCase):
 
             def export(command, **kwargs):
                 self.assertFalse((destination / "stale.txt").exists())
-                (destination / "fresh.txt").write_text("current")
+                # Exports land in a cache staging directory, then materialise
+                # into the destination; write where AssetStudio would.
+                produced = Path(command[command.index("-o") + 1])
+                (produced / "fresh.txt").write_text("current")
 
             importer.run = export
             importer.asset(game / "resources.assets", destination)

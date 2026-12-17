@@ -6,7 +6,7 @@ bundled with Atlas. No sound is sent to the audio device during extraction.
 """
 
 from import_status import status
-import argparse, array, ctypes as c, hashlib, json, os, re, struct, sys, time, wave
+import argparse, array, concurrent.futures, ctypes as c, hashlib, json, os, re, shutil, struct, sys, time, uuid, wave
 from pathlib import Path
 
 
@@ -444,8 +444,11 @@ class Renderer:
             os.add_dll_directory(str(path.parent)) if sys.platform == "win32" else None
         )
         self.lib = c.CDLL(str(path))
+        self.library_path = path
         self.game = game
         self.version = version
+        self.bank_files = sorted((game / "StreamingAssets").rglob("*.bank"))
+        self.last_parameter_info = []
 
     def api(self, name, types):
         fn = getattr(self.lib, name)
@@ -485,7 +488,7 @@ class Renderer:
             )
             load = api("FMOD_Studio_System_LoadBankFile", [P, S, U, c.POINTER(P)])
             banks = []
-            for file in sorted((self.game / "StreamingAssets").rglob("*.bank")):
+            for file in self.bank_files:
                 bank = P()
                 load(system, os.fsencode(file), 0, c.byref(bank))
                 banks.append(bank)
@@ -543,6 +546,7 @@ class Renderer:
                         flags=info.flags,
                     )
                 )
+            self.last_parameter_info = parameter_info
             if inspect_only:
                 return parameter_info
             api("FMOD_Studio_EventDescription_LoadSampleData", [P])(desc)
@@ -586,7 +590,11 @@ class Renderer:
             api("FMOD_Studio_EventInstance_SetPaused", [P, I])(inst, True)
             api("FMOD_Studio_EventInstance_Start", [P])(inst)
             api("FMOD_Studio_System_FlushCommands", [P])(system)
-            time.sleep(0.2)
+            # No fixed priming sleep: FlushCommands plus the per-block
+            # sleep(0) in the update loop let streaming/codec workers refill
+            # while the timeline is held paused, and startup frames are
+            # trimmed from the recording either way.
+            time.sleep(0)
             master = P()
             api(prefix + "System_GetMasterChannelGroup", [P, c.POINTER(P)])(
                 core, c.byref(master)
@@ -727,6 +735,154 @@ def audible(file):
     return False
 
 
+# Rendered WAVs are cached in retained scratch keyed by the bank/library
+# fingerprint, so a reimport of the same game version does not re-render
+# every event (each render reloads every FMOD bank into a fresh system,
+# because the WAV-writer output file is bound at system initialisation).
+RENDER_VERSION = 1
+
+
+def audio_fingerprint(renderer):
+    def stat(path):
+        info = Path(path).stat()
+        return [Path(path).name, info.st_size, info.st_mtime_ns]
+
+    payload = [
+        RENDER_VERSION,
+        renderer.version,
+        stat(renderer.library_path),
+        [stat(path) for path in renderer.bank_files],
+    ]
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()[:32]
+
+
+class AudioCache:
+    def __init__(self, root, fingerprint):
+        self.root = Path(root)
+        self.fingerprint = fingerprint
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _paths(self, event):
+        key = hashlib.sha256(
+            (self.fingerprint + "\0" + event).encode()
+        ).hexdigest()
+        return self.root / (key + ".wav"), self.root / (key + ".json")
+
+    def inventory(self):
+        path = self.root / ("inventory-" + self.fingerprint + ".json")
+        if path.is_file():
+            try:
+                events = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(events, list) and all(
+                    isinstance(e, str) for e in events
+                ):
+                    return events
+            except (ValueError, OSError):
+                pass
+        return None
+
+    def store_inventory(self, events):
+        path = self.root / ("inventory-" + self.fingerprint + ".json")
+        temporary = path.with_suffix(".tmp-" + uuid.uuid4().hex)
+        temporary.write_text(json.dumps(events) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+
+    def lookup(self, event, destination):
+        """Return (found, exported-or-None); copy the cached WAV out."""
+        wav, marker = self._paths(event)
+        if not marker.is_file():
+            return False, None
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8-sig"))
+            if record.get("event") != event:
+                return False, None
+            if record.get("unavailable"):
+                return True, None
+            if not wav.is_file() or not audible(wav):
+                return False, None
+            shutil.copy2(wav, destination)
+            return True, record["exported"]
+        except (ValueError, KeyError, OSError):
+            return False, None
+
+    def store(self, event, exported, wav=None):
+        cached_wav, marker = self._paths(event)
+        if exported is not None and wav is not None:
+            temporary = cached_wav.with_suffix(".tmp-" + uuid.uuid4().hex)
+            shutil.copy2(wav, temporary)
+            os.replace(temporary, cached_wav)
+        temporary = marker.with_suffix(".tmp-" + uuid.uuid4().hex)
+        temporary.write_text(
+            json.dumps(
+                dict(event=event, exported=exported, unavailable=exported is None)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, marker)
+
+
+def render_event(renderer, event, file):
+    """Render one event, probing authored parameter ranges if silent.
+
+    Returns the exported record, or None when the cue stays silent.
+    """
+    name = hashlib.sha256(event.encode()).hexdigest() + ".wav"
+    renderer.render(event, file)
+    parameters = dict(renderer.last_parameters)
+    if not audible(file):
+        # Parameter descriptions were captured by the render itself; no
+        # separate inspect render (which reloads every bank) is needed.
+        info = renderer.last_parameter_info
+        trials = [
+            {"depth": d, "time": hour}
+            for d in (0.0, -30.0, -500.0, -1200.0)
+            for hour in (0.0, 12.0)
+        ]
+        trials += [
+            {p["name"]: v}
+            for p in info
+            if not p["flags"] & 3
+            for v in (
+                p["minimum"],
+                (p["minimum"] + p["maximum"]) / 2,
+                p["maximum"],
+            )
+        ]
+        for trial in trials:
+            renderer.render(event, file, parameters=trial)
+            if audible(file):
+                parameters = dict(renderer.last_parameters)
+                break
+    if not audible(file):
+        return None
+    removed = trim_music_wait(file) if "/music/" in event else 0.0
+    with wave.open(str(file)) as track:
+        duration = track.getnframes() / track.getframerate()
+    return dict(
+        path="event-audio/" + name,
+        duration_seconds=duration,
+        render_parameters=parameters,
+        removed_music_wait_seconds=removed,
+    )
+
+
+_worker_renderer = None
+
+
+def _init_worker(game, version):
+    global _worker_renderer
+    _worker_renderer = Renderer(Path(game), version)
+
+
+def _render_worker(task):
+    event, file = task
+    try:
+        return event, render_event(_worker_renderer, event, Path(file)), None
+    except (ValueError, OSError) as error:
+        return event, None, str(error)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--game", type=Path, required=True)
@@ -749,8 +905,14 @@ def main():
     renderer = Renderer(
         a.game, json.loads(a.binding.read_text(encoding="utf-8-sig"))["header_version"]
     )
+    cache = AudioCache(a.work.parent / "event-audio-cache", audio_fingerprint(renderer))
     status("Reading the game audio bank index", 0.01)
-    bank_events = renderer.render(None, a.work / "inventory.wav", inspect_only=True)
+    bank_events = cache.inventory()
+    if bank_events is None:
+        bank_events = renderer.render(
+            None, a.work / "inventory.wav", inspect_only=True
+        )
+        cache.store_inventory(bank_events)
     refs = discover(a.dump, document, bank_events)
     for record in document["events"]:
         if record["id"].startswith("runtime:"):
@@ -763,72 +925,105 @@ def main():
     a.work.mkdir(parents=True, exist_ok=True)
     exported = {}
     unavailable = set()
-    for index, event in enumerate(events):
-        name = hashlib.sha256(event.encode()).hexdigest() + ".wav"
-        file = destination / name
-        parameters = {}
-        try:
-            duration = renderer.render(event, file)
-            parameters = dict(renderer.last_parameters)
-            if not audible(file):
-                # Probe authored ranges, not guessed positive/negative depth only.
-                info = renderer.render(
-                    event, a.work / "parameter-probe.wav", inspect_only=True
-                )
-                trials = [
-                    {"depth": d, "time": hour}
-                    for d in (0.0, -30.0, -500.0, -1200.0)
-                    for hour in (0.0, 12.0)
-                ]
-                trials += [
-                    {p["name"]: v}
-                    for p in info
-                    if not p["flags"] & 3
-                    for v in (
-                        p["minimum"],
-                        (p["minimum"] + p["maximum"]) / 2,
-                        p["maximum"],
-                    )
-                ]
-                for trial in trials:
-                    duration = renderer.render(event, file, parameters=trial)
-                    if audible(file):
-                        parameters = dict(renderer.last_parameters)
-                        break
-            if audible(file):
-                removed = trim_music_wait(file) if "/music/" in event else 0.0
-                with wave.open(str(file)) as track:
-                    duration = track.getnframes() / track.getframerate()
-                exported[event] = dict(
-                    path="event-audio/" + name,
-                    duration_seconds=duration,
-                    render_parameters=parameters,
-                    removed_music_wait_seconds=removed,
-                )
-            else:
-                unavailable.add(event)
-                file.unlink(missing_ok=True)
-        except (ValueError, OSError) as error:
-            unavailable.add(event)
-            file.unlink(missing_ok=True)
-            print(
-                json.dumps(
-                    dict(event="audio-warning", message=str(error), source_event=event)
-                ),
-                flush=True,
-            )
+    completed = 0
+
+    def report(event):
+        nonlocal completed
+        completed += 1
         print(
             json.dumps(
                 dict(
                     event="audio",
-                    completed=index + 1,
+                    completed=completed,
                     total=len(events),
                     source_event=event,
-                    script_fraction=0.05 + 0.88 * (index + 1) / max(1, len(events)),
+                    script_fraction=0.05
+                    + 0.88 * completed / max(1, len(events)),
                 )
             ),
             flush=True,
         )
+
+    def accept(event, record, error=None):
+        file = destination / (hashlib.sha256(event.encode()).hexdigest() + ".wav")
+        if error is not None:
+            unavailable.add(event)
+            file.unlink(missing_ok=True)
+            print(
+                json.dumps(
+                    dict(
+                        event="audio-warning",
+                        message=error,
+                        source_event=event,
+                    )
+                ),
+                flush=True,
+            )
+        elif record is None:
+            unavailable.add(event)
+            file.unlink(missing_ok=True)
+            cache.store(event, None)
+        else:
+            exported[event] = record
+            cache.store(event, record, file)
+        report(event)
+
+    pending = []
+    for event in events:
+        file = destination / (hashlib.sha256(event.encode()).hexdigest() + ".wav")
+        found, record = cache.lookup(event, file)
+        if found:
+            if record is None:
+                unavailable.add(event)
+                file.unlink(missing_ok=True)
+            else:
+                exported[event] = record
+            report(event)
+        else:
+            pending.append(event)
+    if pending:
+        # Each render needs its own FMOD system (the WAV-writer file is bound
+        # at initialisation), so parallelise across processes instead of
+        # reloading every bank serially per event.  Results are keyed by
+        # event, so completion order does not affect the output document.
+        version = json.loads(a.binding.read_text(encoding="utf-8-sig"))[
+            "header_version"
+        ]
+        tasks = [
+            (
+                event,
+                str(
+                    destination
+                    / (hashlib.sha256(event.encode()).hexdigest() + ".wav")
+                ),
+            )
+            for event in pending
+        ]
+        workers = min(4, os.cpu_count() or 2, len(tasks))
+        done = set()
+        if workers > 1:
+            try:
+                with concurrent.futures.ProcessPoolExecutor(
+                    max_workers=workers,
+                    initializer=_init_worker,
+                    initargs=(str(a.game), version),
+                ) as pool:
+                    futures = [pool.submit(_render_worker, task) for task in tasks]
+                    for future in concurrent.futures.as_completed(futures):
+                        event, record, error = future.result()
+                        done.add(event)
+                        accept(event, record, error)
+            except (OSError, concurrent.futures.BrokenExecutor):
+                # A worker/native-library failure must not lose the import:
+                # finish whatever remains serially in this process.
+                pass
+        for event, file in tasks:
+            if event in done:
+                continue
+            try:
+                accept(event, render_event(renderer, event, Path(file)))
+            except (ValueError, OSError) as error:
+                accept(event, None, str(error))
     status("Linking audio to event entries", 0.94)
     for record in document["events"]:
         record["audio"] = [
