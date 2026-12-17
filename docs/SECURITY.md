@@ -27,6 +27,5 @@ To update Python dependencies, edit `distribution/tool-catalog.json`, run
 and verify wheel availability for each supported OS/architecture. The updater is
 an explicit maintainer operation and is never run by application setup.
 
-Atlas's own code is MIT licensed. Keep LICENSE, DISCLAIMER.md and THIRD-PARTY in
-binary distributions. MIT does not remove third-party license/source obligations
-or grant any rights in game data. See EULA_REVIEW.md for the separate rights review.
+Atlas's own code is MIT licensed. Keep LICENSE and THIRD-PARTY in binary
+distributions.

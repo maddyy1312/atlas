@@ -99,10 +99,8 @@ cargo test --locked
 
 Packaging and releases: [docs/RELEASING.md](docs/RELEASING.md).
 
-## Credits, license and disclaimer
+## Credits and license
 
-Subnautica and Below Zero belong to Unknown Worlds Entertainment. Atlas is independent and unofficial: not affiliated with, endorsed by or sponsored by Unknown Worlds, KRAFTON or any game store. The game names are used only to say what Atlas works with. No game files, extracted content or decompiled game code are bundled, and Atlas does not bypass copy protection.
+Subnautica and Below Zero belong to Unknown Worlds Entertainment. Atlas is unofficial and not affiliated with Unknown Worlds. No game content is included.
 
-Atlas's own code is MIT licensed (see [LICENSE](LICENSE)); keep the license and copyright notice with copies. Imported game content is not covered by that license, and owning the game does not by itself grant permission to extract or redistribute its content — use import and export only where your game/store terms and the law allow. Third-party components keep their own licenses; see [distribution/THIRD_PARTY_NOTICES.md](distribution/THIRD_PARTY_NOTICES.md) and the THIRD-PARTY folder in release packages.
-
-Atlas is provided without warranty. Back up your own data. See [DISCLAIMER.md](DISCLAIMER.md).
+Atlas's own code is MIT licensed (see [LICENSE](LICENSE)). Third-party components keep their own licenses; see [distribution/THIRD_PARTY_NOTICES.md](distribution/THIRD_PARTY_NOTICES.md) and the THIRD-PARTY folder in release packages.

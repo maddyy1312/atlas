@@ -120,14 +120,10 @@ Subnautica belongs to Unknown Worlds Entertainment. Atlas is an unofficial compa
 Release packages include third-party licenses and dependency notices in **THIRD-PARTY**. Setup retains notices for separately downloaded tools. Keep these files with the application.
 
 
-## License and disclaimer
+## License
 
-Atlas's own code is licensed under the MIT License. Binary distribution does not require disclosure of Atlas's source. Keep the license and copyright notice with copies. Third-party components retain their own licenses and any applicable source requirements.
+Atlas is unofficial and not affiliated with Unknown Worlds Entertainment. No game content is included.
 
-Atlas is an independent, unofficial companion. It is not affiliated with, endorsed by, or sponsored by Unknown Worlds Entertainment, KRAFTON, or any game store. Subnautica and its associated names, artwork, and content belong to their respective rights holders. The name is used only to identify the supported game.
-
-No game content or decompiled game code is bundled. Imported maps, textures, models, dialogue, music, and other game-derived content are not covered by Atlas's MIT license. Owning the game does not itself grant permission to extract, reverse engineer, redistribute, or publish that content. Use import and export features only where permitted by your applicable game/store terms and law; a local import or this disclaimer does not override those terms. Atlas does not bypass copy protection.
-
-Atlas is provided without warranty under its MIT license. Back up your own data. See DISCLAIMER.md and the third-party notices included with the application.
+Atlas's own code is licensed under the MIT License; keep the license and copyright notice with copies. Third-party components retain their own licenses; see the third-party notices included with the application.
 
 Settings and default data now live in the **Atlas** application-data folder. Close older copies before updating. An existing legacy folder is renamed when no Atlas folder exists; folders are never merged. Custom data locations remain selected. If the old folder cannot be renamed, Atlas keeps using it to preserve access to your data.

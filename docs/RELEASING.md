@@ -34,7 +34,7 @@ Each package must contain:
 
 Some crates omit license files from their published source. The exact upstream texts and attribution are retained under `distribution/licenses/rust-extra`, with their origin URLs/revisions. Update these when changing dependencies. Packaging refuses dependencies without notice files. Python build notices are retained under `distribution/licenses/Python` for the pinned runtime build; update these together with that runtime.
 
-The generated audit and included licenses describe the package contents; they are not a legal certification. Review new dependencies and their redistribution terms before shipping them. Native CI packaging alone does not verify interactive use or game imports on every platform.
+The generated audit and included licenses describe the package contents. Review new dependencies and their redistribution terms before shipping them. Native CI packaging alone does not verify interactive use or game imports on every platform.
 
 ## Public download page
 

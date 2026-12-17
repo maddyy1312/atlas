@@ -660,9 +660,8 @@ impl DistributionApp {
             ui.add_space(16.0);
             egui::CollapsingHeader::new("About and licenses").show(ui, |ui| {
                 ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
-                ui.label("Independent, unofficial software. Not affiliated with or endorsed by Unknown Worlds Entertainment, KRAFTON, or any game store.");
-                ui.label("No game content is bundled. Imported and exported game content is not covered by Atlas's license. Owning the game and importing locally do not themselves authorize extraction, reverse engineering, or redistribution. Use these features only where permitted by your applicable terms and law.");
-                ui.label("Provided without warranty. See LICENSE, DISCLAIMER.md and THIRD-PARTY in the application resources.");
+                ui.label("Unofficial software, not affiliated with Unknown Worlds Entertainment. No game content is bundled.");
+                ui.label("See LICENSE and THIRD-PARTY in the application resources.");
             });
             egui::CollapsingHeader::new("Unfinished")
                 .default_open(true)

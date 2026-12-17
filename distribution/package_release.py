@@ -583,7 +583,6 @@ def build(args):
             )
         shutil.copy2(ROOT / "distribution/PUBLIC_README.md", resources / "README.md")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
-        shutil.copy2(ROOT / "DISCLAIMER.md", resources / "DISCLAIMER.md")
         notices = resources / "THIRD-PARTY"
         count = rust_notices(notices / "Rust")
         extraction = notices / "Extraction-tools"
@@ -625,7 +624,6 @@ def build(args):
             "Cargo.lock",
             "README.md",
             "LICENSE",
-            "DISCLAIMER.md",
             "build.rs",
             ".gitignore",
             ".gitattributes",
