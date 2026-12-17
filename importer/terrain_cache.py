@@ -104,8 +104,11 @@ class TerrainCache:
             sources = [importer.bundle("main-discrete_assets_worldmeshes_")]
         if kind == "mini2":
             inputs["exporter"] = digest(importer.args.assetstudio)
+        # Hash contents, not size+mtime: a same-size game update within
+        # the filesystem's mtime resolution (coarse on Windows) must not
+        # reuse stale terrain.
         inputs["files"] = [
-            (str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns) for p in sources
+            (p.name, p.stat().st_size, digest(p)) for p in sources
         ]
         self.key = hashlib.sha256(
             json.dumps(inputs, sort_keys=True).encode()
