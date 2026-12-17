@@ -193,3 +193,74 @@ class ImporterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SectionCacheTests(unittest.TestCase):
+    def importer(self, root):
+        imp = object.__new__(module.Importer)
+        imp.build = root / "build"
+        (imp.build / "data").mkdir(parents=True)
+        imp.source_token = "game-v1"
+        imp.identity = "subnautica"
+        imp._code_fp = "code-v1"
+        imp.completed = 0
+        return imp
+
+    def test_cached_stage_skips_unchanged_and_restores_outputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = self.importer(root)
+            calls = []
+
+            def stage():
+                calls.append(1)
+                (imp.build / "data/out.json").write_text('{"v":1}')
+                folder = imp.build / "data/models"
+                folder.mkdir(exist_ok=True)
+                (folder / "a.bin").write_bytes(b"mesh")
+
+            imp.cached_stage("recipes", stage)
+            # Simulate cleanup pruning data between imports.
+            import shutil
+
+            shutil.rmtree(imp.build / "data")
+            (imp.build / "data").mkdir()
+            imp.cached_stage("recipes", stage)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual((imp.build / "data/out.json").read_text(), '{"v":1}')
+            self.assertEqual((imp.build / "data/models/a.bin").read_bytes(), b"mesh")
+
+    def test_cached_stage_invalidates_on_input_or_code_change(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = self.importer(root)
+            calls = []
+
+            def stage():
+                calls.append(1)
+                (imp.build / "data/out.json").write_text(str(len(calls)))
+
+            imp.cached_stage("recipes", stage)
+            imp.source_token = "game-v2"
+            imp.cached_stage("recipes", stage)
+            imp._code_fp = "code-v2"
+            imp.cached_stage("recipes", stage)
+            imp.cached_stage("recipes", stage, extra={"icons": False})
+            self.assertEqual(len(calls), 4)
+
+    def test_cached_stage_reruns_when_cache_entry_corrupted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = self.importer(root)
+            calls = []
+
+            def stage():
+                calls.append(1)
+                (imp.build / "data/out.json").write_text("good")
+
+            imp.cached_stage("recipes", stage)
+            cached = imp.build / "work/section-cache/recipes/files/out.json"
+            cached.write_text("corrupted-longer")
+            imp.cached_stage("recipes", stage)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual((imp.build / "data/out.json").read_text(), "good")

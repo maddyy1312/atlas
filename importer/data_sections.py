@@ -222,6 +222,8 @@ def cleanup_import_work(scratch, build):
             "base-planner",
             "asset-export-cache",
             "event-audio-cache",
+            "section-cache",
+            "terrain-colours-materials",
         )
     )
     if not reusable:
@@ -252,6 +254,8 @@ def cleanup_import_work(scratch, build):
             "base-planner",
             "asset-export-cache",
             "event-audio-cache",
+            "section-cache",
+            "terrain-colours-materials",
         },
     )
     prune(

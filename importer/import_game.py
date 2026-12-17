@@ -650,6 +650,60 @@ def validate_base_planner(data):
                 raise ValueError("Invalid base-planner icon")
 
 
+def _entry_signature(path):
+    """Cheap identity for a data entry: relative paths with size and mtime."""
+    if path.is_file():
+        stat = path.stat()
+        return ((path.name, stat.st_size, stat.st_mtime_ns),)
+    return tuple(
+        (item.relative_to(path).as_posix(), item.stat().st_size, item.stat().st_mtime_ns)
+        for item in sorted(path.rglob("*"))
+        if item.is_file()
+    )
+
+
+def _link_entry(source, destination, copy=False):
+    """Hardlink (copy fallback) a file or tree; destination must not exist."""
+    if source.is_dir():
+        destination.mkdir(parents=True)
+        for item in sorted(source.rglob("*")):
+            target = destination / item.relative_to(source)
+            if item.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif item.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if copy:
+                    shutil.copy2(item, target)
+                else:
+                    try:
+                        os.link(item, target)
+                    except OSError:
+                        shutil.copy2(item, target)
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if copy:
+            shutil.copy2(source, destination)
+        else:
+            try:
+                os.link(source, destination)
+            except OSError:
+                shutil.copy2(source, destination)
+
+
+def _code_fingerprint():
+    """Hash importer/tool sources so code changes invalidate section caches."""
+    digest = hashlib.sha256()
+    roots = [HERE, APP / "tools"]
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.suffix in (".py", ".cs", ".cpp", ".json"):
+                if "__pycache__" in path.parts or path.name.startswith("test_"):
+                    continue
+                digest.update(path.relative_to(APP).as_posix().encode())
+                digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 class Importer:
     def __init__(self, args):
         self.args = args
@@ -702,6 +756,7 @@ class Importer:
             ],
         }
         token = json.dumps(fingerprint, sort_keys=True)
+        self.source_token = token
         marker = self.scratch / "source-fingerprint.json"
         self.build = self.scratch / "build"
         if self.build.exists() and (
@@ -1371,6 +1426,89 @@ class Importer:
         if cache:
             cache.store()
 
+    def _stage_fingerprint(self, name, extra=None):
+        if not hasattr(self, "_code_fp"):
+            self._code_fp = _code_fingerprint()
+        payload = {
+            "stage": name,
+            "source": getattr(self, "source_token", ""),
+            "identity": getattr(self, "identity", "subnautica"),
+            "code": self._code_fp,
+            "extra": extra or {},
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, default=str).encode()
+        ).hexdigest()
+
+    def cached_stage(self, name, run, extra=None):
+        """Skip a stage whose inputs are unchanged since a previous import.
+
+        Outputs are the top-level data entries the stage created or changed;
+        they are hardlinked into work/section-cache (retained by cleanup)
+        keyed by game fingerprint + importer/tool code + stage arguments.
+        Any relevant change therefore re-runs the stage. Restoring unlinks
+        existing entries first so cached inodes are never written through.
+        """
+        fingerprint = self._stage_fingerprint(name, extra)
+        cache = self.build / "work/section-cache" / name
+        record = cache / "fingerprint.json"
+        data = self.build / "data"
+        if record.is_file():
+            try:
+                saved = json.loads(record.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                saved = {}
+            entries = saved.get("entries", {})
+            if saved.get("fingerprint") == fingerprint and all(
+                (cache / "files" / entry).exists()
+                and [list(part) for part in _entry_signature(cache / "files" / entry)]
+                == signature
+                for entry, signature in entries.items()
+            ):
+                self.step("Reusing cached " + name + " data")
+                for entry in entries:
+                    destination = data / entry
+                    if destination.is_dir():
+                        shutil.rmtree(destination)
+                    elif destination.exists():
+                        destination.unlink()
+                    _link_entry(cache / "files" / entry, destination)
+                return
+        before = {
+            entry.name: _entry_signature(entry)
+            for entry in data.iterdir()
+        } if data.is_dir() else {}
+        run()
+        changed = [
+            entry.name
+            for entry in sorted(data.iterdir())
+            if before.get(entry.name) != _entry_signature(entry)
+        ]
+        staging = cache.parent / (name + ".staging-" + uuid.uuid4().hex)
+        try:
+            (staging / "files").mkdir(parents=True)
+            for entry in changed:
+                _link_entry(data / entry, staging / "files" / entry)
+            (staging / "fingerprint.json").write_text(
+                json.dumps(
+                    {
+                        "fingerprint": fingerprint,
+                        "entries": {
+                            entry: _entry_signature(data / entry)
+                            for entry in changed
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            if cache.exists():
+                shutil.rmtree(cache)
+            staging.replace(cache)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+
     def terrain_colours(self, data):
         """Read materials and sample the existing mesh; never invoke a terrain mesher here."""
         self.step("Reading terrain colours and textures")
@@ -1385,21 +1523,55 @@ class Importer:
         output = self.build / "data/terrain-colours"
         if output.exists():
             shutil.rmtree(output)
-        self.tool(
-            "extract_terrain_colours.py",
-            "--game",
-            self.game,
-            "--output",
-            output,
-            "--work",
-            self.build / "work/terrain-colours",
-            "--assetstudio",
-            self.args.assetstudio,
-            "--dotnet",
-            self.args.dotnet,
-            "--schema-probe",
-            self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll",
-        )
+        # Material/palette extraction depends only on game inputs, not on the
+        # mesh being sampled, so cache it across profiles and reimports and
+        # re-run only the TerrainProbe sampling below per mesh.
+        materials = self.build / "work/terrain-colours-materials"
+        fingerprint = self._stage_fingerprint("terrain-colours-materials")
+        marker = materials / "fingerprint.json"
+        cached = False
+        if marker.is_file():
+            try:
+                cached = (
+                    json.loads(marker.read_text(encoding="utf-8-sig")).get(
+                        "fingerprint"
+                    )
+                    == fingerprint
+                    and (materials / "files/index.json").is_file()
+                )
+            except (OSError, ValueError):
+                cached = False
+        if cached:
+            _link_entry(materials / "files", output, copy=True)
+        else:
+            self.tool(
+                "extract_terrain_colours.py",
+                "--game",
+                self.game,
+                "--output",
+                output,
+                "--work",
+                self.build / "work/terrain-colours",
+                "--assetstudio",
+                self.args.assetstudio,
+                "--dotnet",
+                self.args.dotnet,
+                "--schema-probe",
+                self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll",
+            )
+            staging = materials.parent / ("terrain-colours-materials.staging-" + uuid.uuid4().hex)
+            try:
+                staging.mkdir(parents=True)
+                _link_entry(output, staging / "files")
+                (staging / "fingerprint.json").write_text(
+                    json.dumps({"fingerprint": fingerprint}) + "\n", encoding="utf-8"
+                )
+                if materials.exists():
+                    shutil.rmtree(materials)
+                staging.replace(materials)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging)
         self.run(
             [
                 self.args.dotnet,
@@ -2408,15 +2580,27 @@ class Importer:
             types=PLANNING_TYPES + "," + FIELD_GUIDE_TYPES,
         )
         self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
-        self.map_data()
-        self.terrain_colours(self.build / "data")
-        self.encyclopedia()
-        self.recipes()
-        self.events()
-        self.base_planner()
-        self.encyclopedia_reference()
-        self.planning()
-        self.field_guide()
+        def map_stage():
+            self.map_data()
+            self.terrain_colours(self.build / "data")
+
+        self.cached_stage(
+            "map",
+            map_stage,
+            extra={
+                "terrain_source": getattr(self.args, "terrain_source", "mini2"),
+                "terrain_resolution": getattr(self.args, "terrain_resolution", 2048),
+                "mesh_detail": getattr(self.args, "mesh_detail", None),
+                "tiled_mesh": getattr(self.args, "tiled_mesh", False),
+            },
+        )
+        self.cached_stage("encyclopedia", self.encyclopedia)
+        self.cached_stage("recipes", self.recipes)
+        self.cached_stage("events", self.events)
+        self.cached_stage("base-planner", self.base_planner)
+        self.cached_stage("encyclopedia-reference", self.encyclopedia_reference)
+        self.cached_stage("planning", self.planning)
+        self.cached_stage("field-guide", self.field_guide)
         self.step("Validating complete dataset")
         counts = validate_data(self.build / "data")
         validate_reference_data(self.build / "data")
