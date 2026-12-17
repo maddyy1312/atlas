@@ -573,9 +573,11 @@ fn execute(
             }
             Ok(value)
         }
-        "atlas_base_options" => app
-            .base_planner
-            .mcp_options(args["parent_id"].as_u64().unwrap()),
+        "atlas_base_options" => app.base_planner.mcp_options(
+            args["parent_id"]
+                .as_u64()
+                .ok_or("parent_id must be an integer")?,
+        ),
         "atlas_status" => Ok(
             json!({"application":"Atlas","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"game":game_profile::active().id(),"screen":screen_id(app.screen),"data_directory":storage::data_dir(),"map_loaded":app.atlas.is_some(),"map_reload_required":app.map_restart,"busy":app.switching_busy(),"ai_control":{"enabled":app.ai_control.enabled,"allow_changes":app.ai_control.allow_changes},"map_error":app.map_error,"profile_error":app.profile_error,"imports":std::iter::once(&app.setup).chain(app.background_imports.iter()).map(|s|s.mcp_status()).collect::<Vec<_>>(),"deferred_below_zero":["save files","3D world map","Map Object Renders"]}),
         ),
@@ -704,7 +706,7 @@ fn execute(
                     height: Some(p[1]),
                 });
             } else {
-                let index = args["index"].as_u64().unwrap() as usize;
+                let index = args["index"].as_u64().ok_or("index must be an integer")? as usize;
                 if index >= atlas.pins.len() {
                     return Err("Unknown marker index".into());
                 }
@@ -751,7 +753,9 @@ fn execute(
             expected_game(args)?;
             let apply = args["apply"].as_bool().unwrap_or(false);
             let result = app.base_planner.mcp_edit(
-                args["operations"].as_array().unwrap(),
+                args["operations"]
+                    .as_array()
+                    .ok_or("operations must be an array")?,
                 apply,
                 args["expected_revision"].as_str(),
             )?;
@@ -855,7 +859,9 @@ fn execute(
             Ok(json!({"playing":args["stop"]!=true}))
         }
         "atlas_capture" => captures.request(ctx),
-        "atlas_capture_result" => captures.result(args["ticket"].as_u64().unwrap()),
+        "atlas_capture_result" => {
+            captures.result(args["ticket"].as_u64().ok_or("ticket must be an integer")?)
+        }
         _ => Err(format!("Unknown operation: {name}")),
     }
 }
