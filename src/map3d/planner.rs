@@ -536,7 +536,8 @@ impl View {
         ui: &egui::Ui,
         gl: Option<&Arc<glow::Context>>,
         input: &Interaction,
-        instances: Vec<Instance>,
+        instances: Arc<[Instance]>,
+        ghost: Vec<Instance>,
     ) {
         if !input.rect.is_positive() {
             return;
@@ -547,6 +548,15 @@ impl View {
             return;
         };
         self.load(ui, gl, &instances);
+        // Ghost preview instances only exist while placing; combine
+        // then, otherwise paint the shared Arc directly.
+        let instances: Arc<[Instance]> = if ghost.is_empty() {
+            instances
+        } else {
+            let mut combined = instances.to_vec();
+            combined.extend(ghost);
+            combined.into()
+        };
         let Some(gpu) = self.gpu.clone() else {
             return;
         };

@@ -17,8 +17,10 @@ use eframe::{egui, glow};
 use egui::{Color32, RichText};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Default, Deserialize)]
@@ -68,7 +70,9 @@ struct DerivedCache {
     group_key: Option<u64>,
     summary_key: Option<(u64, u64, u32, u32)>,
     curves_key: Option<(u64, u64, u32, u32, u64)>,
-    instances: Option<Vec<Instance>>,
+    /// (selection hash, recoloured instances) — Arc so a frame with an
+    /// unchanged selection clones a pointer, not every Instance/String.
+    instances: Option<(u64, Arc<[Instance]>)>,
     groups: Option<Vec<(u64, Vec<u64>)>>,
     summary: Option<crate::base_planner_energy::Summary>,
     power_curves: Option<
@@ -1376,18 +1380,28 @@ impl Planner {
                     .then_some(piece.mesh.as_str())
             })
     }
-    fn instances(&self) -> Vec<Instance> {
+    fn instances(&self) -> Arc<[Instance]> {
         self.sync_derived();
-        if self.derived.borrow().instances.is_none() {
-            let instances = self.build_instances();
-            self.derived.borrow_mut().instances = Some(instances);
+        // Recolouring is the only per-frame change; cache it keyed by the
+        // selection so unchanged frames share one Arc<[Instance]>.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut selected: Vec<u64> = self.selected_ids.iter().copied().collect();
+        selected.sort_unstable();
+        selected.hash(&mut hasher);
+        let selection_key = hasher.finish();
+        if let Some((key, instances)) = &self.derived.borrow().instances
+            && *key == selection_key
+        {
+            return instances.clone();
         }
-        let mut instances = self.derived.borrow().instances.as_ref().unwrap().clone();
+        let mut instances = self.build_instances();
         for instance in &mut instances {
             if self.selected_ids.contains(&instance.id) {
                 instance.color = [0.35, 0.85, 1.];
             }
         }
+        let instances: Arc<[Instance]> = instances.into();
+        self.derived.borrow_mut().instances = Some((selection_key, instances.clone()));
         instances
     }
     fn build_instances(&self) -> Vec<Instance> {
@@ -1402,6 +1416,41 @@ impl Planner {
             })
             .cloned()
             .collect();
+        // Indexes so per-placement work does not rescan every attachment
+        // and placement (was O(P*(P+A)) on large bases).
+        let mut attachments_by_parent: HashMap<u64, Vec<&Attachment>> = HashMap::new();
+        for attachment in &self.plan.attachments {
+            attachments_by_parent
+                .entry(attachment.parent_id)
+                .or_default()
+                .push(attachment);
+        }
+        let foundation_cells: HashSet<[i32; 3]> = self
+            .plan
+            .placements
+            .iter()
+            .filter_map(|other| {
+                rules::find_piece(&self.data.pieces, &other.tech)
+                    .filter(|piece| piece.cell_type == "Foundation")
+                    .map(|foundation| rules::occupied_cells(foundation, other))
+            })
+            .flatten()
+            .collect();
+        // Same-type rooms by occupied-cell set, for stacked checks.
+        let mut rooms_by_cells: HashMap<Vec<[i32; 3]>, Vec<&Placement>> = HashMap::new();
+        for other in &self.plan.placements {
+            if let Some(other_piece) = rules::find_piece(&self.data.pieces, &other.tech)
+                && matches!(
+                    other_piece.cell_type.as_str(),
+                    "Room" | "LargeRoom" | "LargeRoomRotated"
+                )
+            {
+                let cells: Vec<[i32; 3]> = rules::occupied_cells(other_piece, other)
+                    .into_iter()
+                    .collect();
+                rooms_by_cells.entry(cells).or_default().push(other);
+            }
+        }
         let mut result = Vec::new();
         for p in &self.plan.placements {
             let Some(piece) = rules::find_piece(&self.data.pieces, &p.tech) else {
@@ -1430,55 +1479,44 @@ impl Planner {
             {
                 meshes = vec![body];
                 let blocked = rules::blocked_walls(&self.data.pieces, &self.plan.placements, p.id);
-                let attachments: Vec<_> = self
-                    .plan
-                    .attachments
-                    .iter()
-                    .filter(|a| a.parent_id == p.id)
-                    .collect();
+                let attachments: Vec<_> = attachments_by_parent
+                    .get(&p.id)
+                    .map(|rows| rows.iter().copied().collect())
+                    .unwrap_or_default();
                 // Only the same room footprint replaces a stacked roof/floor;
                 // an unrelated piece one layer above must not open the room.
                 let cells = rules::occupied_cells(piece, p);
                 let stacked = |direction: f32| {
-                    matches!(
+                    if !matches!(
                         piece.cell_type.as_str(),
                         "Room" | "LargeRoom" | "LargeRoomRotated"
-                    ) && self.plan.placements.iter().any(|other| {
-                        if other.id == p.id
-                            || (other.position[1] - p.position[1] - direction * rules::CELL_SIZE[1])
-                                .abs()
-                                >= 0.1
-                        {
-                            return false;
-                        }
-                        let Some(other_piece) = rules::find_piece(&self.data.pieces, &other.tech)
-                        else {
-                            return false;
-                        };
-                        if other_piece.cell_type != piece.cell_type {
-                            return false;
-                        }
-                        let mut aligned = other.clone();
-                        aligned.position[1] = p.position[1];
-                        rules::occupied_cells(other_piece, &aligned) == cells
+                    ) {
+                        return false;
+                    }
+                    // Candidate rooms share this footprint shifted one
+                    // layer; look them up by their occupied cells.
+                    let layer =
+                        (direction * rules::CELL_SIZE[1] / rules::CELL_SIZE[1]).round() as i32;
+                    let shifted: Vec<[i32; 3]> =
+                        cells.iter().map(|c| [c[0], c[1] + layer, c[2]]).collect();
+                    rooms_by_cells.get(&shifted).is_some_and(|rows| {
+                        rows.iter().any(|other| {
+                            other.id != p.id
+                                && (other.position[1]
+                                    - p.position[1]
+                                    - direction * rules::CELL_SIZE[1])
+                                    .abs()
+                                    < 0.1
+                                && rules::find_piece(&self.data.pieces, &other.tech)
+                                    .is_some_and(|op| op.cell_type == piece.cell_type)
+                        })
                     })
                 };
                 let above = stacked(1.);
                 let below = stacked(-1.);
-                let foundation_below = self
-                    .plan
-                    .placements
+                let foundation_below = cells
                     .iter()
-                    .filter(|other| other.id != p.id)
-                    .any(|other| {
-                        rules::find_piece(&self.data.pieces, &other.tech)
-                            .filter(|piece| piece.cell_type == "Foundation")
-                            .is_some_and(|foundation| {
-                                rules::occupied_cells(foundation, other)
-                                    .iter()
-                                    .any(|c| cells.contains(&[c[0], c[1] + 1, c[2]]))
-                            })
-                    });
+                    .any(|c| foundation_cells.contains(&[c[0], c[1] - 1, c[2]]));
                 let roof = attachments.iter().any(|a| {
                     rules::find_piece(&self.data.pieces, &a.tech)
                         .is_some_and(|p| p.occupancy == "ceiling")
@@ -1879,7 +1917,8 @@ impl Planner {
         let import = self.sidebars(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             self.view.controls(ui);
-            let mut instances = self.instances();
+            let instances = self.instances();
+            let mut ghost_instances: Vec<Instance> = Vec::new();
             let input = self
                 .view
                 .interact(ui, &instances, self.level as f32 * rules::CELL_SIZE[1]);
@@ -2082,7 +2121,7 @@ impl Planner {
                                     }
                                 }
                             }
-                            instances.push(Instance {
+                            ghost_instances.push(Instance {
                                 id: 0,
                                 mesh: ghost_mesh,
                                 position,
@@ -2220,7 +2259,7 @@ impl Planner {
                             );
                         }
                         for mesh in preview_meshes {
-                            instances.push(Instance {
+                            ghost_instances.push(Instance {
                                 id: 0,
                                 mesh: mesh.to_owned(),
                                 position: candidate.position,
@@ -2260,7 +2299,8 @@ impl Planner {
                     }
                 }
             }
-            self.view.paint(ui, frame.gl(), &input, instances);
+            self.view
+                .paint(ui, frame.gl(), &input, instances, ghost_instances);
             if let Some(message) = &self.message {
                 ui.painter().text(
                     input.rect.left_bottom() + egui::vec2(12., -32.),
@@ -2286,7 +2326,7 @@ impl Planner {
 /// application and never changes the user plan or imported data.
 #[cfg(test)]
 #[allow(dead_code)] // private rendering fixture entry point, invoked manually
-pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Vec<Instance> {
+pub(crate) fn preview_scene(root: PathBuf, state: PathBuf) -> Arc<[Instance]> {
     let mut planner = Planner::new(root, state.clone());
     planner.plan =
         serde_json::from_slice(&std::fs::read(state.join("base-plan.json")).unwrap()).unwrap();
@@ -2570,6 +2610,8 @@ mod tests {
         let snapshot = app.plan.clone();
         app.selected_ids.insert(1);
         let selected = app.instances();
+        // Unchanged selection shares the cached Arc, no per-frame clone.
+        assert!(Arc::ptr_eq(&selected, &app.instances()));
         assert_eq!(app.derived.borrow().geometry_key, key);
         assert!(selected.iter().all(|i| i.color == [0.35, 0.85, 1.]));
         app.plan.depth = 300.;
