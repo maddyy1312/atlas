@@ -62,7 +62,7 @@ impl Atlas {
             .default_width(310.0)
             .width_range(270.0..=440.0)
             .show_animated(ctx, self.left_open, |ui| {
-                egui::ScrollArea::vertical()
+                egui::ScrollArea::both().auto_shrink([false, false])
                     .id_salt("controls_scroll")
                     .show(ui, |ui| {
                         ui.collapsing("Markers", |ui| {
@@ -344,7 +344,7 @@ impl Atlas {
                                         .desired_width(f32::INFINITY),
                                 );
                                 let query = self.search.to_lowercase();
-                                egui::ScrollArea::vertical()
+                                egui::ScrollArea::both().auto_shrink([false, false])
                                     .id_salt("object_list")
                                     .max_height((ui.available_height() - 35.0).clamp(160.0, 520.0))
                                     .show(ui, |ui| {
@@ -412,62 +412,65 @@ impl Atlas {
             .default_width(330.0)
             .width_range(270.0..=520.0)
             .show_animated(ctx, self.right_open, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::CollapsingHeader::new("Biome")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            crate::ui_polish::card(ui, |ui| self.biome_panel(ui))
-                        });
-                    ui.separator();
-                    egui::CollapsingHeader::new("Object Data")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            crate::ui_polish::card(ui, |ui| {
-                                self.details(ui);
-                                if self.pick.is_some() || self.inspect_entity.is_some() {
-                                    ui.separator();
-                                    self.tech_panel(ui);
-                                }
+                egui::ScrollArea::both()
+                    .id_salt("inspector_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::CollapsingHeader::new("Biome")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                crate::ui_polish::card(ui, |ui| self.biome_panel(ui))
                             });
-                        });
-                    ui.separator();
-                    ui.collapsing("Marker colors", |ui| {
-                        for k in Kind::ALL {
-                            ui.colored_label(kind_color(k), k.label());
-                        }
-                        ui.colored_label(
-                            Color32::from_rgb(255, 100, 170),
-                            "Lifepod 5 possible start area",
-                        );
-                        ui.colored_label(
-                            Color32::from_rgb(188, 133, 255),
-                            "Alien arches and links",
-                        );
-                        ui.colored_label(Color32::from_rgb(125, 235, 80), "Acidic brine");
-                        ui.colored_label(Color32::from_rgb(70, 200, 240), "Non-acidic brine");
-                        ui.label(
+                        ui.separator();
+                        egui::CollapsingHeader::new("Object Data")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                crate::ui_polish::card(ui, |ui| {
+                                    self.details(ui);
+                                    if self.pick.is_some() || self.inspect_entity.is_some() {
+                                        ui.separator();
+                                        self.tech_panel(ui);
+                                    }
+                                });
+                            });
+                        ui.separator();
+                        ui.collapsing("Marker colors", |ui| {
+                            for k in Kind::ALL {
+                                ui.colored_label(kind_color(k), k.label());
+                            }
+                            ui.colored_label(
+                                Color32::from_rgb(255, 100, 170),
+                                "Lifepod 5 possible start area",
+                            );
+                            ui.colored_label(
+                                Color32::from_rgb(188, 133, 255),
+                                "Alien arches and links",
+                            );
+                            ui.colored_label(Color32::from_rgb(125, 235, 80), "Acidic brine");
+                            ui.colored_label(Color32::from_rgb(70, 200, 240), "Non-acidic brine");
+                            ui.label(
                             egui::RichText::new(
                                 "Dots = placement · Small squares = possible slot · Gray = visited",
                             )
                             .small()
                             .weak(),
                         );
+                        });
+                        ui.collapsing("Biome legend", |ui| {
+                            for (i, name) in self.maps[self.layer].names.iter().enumerate() {
+                                ui.colored_label(color(i), name);
+                            }
+                        });
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} placements · {} slots",
+                                self.objects.len(),
+                                self.slots.len()
+                            ))
+                            .small()
+                            .weak(),
+                        );
                     });
-                    ui.collapsing("Biome legend", |ui| {
-                        for (i, name) in self.maps[self.layer].names.iter().enumerate() {
-                            ui.colored_label(color(i), name);
-                        }
-                    });
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} placements · {} slots",
-                            self.objects.len(),
-                            self.slots.len()
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                });
             });
         if self.dirty {
             self.refresh();

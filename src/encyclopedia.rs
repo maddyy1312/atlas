@@ -307,7 +307,8 @@ impl Encyclopedia {
                     .default_open(true)
                     .open(panel_open)
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
+                        egui::ScrollArea::both()
+                            .auto_shrink([false, false])
                             .id_salt("encyclopedia_tree_scroll")
                             .max_height(max_height)
                             .show(ui, |ui| {
@@ -331,7 +332,8 @@ impl Encyclopedia {
                     .default_open(false)
                     .open(panel_open)
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
+                        egui::ScrollArea::both()
+                            .auto_shrink([false, false])
                             .id_salt("encyclopedia_reference_scroll")
                             .show(ui, |ui| {
                                 if !reference_matches.iter().any(|m| *m) {

@@ -497,7 +497,7 @@ impl Crafting {
                     .color(MUTED),
                 );
                 ui.separator();
-                egui::ScrollArea::vertical()
+                egui::ScrollArea::both().auto_shrink([false, false])
                     .id_salt("crafting-items")
                     .show(ui, |ui| {
                         if items.is_empty() {
