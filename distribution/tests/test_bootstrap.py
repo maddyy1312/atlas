@@ -299,3 +299,66 @@ class CompilerDiscoveryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerrainProbeTests(unittest.TestCase):
+    def source_root(self, t):
+        root = Path(t) / "atlas"
+        (root / "importer/TerrainProbe").mkdir(parents=True)
+        (root / "importer/TerrainProbe/TerrainProbe.csproj").write_text("<Project/>")
+        return root
+
+    def archive(self, t, names=None):
+        path = Path(t) / "Atlas-TerrainProbe.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for name in names or sorted(b.TERRAIN_PROBE_FILES):
+                z.writestr(name, b"helper")
+        return path
+
+    def test_source_build_downloads_both_variants(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self.source_root(t)
+            archive = self.archive(t)
+            seen = {}
+
+            def fake_download(entry, cache, reporter):
+                seen.update(entry)
+                return archive
+
+            with mock.patch.object(b, "download", fake_download):
+                terrain = b.ensure_terrain_probe(
+                    root, Path(t) / "cache", True, b.Reporter()
+                )
+            self.assertEqual(
+                terrain, root / "importer/TerrainProbe/published/TerrainProbe.dll"
+            )
+            self.assertTrue(
+                (terrain.parent / "below-zero/TerrainProbe.dll").is_file()
+            )
+            self.assertIn("atlas-build-tools-v2", seen["url"])
+            self.assertEqual(len(seen["sha256"]), 64)
+
+    def test_source_build_without_downloads_errors_clearly(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self.source_root(t)
+            with self.assertRaisesRegex(b.SetupError, "Enable verified tool downloads"):
+                b.ensure_terrain_probe(root, Path(t), False, b.Reporter())
+
+    def test_unexpected_archive_contents_rejected(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self.source_root(t)
+            archive = self.archive(t, ["TerrainProbe.dll", "evil.dll"])
+            with mock.patch.object(b, "download", return_value=archive):
+                with self.assertRaisesRegex(b.SetupError, "Unexpected contents"):
+                    b.ensure_terrain_probe(root, Path(t), True, b.Reporter())
+
+    def test_existing_published_variants_skip_download(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = self.source_root(t)
+            for relative in b.TERRAIN_PROBE_FILES:
+                path = root / "importer/TerrainProbe/published" / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"helper")
+            with mock.patch.object(b, "download", side_effect=AssertionError):
+                terrain = b.ensure_terrain_probe(root, Path(t), False, b.Reporter())
+            self.assertTrue(terrain.is_file())

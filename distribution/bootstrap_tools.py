@@ -664,6 +664,97 @@ def prepare_python(value, cache, permit_downloads, reporter):
     return str(executable.absolute())
 
 
+TERRAIN_PROBE_FILES = {
+    "TerrainProbe.dll",
+    "TerrainProbe.deps.json",
+    "TerrainProbe.runtimeconfig.json",
+    "below-zero/TerrainProbe.dll",
+    "below-zero/TerrainProbe.deps.json",
+    "below-zero/TerrainProbe.runtimeconfig.json",
+}
+
+
+def ensure_terrain_probe(resource_root, cache, download_tools, reporter, explicit=None):
+    """Return the Subnautica TerrainProbe.dll, fetching it for source builds.
+
+    Packaged releases ship terrain-probe/ (with below-zero/ beside it).
+    Source checkouts have importer/TerrainProbe/ but no published helper, so
+    download the pinned, checksum-verified build-tools archive (the same one
+    CI packages) into importer/TerrainProbe/published/.
+    """
+    resource_root = Path(resource_root)
+    if explicit:
+        terrain = Path(explicit).expanduser().resolve()
+        return terrain if terrain.is_file() else None
+    packaged = resource_root / "terrain-probe/TerrainProbe.dll"
+    source_dir = resource_root / "importer/TerrainProbe"
+    published = source_dir / "published/TerrainProbe.dll"
+    for candidate in (packaged, published):
+        if candidate.is_file() and (
+            candidate.parent / "below-zero/TerrainProbe.dll"
+        ).is_file():
+            return candidate
+    if not (source_dir / "TerrainProbe.csproj").is_file():
+        # Older packaged release without the helper: Mini2 imports still
+        # work and the full-terrain importer reports the missing helper.
+        return packaged if packaged.is_file() else None
+    if not download_tools:
+        raise SetupError(
+            "TerrainProbe.dll is missing from this source checkout. Enable "
+            "verified tool downloads so Atlas can fetch the pinned "
+            "TerrainProbe helper (Subnautica and Below Zero variants), or "
+            "publish importer/TerrainProbe into importer/TerrainProbe/published/."
+        )
+    manifest = json.loads(
+        (BASE / "build-tools.json").read_text(encoding="utf-8-sig")
+    )
+    entry = dict(
+        url=(
+            "https://github.com/"
+            + manifest["repository"]
+            + "/releases/download/"
+            + manifest["tag"]
+            + "/"
+            + manifest["asset"]
+        ),
+        filename=manifest["asset"],
+        sha256=manifest["sha256"],
+    )
+    reporter.emit("tools", "Downloading TerrainProbe helper")
+    try:
+        archive = download(entry, Path(cache) / "downloads", reporter)
+    except SetupError as error:
+        raise SetupError(
+            "Downloading the TerrainProbe helper failed: " + str(error)
+        ) from error
+    staging = published.parent.with_name("published.installing")
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            if set(bundle.namelist()) != TERRAIN_PROBE_FILES:
+                raise SetupError(
+                    "Unexpected contents in the TerrainProbe helper archive."
+                )
+        unpack(archive, staging, reporter)
+        for relative in TERRAIN_PROBE_FILES:
+            if not (staging / relative).is_file():
+                raise SetupError(
+                    "TerrainProbe helper archive is missing " + relative
+                )
+        published.parent.mkdir(parents=True, exist_ok=True)
+        for relative in TERRAIN_PROBE_FILES:
+            target = published.parent / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (staging / relative).replace(target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if not published.is_file() or not (
+        published.parent / "below-zero/TerrainProbe.dll"
+    ).is_file():
+        raise SetupError("Installing the TerrainProbe helper failed.")
+    return published
+
+
 def prepare(args, reporter):
     cache = Path(args.tools_dir).expanduser().resolve()
     cache.mkdir(parents=True, exist_ok=True)
@@ -877,14 +968,15 @@ def _prepare_locked(args, reporter, cache):
             if not fallback.is_file():
                 raise SetupError("Building SchemaProbe failed: " + str(fallback))
             schema = fallback
-    terrain = (
-        Path(args.terrain_probe).expanduser().resolve()
-        if getattr(args, "terrain_probe", None)
-        else resource_root / "terrain-probe/TerrainProbe.dll"
+    terrain = ensure_terrain_probe(
+        resource_root,
+        cache,
+        args.download_tools,
+        reporter,
+        getattr(args, "terrain_probe", None),
     )
-    # Older packages can still import Mini2; the full-terrain importer reports a missing helper.
     config = dict(
-        terrain_probe=str(terrain) if terrain.is_file() else None,
+        terrain_probe=str(terrain) if terrain else None,
         assetstudio=str(asset),
         dotnet=str(Path(dotnet).resolve()),
         python=python,
