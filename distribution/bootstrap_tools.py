@@ -394,6 +394,214 @@ def python_ready(python):
         return False
 
 
+
+# --- C++ compiler discovery for source-build terrain helpers -------------
+# cl.exe is not on PATH outside a Developer prompt, so a plain PowerShell
+# source build used to fail even with Visual Studio Build Tools installed.
+# Locate MSVC through vswhere and capture the vcvarsall environment, which
+# is what a Developer prompt would have set up.
+
+
+def vswhere_candidates(env):
+    """Standard vswhere.exe locations, best first."""
+    roots = [env.get("ProgramFiles(x86)"), env.get("ProgramFiles")]
+    found = []
+    for root in roots:
+        if not root:
+            continue
+        path = Path(root) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        if path not in found:
+            found.append(path)
+    return found
+
+
+def parse_vswhere_output(text):
+    """First installation path from `vswhere -property installationPath`."""
+    for line in (text or "").splitlines():
+        line = line.strip().strip('"')
+        if line:
+            return line
+    return None
+
+
+def msvc_cl_candidates(install_root, host_arch="x64"):
+    """cl.exe paths under a VS install, newest toolset first."""
+    tools = Path(install_root) / "VC" / "Tools" / "MSVC"
+    if not tools.is_dir():
+        return []
+    found = []
+    for version in sorted(tools.iterdir(), reverse=True):
+        for host in (host_arch, "x64", "x86"):
+            candidate = version / "bin" / ("Host" + host) / "x64" / "cl.exe"
+            if candidate.is_file() and candidate not in found:
+                found.append(candidate)
+    return found
+
+
+def parse_set_output(text):
+    """Parse `set` output (KEY=VALUE lines) into an environment dict."""
+    env = {}
+    for line in (text or "").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key and " " not in key:
+            env[key] = value
+    return env
+
+
+def vcvars_environment(install_root, runner=subprocess.run):
+    """Environment vcvarsall.bat x64 would set, or None if unavailable."""
+    bat = Path(install_root) / "VC" / "Auxiliary" / "Build" / "vcvarsall.bat"
+    if not bat.is_file():
+        return None
+    try:
+        result = runner(
+            ["cmd", "/c", f'"{bat}" x64 >nul && set'],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    env = parse_set_output(result.stdout)
+    return env or None
+
+
+def windows_sdk_environment(install_root, env):
+    """INCLUDE/LIB for direct cl.exe use when vcvarsall capture fails."""
+    include = []
+    lib = []
+    tools = Path(install_root) / "VC" / "Tools" / "MSVC"
+    if tools.is_dir():
+        for version in sorted(tools.iterdir(), reverse=True):
+            if (version / "include").is_dir():
+                include.append(str(version / "include"))
+                if (version / "lib" / "x64").is_dir():
+                    lib.append(str(version / "lib" / "x64"))
+                break
+    kits = Path(env.get("ProgramFiles(x86)", "")) / "Windows Kits" / "10"
+    for kind, sink, parts in (
+        ("Include", include, ("ucrt", "shared", "um", "winrt", "cppwinrt")),
+        ("Lib", lib, ("ucrt/x64", "um/x64")),
+    ):
+        base = kits / kind
+        if not base.is_dir():
+            continue
+        for version in sorted(base.iterdir(), reverse=True):
+            added = [str(version / part) for part in parts if (version / part).is_dir()]
+            if added:
+                sink.extend(added)
+                break
+    if not include or not lib:
+        return None
+    return {"INCLUDE": os.pathsep.join(include), "LIB": os.pathsep.join(lib)}
+
+
+def known_vs_roots(env):
+    """Well-known Visual Studio install roots when vswhere is absent."""
+    roots = []
+    for base in (env.get("ProgramFiles"), env.get("ProgramFiles(x86)")):
+        if not base:
+            continue
+        for year in ("2022", "2019"):
+            for edition in ("BuildTools", "Community", "Professional", "Enterprise"):
+                roots.append(
+                    Path(base) / "Microsoft Visual Studio" / year / edition
+                )
+    return roots
+
+
+def _msvc_from_install(install_root, env, runner):
+    candidates = msvc_cl_candidates(install_root)
+    if not candidates:
+        return None
+    overlay = vcvars_environment(install_root, runner) or windows_sdk_environment(
+        install_root, env
+    )
+    if overlay is None:
+        return None
+    return str(candidates[0]), overlay
+
+
+def find_cpp_compiler(system=None, env=None, which=shutil.which, runner=subprocess.run):
+    """(compiler, environment overlay) or (None, {}).
+
+    PATH compilers win. On Windows, fall back to MSVC located via
+    vswhere (with the vcvarsall environment), a standalone LLVM clang,
+    then well-known Visual Studio install roots.
+    """
+    env = os.environ if env is None else env
+    system = platform.system() if system is None else system
+    for name in ("clang++", "g++", "c++", "cl"):
+        located = which(name)
+        if located:
+            return located, {}
+    if system != "Windows":
+        return None, {}
+    for vswhere in vswhere_candidates(env):
+        if not vswhere.is_file():
+            continue
+        try:
+            result = runner(
+                [
+                    str(vswhere),
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        install = parse_vswhere_output(result.stdout) if result.returncode == 0 else None
+        if install:
+            found = _msvc_from_install(install, env, runner)
+            if found:
+                return found
+    for root in (
+        env.get("ProgramFiles"),
+        env.get("ProgramFiles(x86)"),
+        str(Path(env.get("LOCALAPPDATA", "")) / "Programs") if env.get("LOCALAPPDATA") else None,
+    ):
+        if not root:
+            continue
+        clang = Path(root) / "LLVM" / "bin" / "clang++.exe"
+        if clang.is_file():
+            return str(clang), {}
+    for install in known_vs_roots(env):
+        if install.is_dir():
+            found = _msvc_from_install(install, env, runner)
+            if found:
+                return found
+    return None, {}
+
+
+def compiler_hint(system=None):
+    system = platform.system() if system is None else system
+    if system == "Windows":
+        return (
+            "Source builds need a C++17 compiler: install Visual Studio "
+            "Build Tools with the 'Desktop development with C++' workload "
+            "(or LLVM clang), so Atlas can build the helpers from tools/."
+        )
+    if system == "Darwin":
+        return (
+            "Source builds need a C++17 compiler (Xcode Command Line "
+            "Tools) so Atlas can build the helpers from tools/."
+        )
+    return (
+        "Source builds need a C++17 compiler (clang++ or g++) so Atlas "
+        "can build the helpers from tools/."
+    )
+
+
 def prepare_python(value, cache, permit_downloads, reporter):
     if value and Path(value).expanduser().is_file():
         base = str(Path(value).expanduser().absolute())
@@ -567,6 +775,8 @@ def _prepare_locked(args, reporter, cache):
         else resource_root / "bin"
     )
     suffix = ".exe" if os.name == "nt" else ""
+    compiler = None
+    compiler_env = {}
     for name in [
         "raster_mesh_depth",
         "raster_cave_intervals",
@@ -579,27 +789,32 @@ def _prepare_locked(args, reporter, cache):
         # Source builds (cargo build) have no packaged bin/ helpers; compile
         # them from the checked-in C++ sources when running from a checkout.
         source = resource_root / "tools" / (name + ".cpp")
-        compiler = (
-            shutil.which("clang++")
-            or shutil.which("g++")
-            or shutil.which("c++")
-            or shutil.which("cl")
-        )
+        if compiler is None:
+            compiler, compiler_env = find_cpp_compiler()
         if not source.is_file() or not compiler:
             raise SetupError(
                 "Missing packaged terrain helper: "
                 + str(helper)
-                + ". Source builds need a C++17 compiler (Xcode Command Line "
-                "Tools on macOS) so Atlas can build the helpers from tools/."
+                + ". "
+                + compiler_hint()
             )
         reporter.emit("tools", "Building terrain helper " + name + " from source")
         rasterizers.mkdir(parents=True, exist_ok=True)
         if Path(compiler).stem.lower() == "cl":
+            # Keep the .obj beside the helper; the working directory may
+            # not be writable when Atlas is launched from a shortcut.
             command = [compiler, "/nologo", "/std:c++17", "/O2", "/EHsc",
-                       str(source), "/Fe:" + str(helper)]
+                       str(source), "/Fe:" + str(helper),
+                       "/Fo:" + str(helper.with_suffix(".obj"))]
         else:
             command = [compiler, "-O3", "-std=c++17", str(source), "-o", str(helper)]
-        run(command, reporter, cache / ("logs/build-" + name + ".log"))
+        run(
+            command,
+            reporter,
+            cache / ("logs/build-" + name + ".log"),
+            env={**os.environ, **compiler_env} if compiler_env else None,
+        )
+        helper.with_suffix(".obj").unlink(missing_ok=True)
         if not helper.is_file():
             raise SetupError("Building terrain helper failed: " + str(helper))
     schema = (

@@ -196,5 +196,106 @@ class ExtractionSecurityTests(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref) for ref in refs))
 
 
+
+class CompilerDiscoveryTests(unittest.TestCase):
+    def fake_vs_install(self, root):
+        install = Path(root) / "VS2022"
+        cl = install / "VC/Tools/MSVC/14.40.33807/bin/Hostx64/x64/cl.exe"
+        cl.parent.mkdir(parents=True)
+        cl.write_bytes(b"MZ")
+        bat = install / "VC/Auxiliary/Build/vcvarsall.bat"
+        bat.parent.mkdir(parents=True)
+        bat.write_text("@echo off")
+        return install, cl
+
+    def test_path_compiler_wins(self):
+        compiler, overlay = b.find_cpp_compiler(
+            system="Windows",
+            env={},
+            which=lambda name: "/usr/bin/clang++" if name == "clang++" else None,
+        )
+        self.assertEqual(compiler, "/usr/bin/clang++")
+        self.assertEqual(overlay, {})
+
+    def test_vswhere_msvc_with_vcvars_environment(self):
+        with tempfile.TemporaryDirectory() as t:
+            install, cl = self.fake_vs_install(t)
+            vswhere = (
+                Path(t)
+                / "Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+            )
+            vswhere.parent.mkdir(parents=True)
+            vswhere.write_bytes(b"MZ")
+            calls = []
+
+            def runner(command, **kwargs):
+                calls.append(command)
+                if "vswhere" in command[0]:
+                    return subprocess.CompletedProcess(
+                        command, 0, stdout=str(install) + "\r\n"
+                    )
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="INCLUDE=C:\\VS\\include\r\nLIB=C:\\VS\\lib\r\nPATH=C:\\VS\\bin\r\n",
+                )
+
+            compiler, overlay = b.find_cpp_compiler(
+                system="Windows",
+                env={"ProgramFiles(x86)": str(Path(t) / "Program Files (x86)")},
+                which=lambda name: None,
+                runner=runner,
+            )
+            self.assertEqual(compiler, str(cl))
+            self.assertEqual(overlay["INCLUDE"], "C:\\VS\\include")
+            self.assertEqual(overlay["LIB"], "C:\\VS\\lib")
+            self.assertTrue(any("vcvarsall" in str(c) for c in calls))
+
+    def test_known_vs_root_and_sdk_environment_fallback(self):
+        with tempfile.TemporaryDirectory() as t:
+            program_files = Path(t) / "Program Files"
+            install = program_files / "Microsoft Visual Studio/2022/BuildTools"
+            cl = install / "VC/Tools/MSVC/14.39.33519/bin/Hostx64/x64/cl.exe"
+            cl.parent.mkdir(parents=True)
+            cl.write_bytes(b"MZ")
+            (install / "VC/Tools/MSVC/14.39.33519/include").mkdir(parents=True)
+            (install / "VC/Tools/MSVC/14.39.33519/lib/x64").mkdir(parents=True)
+            kits = Path(t) / "Program Files (x86)/Windows Kits/10"
+            (kits / "Include/10.0.22621.0/ucrt").mkdir(parents=True)
+            (kits / "Include/10.0.22621.0/um").mkdir(parents=True)
+            (kits / "Lib/10.0.22621.0/ucrt/x64").mkdir(parents=True)
+            (kits / "Lib/10.0.22621.0/um/x64").mkdir(parents=True)
+            # No vcvarsall.bat: INCLUDE/LIB are constructed instead.
+            compiler, overlay = b.find_cpp_compiler(
+                system="Windows",
+                env={
+                    "ProgramFiles": str(program_files),
+                    "ProgramFiles(x86)": str(Path(t) / "Program Files (x86)"),
+                },
+                which=lambda name: None,
+                runner=lambda *a, **k: (_ for _ in ()).throw(OSError("no cmd")),
+            )
+            self.assertEqual(compiler, str(cl))
+            self.assertIn("ucrt", overlay["INCLUDE"])
+            self.assertIn("um", overlay["LIB"])
+
+    def test_no_compiler_and_platform_hints(self):
+        compiler, overlay = b.find_cpp_compiler(
+            system="Windows", env={}, which=lambda name: None
+        )
+        self.assertIsNone(compiler)
+        self.assertEqual(overlay, {})
+        self.assertIn("Visual Studio Build Tools", b.compiler_hint("Windows"))
+        self.assertNotIn("Xcode", b.compiler_hint("Windows"))
+        self.assertIn("Xcode", b.compiler_hint("Darwin"))
+
+    def test_parse_helpers(self):
+        self.assertEqual(
+            b.parse_vswhere_output('"C:\\VS\\2022"\r\n'), "C:\\VS\\2022"
+        )
+        self.assertIsNone(b.parse_vswhere_output(""))
+        env = b.parse_set_output("A=1\r\nB=x=y\r\nnot a pair\r\n")
+        self.assertEqual(env, {"A": "1", "B": "x=y"})
+
 if __name__ == "__main__":
     unittest.main()
