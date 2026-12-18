@@ -210,6 +210,48 @@ pub struct Setup {
     scripts: Option<serde_json::Value>,
     show_options: bool,
 }
+/// Restore the last setup map/texture selection. Without this, reopening
+/// setup silently re-checked the default Mini2 2 m import even after the
+/// user had unchecked it, so it imported again.
+fn saved_selection() -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    let valid: std::collections::BTreeSet<String> = crate::map_imports::options()
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    let saved = std::fs::read(crate::game_profile::state_dir().join("setup-selection.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    if let Some(saved) = saved {
+        let pick = |key: &str| -> std::collections::BTreeSet<String> {
+            saved[key]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|id| valid.contains(*id))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let maps = pick("maps");
+        let textures: std::collections::BTreeSet<String> =
+            pick("textures").intersection(&maps).cloned().collect();
+        return (maps, textures);
+    }
+    if crate::game_profile::active() == crate::game_profile::Game::BelowZero {
+        (["full-4m".into()].into_iter().collect(), Default::default())
+    } else {
+        (
+            ["mini2-2m".into()].into_iter().collect(),
+            ["mini2-2m".into()].into_iter().collect(),
+        )
+    }
+}
 impl Setup {
     pub fn new(error: Option<String>) -> Self {
         let (sender, receiver) = mpsc::channel();
@@ -241,8 +283,8 @@ impl Setup {
             dotnet: String::new(),
             terrain_resolution: 2048,
             terrain_full: crate::game_profile::active() == crate::game_profile::Game::BelowZero,
-            setup_maps: [if crate::game_profile::active() == crate::game_profile::Game::BelowZero { "full-4m".into() } else { "mini2-2m".into() }].into_iter().collect(),
-            setup_textures: if crate::game_profile::active() == crate::game_profile::Game::BelowZero { Default::default() } else { ["mini2-2m".into()].into_iter().collect() },
+            setup_maps: saved_selection().0,
+            setup_textures: saved_selection().1,
             setup_sections: [
                 "encyclopedia".into(),
                 "crafting".into(),
@@ -321,6 +363,15 @@ impl Setup {
         let (label, progress, info, remaining) = self.footer();
         serde_json::json!({"label":label,"progress":progress,"info":info,"remaining":remaining,"running":self.running,"queued":self.queued,"ready":self.ready,"cancelled":self.cancelled.load(Ordering::Acquire),"cancelling":self.cancelling,"error":self.error,"log_file":self.log_file.display().to_string(),"logs":self.logs.iter().rev().take(20).collect::<Vec<_>>()})
     }
+    fn save_selection(&self) {
+        crate::persistence::save(
+            &crate::game_profile::state_dir().join("setup-selection.json"),
+            &serde_json::json!({
+                "maps": self.setup_maps,
+                "textures": self.setup_textures,
+            }),
+        );
+    }
     pub fn start_saved(&mut self, ctx: &egui::Context) -> bool {
         self.start(ctx);
         self.running
@@ -348,6 +399,15 @@ impl Setup {
                         &crate::game_profile::state_dir().join("import-path.json"),
                         &self.game,
                     );
+                    if matches!(self.mode, ImportMode::Full) {
+                        crate::persistence::save(
+                            &crate::game_profile::state_dir().join("setup-selection.json"),
+                            &serde_json::json!({
+                                "maps": self.setup_maps,
+                                "textures": self.setup_textures,
+                            }),
+                        );
+                    }
                 }
                 self.running = true;
                 self.queued = true;
@@ -910,11 +970,13 @@ impl Setup {
                                     if ui.checkbox(&mut mesh, "Mesh").changed() {
                                         if mesh { self.setup_maps.insert(option.id.clone()); }
                                         else { self.setup_maps.remove(&option.id); self.setup_textures.remove(&option.id); }
+                                        self.save_selection();
                                     }
                                     let mut textures = self.setup_textures.contains(&option.id);
                                     if ui.checkbox(&mut textures, "Textures").changed() {
                                         if textures { self.setup_textures.insert(option.id.clone()); self.setup_maps.insert(option.id.clone()); }
                                         else { self.setup_textures.remove(&option.id); }
+                                        self.save_selection();
                                     }
                                 });
                                 let (bytes, time) = crate::estimates::map(option.cell_metres, option.source == "full", self.setup_textures.contains(&option.id));
