@@ -41,7 +41,103 @@ pub struct Node {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Plan {
     pub selected: BTreeMap<String, u64>,
+    /// Explicit check-offs, by item ID. This is the persisted form saved by
+    /// earlier versions too, so old plans load unchanged: each entry means
+    /// "every unit of this item in the plan is gathered or built". It does
+    /// not store derived state; remaining counts are recomputed from the
+    /// demand tree by [`Checklist::from_demand`].
     pub gathered: BTreeSet<String>,
+}
+impl Plan {
+    /// Record or clear an explicit check-off for one item type.
+    ///
+    /// This only ever touches that item's own mark. In particular, clearing
+    /// an ingredient whose count reached zero because a checked parent
+    /// covered it does not uncheck the parent: deduction flows top-down
+    /// only, and restoring a covered count means unchecking the item above
+    /// it that covered it.
+    pub fn set_checked(&mut self, id: &str, checked: bool) {
+        if checked {
+            self.gathered.insert(id.into());
+        } else {
+            self.gathered.remove(id);
+        }
+    }
+}
+/// Remaining counts for one calculated demand forest, after top-down
+/// deduction of explicit check-offs.
+///
+/// Semantics:
+/// - The input nodes are the already-calculated demand (net of inventory
+///   and spare batch output allocated by [`Catalog::with_inventory`]), so
+///   quantities, recipe multipliers, batch yields and spares are exactly
+///   the node quantities; checking never reallocates stock or spares.
+/// - An occurrence is covered when it is explicitly checked or any
+///   ancestor occurrence is covered. A covered occurrence contributes
+///   zero to `remaining`; its whole subtree is deducted, but only within
+///   that branch. An ingredient shared with another branch keeps the
+///   other branch's quantity: checking a multipurpose room that needs
+///   3 titanium leaves a corridor's 2 titanium remaining, not zero.
+/// - Checking an item directly covers every occurrence of that item type
+///   in the plan (the checklist is per item, matching the persisted
+///   `gathered` set), while checking a parent covers only the ingredient
+///   quantities in its own subtree.
+/// - Deduction is top-down only: checking every ingredient of an item
+///   never checks the item itself or reduces its remaining count.
+/// - Check-off is all units of an item type; the checkbox UI has no
+///   partial-unit state. Partial remaining counts arise from shared
+///   ingredients and from quantities greater than one.
+/// - An item is shown checked/struck through only when its aggregate
+///   remaining count reaches zero (and it was demanded at all).
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Checklist {
+    pub total: BTreeMap<String, u64>,
+    pub remaining: BTreeMap<String, u64>,
+}
+impl Checklist {
+    pub fn from_demand(nodes: &[Node], gathered: &BTreeSet<String>) -> Self {
+        fn visit(
+            node: &Node,
+            ancestor_covered: bool,
+            gathered: &BTreeSet<String>,
+            checklist: &mut Checklist,
+        ) {
+            let covered = Checklist::occurrence_covered(&node.id, gathered, ancestor_covered);
+            let total = checklist.total.entry(node.id.clone()).or_default();
+            *total = total.saturating_add(node.quantity);
+            let remaining = checklist.remaining.entry(node.id.clone()).or_default();
+            if !covered {
+                *remaining = remaining.saturating_add(node.quantity);
+            }
+            for child in &node.children {
+                visit(child, covered, gathered, checklist);
+            }
+        }
+        let mut checklist = Self::default();
+        for node in nodes {
+            visit(node, false, gathered, &mut checklist);
+        }
+        checklist
+    }
+    /// Whether one hierarchy occurrence is deducted: explicitly checked
+    /// itself, or covered by a checked ancestor occurrence.
+    pub fn occurrence_covered(
+        id: &str,
+        gathered: &BTreeSet<String>,
+        ancestor_covered: bool,
+    ) -> bool {
+        ancestor_covered || gathered.contains(id)
+    }
+    pub fn total(&self, id: &str) -> u64 {
+        self.total.get(id).copied().unwrap_or(0)
+    }
+    pub fn remaining(&self, id: &str) -> u64 {
+        self.remaining.get(id).copied().unwrap_or(0)
+    }
+    /// Shown checked/struck through only at exactly zero remaining.
+    pub fn is_complete(&self, id: &str) -> bool {
+        self.total(id) > 0 && self.remaining(id) == 0
+    }
 }
 pub struct Catalog {
     pub items: BTreeMap<String, Item>,
@@ -389,6 +485,242 @@ mod tests {
         c.set_checked(&mut plan, "salvage", false);
         assert!(!c.checked_items(&plan).contains("part"));
         assert!(!c.checked_items(&plan).contains("salvage"));
+    }
+    fn base_catalog() -> Catalog {
+        Catalog::parse(r#"[
+            {"id":"titanium","name":"Titanium","category":"Raw materials"},
+            {"id":"glass","name":"Glass","category":"Resources"},
+            {"id":"corridor","name":"Corridor","category":"Base Piece","ingredients":[{"item":"titanium","quantity":2}]},
+            {"id":"multipurpose","name":"Multipurpose room","category":"Base Room","ingredients":[{"item":"titanium","quantity":3},{"item":"glass","quantity":1}]}
+        ]"#).unwrap()
+    }
+    fn demand(c: &Catalog, selected: &[(&str, u64)]) -> Vec<Node> {
+        selected
+            .iter()
+            .map(|(id, quantity)| c.expand(id, *quantity).unwrap())
+            .collect()
+    }
+    #[test]
+    fn checking_a_room_deducts_only_its_own_titanium() {
+        let c = base_catalog();
+        let nodes = demand(&c, &[("corridor", 1), ("multipurpose", 1)]);
+        let mut plan = Plan::default();
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.total("titanium"), 5);
+        assert_eq!(checklist.remaining("titanium"), 5);
+
+        plan.set_checked("multipurpose", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        // The corridor's 2 titanium remain; titanium is not complete.
+        assert_eq!(checklist.remaining("titanium"), 2);
+        assert!(!checklist.is_complete("titanium"));
+        assert_eq!(checklist.remaining("corridor"), 1);
+        assert!(checklist.is_complete("multipurpose"));
+        // Ingredients used only by the room do reach zero.
+        assert_eq!(checklist.remaining("glass"), 0);
+        assert!(checklist.is_complete("glass"));
+
+        // Unchecking the room restores the deducted counts.
+        plan.set_checked("multipurpose", false);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("titanium"), 5);
+        assert_eq!(checklist.remaining("glass"), 1);
+
+        // Checking both rooms finally takes titanium to zero.
+        plan.set_checked("multipurpose", true);
+        plan.set_checked("corridor", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("titanium"), 0);
+        assert!(checklist.is_complete("titanium"));
+    }
+    #[test]
+    fn checking_ingredients_never_checks_the_item_above() {
+        let c = base_catalog();
+        let nodes = demand(&c, &[("corridor", 1), ("multipurpose", 1)]);
+        let mut plan = Plan::default();
+        // Every ingredient of the multipurpose room, checked directly.
+        plan.set_checked("titanium", true);
+        plan.set_checked("glass", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert!(checklist.is_complete("titanium"));
+        assert_eq!(checklist.remaining("multipurpose"), 1);
+        assert!(!checklist.is_complete("multipurpose"));
+        assert_eq!(checklist.remaining("corridor"), 1);
+    }
+    #[test]
+    fn unchecking_a_covered_ingredient_does_not_uncheck_its_parent() {
+        let c = base_catalog();
+        let nodes = demand(&c, &[("corridor", 1), ("multipurpose", 1)]);
+        let mut plan = Plan::default();
+        plan.set_checked("multipurpose", true);
+        // Titanium was never explicitly checked; clearing it is a no-op and
+        // must not remove the room's mark (the old cascading behaviour).
+        plan.set_checked("titanium", false);
+        assert!(plan.gathered.contains("multipurpose"));
+        assert_eq!(
+            Checklist::from_demand(&nodes, &plan.gathered).remaining("titanium"),
+            2
+        );
+        // An explicit titanium mark on top of the room's deduction, then
+        // removed again, returns to exactly the room-deducted count.
+        plan.set_checked("titanium", true);
+        assert_eq!(
+            Checklist::from_demand(&nodes, &plan.gathered).remaining("titanium"),
+            0
+        );
+        plan.set_checked("titanium", false);
+        assert_eq!(
+            Checklist::from_demand(&nodes, &plan.gathered).remaining("titanium"),
+            2
+        );
+        // And the explicit mark alone survives unchecking the room.
+        plan.set_checked("titanium", true);
+        plan.set_checked("multipurpose", false);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("titanium"), 0);
+        assert_eq!(checklist.remaining("multipurpose"), 1);
+        assert_eq!(checklist.remaining("glass"), 1);
+    }
+    #[test]
+    fn nested_shared_grandchildren_deduct_per_branch() {
+        let c = Catalog::parse(r#"[
+            {"id":"raw","name":"Raw","category":"Raw materials"},
+            {"id":"ingot","name":"Ingot","category":"Resources","ingredients":[{"item":"raw","quantity":2}]},
+            {"id":"frame","name":"Frame","category":"Resources","ingredients":[{"item":"ingot","quantity":3}]},
+            {"id":"hull","name":"Hull","category":"Tools","ingredients":[{"item":"frame","quantity":2},{"item":"ingot","quantity":1}]},
+            {"id":"other","name":"Other","category":"Tools","ingredients":[{"item":"frame","quantity":1},{"item":"raw","quantity":5}]}
+        ]"#).unwrap();
+        let nodes = demand(&c, &[("hull", 1), ("other", 1)]);
+        let mut plan = Plan::default();
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.total("frame"), 3);
+        assert_eq!(checklist.total("ingot"), 10);
+        assert_eq!(checklist.total("raw"), 25);
+
+        // Hull covers its frames, their ingots and raw, plus its direct
+        // ingot; the other branch keeps frame 1, ingot 3, raw 6 + 5.
+        plan.set_checked("hull", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("frame"), 1);
+        assert_eq!(checklist.remaining("ingot"), 3);
+        assert_eq!(checklist.remaining("raw"), 11);
+        assert_eq!(checklist.remaining("other"), 1);
+
+        // Explicitly checking frame covers frames in both branches and
+        // their subtrees, but not hull's direct ingot or other's raw,
+        // and does not check "other".
+        plan.set_checked("frame", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("frame"), 0);
+        assert_eq!(checklist.remaining("ingot"), 0);
+        assert_eq!(checklist.remaining("raw"), 5);
+        assert_eq!(checklist.remaining("other"), 1);
+
+        // Unchecking hull while frame stays checked restores hull and its
+        // direct ingot (raw 2) on top of other's direct raw 5.
+        plan.set_checked("hull", false);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("hull"), 1);
+        assert_eq!(checklist.remaining("frame"), 0);
+        assert_eq!(checklist.remaining("ingot"), 1);
+        assert_eq!(checklist.remaining("raw"), 7);
+    }
+    #[test]
+    fn quantities_above_one_multiply_the_deduction() {
+        let c = base_catalog();
+        let nodes = demand(&c, &[("corridor", 3), ("multipurpose", 2)]);
+        let mut plan = Plan::default();
+        assert_eq!(
+            Checklist::from_demand(&nodes, &plan.gathered).total("titanium"),
+            12
+        );
+        plan.set_checked("multipurpose", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("titanium"), 6);
+        assert_eq!(checklist.remaining("glass"), 0);
+        assert_eq!(checklist.remaining("corridor"), 3);
+    }
+    #[test]
+    fn batch_yields_and_spares_deduct_the_calculated_demand() {
+        let c = catalog();
+        // Part needs 5 alloy: 2 crafts, 8 produced, 3 spare, 2 salvage.
+        // A separately selected alloy needs 1 craft and 1 salvage.
+        let nodes = demand(&c, &[("part", 1), ("alloy", 1)]);
+        let mut plan = Plan::default();
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.total("alloy"), 6);
+        assert_eq!(checklist.total("salvage"), 3);
+        plan.set_checked("part", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("alloy"), 1);
+        assert_eq!(checklist.remaining("salvage"), 1);
+        assert_eq!(checklist.remaining("ore"), 0);
+
+        // Checking alloy directly covers every alloy occurrence and its
+        // salvage, without checking the part above it.
+        plan.set_checked("part", false);
+        plan.set_checked("alloy", true);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert_eq!(checklist.remaining("alloy"), 0);
+        assert_eq!(checklist.remaining("salvage"), 0);
+        assert_eq!(checklist.remaining("part"), 1);
+        assert_eq!(checklist.remaining("ore"), 2);
+
+        // With inventory-aware calculation, spare alloy from the selected
+        // alloy is already allocated to the part, so the part's alloy node
+        // is 2 and checking the part deducts only that net demand.
+        let mut selected = Plan::default();
+        selected.selected.insert("alloy".into(), 1);
+        selected.selected.insert("part".into(), 1);
+        let nodes = c.with_inventory(&selected, &BTreeMap::new()).unwrap();
+        selected.set_checked("part", true);
+        let checklist = Checklist::from_demand(&nodes, &selected.gathered);
+        assert_eq!(checklist.total("alloy"), 3);
+        assert_eq!(checklist.remaining("alloy"), 1);
+        assert_eq!(checklist.remaining("salvage"), 1);
+    }
+    #[test]
+    fn legacy_saved_checked_sets_load_and_deduct() {
+        // The pre-existing persisted shape: selected quantities plus a set
+        // of explicitly checked item IDs, with no derived state.
+        let mut plan: Plan = serde_json::from_str(
+            r#"{"selected":{"corridor":1,"multipurpose":1},"gathered":["multipurpose"]}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.selected["corridor"], 1);
+        assert!(plan.gathered.contains("multipurpose"));
+        let c = base_catalog();
+        let nodes = demand(&c, &[("corridor", 1), ("multipurpose", 1)]);
+        assert_eq!(
+            Checklist::from_demand(&nodes, &plan.gathered).remaining("titanium"),
+            2
+        );
+        // A legacy mark on a raw ingredient still means that item is done,
+        // without checking the rooms above it.
+        plan.gathered = BTreeSet::from(["titanium".into()]);
+        let checklist = Checklist::from_demand(&nodes, &plan.gathered);
+        assert!(checklist.is_complete("titanium"));
+        assert_eq!(checklist.remaining("multipurpose"), 1);
+        // Serialising keeps the same shape for older builds to read.
+        let saved = serde_json::to_value(&plan).unwrap();
+        assert_eq!(saved["gathered"], serde_json::json!(["titanium"]));
+    }
+    #[test]
+    fn empty_and_unknown_checklists_are_not_complete() {
+        let checklist = Checklist::from_demand(&[], &BTreeSet::from(["ghost".into()]));
+        assert_eq!(checklist.total("ghost"), 0);
+        assert_eq!(checklist.remaining("ghost"), 0);
+        assert!(!checklist.is_complete("ghost"));
+        assert!(!Checklist::occurrence_covered(
+            "titanium",
+            &BTreeSet::new(),
+            false
+        ));
+        assert!(Checklist::occurrence_covered(
+            "titanium",
+            &BTreeSet::new(),
+            true
+        ));
     }
     #[test]
     fn rejects_invalid_graphs_and_overflow() {
