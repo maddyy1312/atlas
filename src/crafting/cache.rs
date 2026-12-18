@@ -82,7 +82,7 @@ impl BrowseIndex {
         result
     }
 }
-pub(super) use crate::crafting_model_cache::{CalculationCache, ChecklistCache};
+pub(super) use crate::crafting_model_cache::{Calculation, CalculationCache, ChecklistCache};
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,11 +153,23 @@ mod tests {
                 .is_empty()
         );
         let mut check = ChecklistCache::default();
-        check.refresh(&c, &p);
-        assert!(check.checked.contains("raw"));
-        c.set_checked(&mut p, "raw", false);
-        check.refresh(&c, &p);
-        assert!(!check.checked.contains("a"));
+        let calculation = cache.get(&c, &p, &stock, 1, false).unwrap();
+        check.refresh(&c, &calculation, &p.gathered);
+        // "a" x 2 is checked, so its 4 raw are deducted to zero.
+        assert!(check.checklist.is_complete("a"));
+        assert!(check.checklist.is_complete("raw"));
+        assert_eq!(check.remaining_levels[&0]["raw"], 0);
+        // Unchecking the covered raw does not uncheck "a" above it.
+        p.set_checked("raw", false);
+        check.refresh(&c, &calculation, &p.gathered);
+        assert!(check.checklist.is_complete("a"));
+        assert!(check.checklist.is_complete("raw"));
+        // Unchecking "a" itself restores the raw count.
+        p.set_checked("a", false);
+        check.refresh(&c, &calculation, &p.gathered);
+        assert_eq!(check.checklist.remaining("a"), 2);
+        assert_eq!(check.checklist.remaining("raw"), 4);
+        assert_eq!(check.remaining_levels[&0]["raw"], 4);
         let mut index = BrowseIndex::new(&c);
         let a = index.filter(&p, "".into(), false, false);
         let b = index.filter(&p, "".into(), false, false);

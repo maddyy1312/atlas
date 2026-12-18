@@ -165,36 +165,6 @@ impl Catalog {
         }
         Ok(catalog)
     }
-    fn dependencies(&self, id: &str, result: &mut BTreeSet<String>) {
-        if result.len() >= 10000 || !result.insert(id.into()) {
-            return;
-        }
-        if let Some(item) = self.items.get(id) {
-            for ingredient in &item.ingredients {
-                self.dependencies(&ingredient.item, result);
-            }
-        }
-    }
-    // Explicit checks imply all recipe descendants; both checklist views read this shared result.
-    pub fn checked_items(&self, plan: &Plan) -> BTreeSet<String> {
-        let mut checked = BTreeSet::new();
-        for id in &plan.gathered {
-            self.dependencies(id, &mut checked);
-        }
-        checked
-    }
-    pub fn set_checked(&self, plan: &mut Plan, id: &str, checked: bool) {
-        if checked {
-            plan.gathered.insert(id.into());
-        } else {
-            // Remove every explicit completion that implies this ingredient is complete.
-            plan.gathered.retain(|seed| {
-                let mut implied = BTreeSet::new();
-                self.dependencies(seed, &mut implied);
-                !implied.contains(id)
-            });
-        }
-    }
     pub fn expand(&self, id: &str, quantity: u64) -> Result<Node, String> {
         self.walk(id, quantity, &mut BTreeSet::new())
     }
@@ -340,30 +310,59 @@ impl Catalog {
         levels
     }
     pub fn remaining_levels(&self, nodes: &[Node]) -> BTreeMap<usize, BTreeMap<String, u64>> {
+        self.step_levels(nodes, None)
+    }
+    /// The same step grouping as [`Catalog::remaining_levels`], with
+    /// top-down check-off deduction applied. Every demanded entry is kept,
+    /// at zero when fully covered, so the steps view can strike it through
+    /// instead of dropping the row. Grouping per step matters when
+    /// inventory pruning puts occurrences of one item at different steps:
+    /// each row then shows only its own remaining count.
+    pub fn deducted_levels(
+        &self,
+        nodes: &[Node],
+        gathered: &BTreeSet<String>,
+    ) -> BTreeMap<usize, BTreeMap<String, u64>> {
+        self.step_levels(nodes, Some(gathered))
+    }
+    fn step_levels(
+        &self,
+        nodes: &[Node],
+        gathered: Option<&BTreeSet<String>>,
+    ) -> BTreeMap<usize, BTreeMap<String, u64>> {
         fn visit(
             catalog: &Catalog,
             node: &Node,
+            ancestor_covered: bool,
+            gathered: Option<&BTreeSet<String>>,
             out: &mut BTreeMap<usize, BTreeMap<String, u64>>,
         ) -> usize {
+            let covered = gathered.is_some_and(|gathered| {
+                Checklist::occurrence_covered(&node.id, gathered, ancestor_covered)
+            });
             let step = if catalog.items[&node.id].ingredients.is_empty() {
                 0
             } else {
                 node.children
                     .iter()
-                    .map(|c| visit(catalog, c, out))
+                    .map(|c| visit(catalog, c, covered, gathered, out))
                     .max()
                     .unwrap_or(0)
                     + 1
             };
-            *out.entry(step)
+            let entry = out
+                .entry(step)
                 .or_default()
                 .entry(node.id.clone())
-                .or_default() += node.quantity;
+                .or_default();
+            if !covered {
+                *entry = entry.saturating_add(node.quantity);
+            }
             step
         }
         let mut out = BTreeMap::new();
         for node in nodes {
-            visit(self, node, &mut out);
+            visit(self, node, false, gathered, &mut out);
         }
         out
     }
@@ -472,19 +471,28 @@ mod tests {
         }
     }
     #[test]
-    fn both_checklists_share_cascading_completion() {
-        let c = catalog();
+    fn deducted_levels_keep_zero_rows_and_match_total_levels() {
+        let c = base_catalog();
+        let nodes = demand(&c, &[("corridor", 1), ("multipurpose", 1)]);
         let mut plan = Plan::default();
-        c.set_checked(&mut plan, "ore", true);
-        c.set_checked(&mut plan, "part", true);
-        assert_eq!(c.checked_items(&plan).len(), 4);
-        c.set_checked(&mut plan, "part", false);
-        assert!(c.checked_items(&plan).contains("ore"));
-        assert!(!c.checked_items(&plan).contains("alloy"));
-        c.set_checked(&mut plan, "part", true);
-        c.set_checked(&mut plan, "salvage", false);
-        assert!(!c.checked_items(&plan).contains("part"));
-        assert!(!c.checked_items(&plan).contains("salvage"));
+        plan.set_checked("multipurpose", true);
+        let totals = c.remaining_levels(&nodes);
+        let remaining = c.deducted_levels(&nodes, &plan.gathered);
+        // Same steps and rows in both; only the counts are deducted.
+        assert_eq!(
+            totals.keys().collect::<Vec<_>>(),
+            remaining.keys().collect::<Vec<_>>()
+        );
+        for (step, entries) in &totals {
+            assert_eq!(
+                entries.keys().collect::<Vec<_>>(),
+                remaining[step].keys().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(remaining[&0]["titanium"], 2);
+        assert_eq!(remaining[&0]["glass"], 0);
+        assert_eq!(remaining[&1]["multipurpose"], 0);
+        assert_eq!(remaining[&1]["corridor"], 1);
     }
     fn base_catalog() -> Catalog {
         Catalog::parse(r#"[

@@ -1,5 +1,5 @@
 //! Reusable material expansion and checklist caches for crafting and base planning.
-use crate::crafting_model::{Catalog, Node, Plan};
+use crate::crafting_model::{Catalog, Checklist, Node, Plan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -44,16 +44,34 @@ impl CalculationCache {
         self.result.as_ref().unwrap().clone()
     }
 }
+/// Derived remaining counts for one calculation and one set of explicit
+/// check-offs. Keeping the calculation `Arc` alive in the cache makes the
+/// pointer comparison a sound identity key: a replaced calculation cannot
+/// reuse the address while the cache still holds the old one.
 #[derive(Default)]
 pub(crate) struct ChecklistCache {
-    seeds: BTreeSet<String>,
-    pub(crate) checked: BTreeSet<String>,
+    calculation: Option<Arc<Calculation>>,
+    gathered: BTreeSet<String>,
+    pub(crate) checklist: Checklist,
+    pub(crate) remaining_levels: BTreeMap<usize, BTreeMap<String, u64>>,
 }
 impl ChecklistCache {
-    pub(crate) fn refresh(&mut self, catalog: &Catalog, plan: &Plan) {
-        if self.seeds != plan.gathered {
-            self.checked = catalog.checked_items(plan);
-            self.seeds = plan.gathered.clone();
+    pub(crate) fn refresh(
+        &mut self,
+        catalog: &Catalog,
+        calculation: &Arc<Calculation>,
+        gathered: &BTreeSet<String>,
+    ) {
+        if self
+            .calculation
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, calculation))
+            || &self.gathered != gathered
+        {
+            self.checklist = Checklist::from_demand(&calculation.nodes, gathered);
+            self.remaining_levels = catalog.deducted_levels(&calculation.nodes, gathered);
+            self.calculation = Some(calculation.clone());
+            self.gathered = gathered.clone();
         }
     }
 }

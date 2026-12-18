@@ -1,5 +1,5 @@
 //! Crafting screen: item selection, icon caching, and two views of one material plan.
-use crate::crafting_model::{Catalog, Item, Node, Plan};
+use crate::crafting_model::{Catalog, Checklist, Item, Node, Plan};
 use eframe::egui::{self, RichText};
 use std::{path::PathBuf, sync::Arc};
 mod cache;
@@ -341,8 +341,22 @@ impl Crafting {
             self.item_row(ui, item);
         }
     }
-    fn check_item(&mut self, ui: &mut egui::Ui, id: &str, label: &str) {
-        let mut checked = self.checklist.checked.contains(id);
+    /// One checklist row. `remaining`/`total` are this row's counts (one
+    /// hierarchy occurrence, or one step's aggregate); the row is checked
+    /// and struck through only when nothing remains. Toggling records or
+    /// clears this item's own explicit mark only, so a row covered by a
+    /// checked item above it stays deducted until that item is unchecked.
+    fn check_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        calculation: &Arc<cache::Calculation>,
+        id: &str,
+        label: &str,
+        remaining: u64,
+        total: u64,
+    ) {
+        let explicit = self.plan.gathered.contains(id);
+        let mut checked = total > 0 && remaining == 0;
         ui.horizontal(|ui| {
             let text = RichText::new(label).color(if checked {
                 MUTED
@@ -352,28 +366,56 @@ impl Crafting {
             let text = if checked { text.strikethrough() } else { text };
             if ui
                 .checkbox(&mut checked, text)
-                .on_hover_text("Completing an item also completes its ingredients.")
+                .on_hover_text(crate::format::checkoff_hover(
+                    explicit,
+                    total > 0 && remaining == 0,
+                ))
                 .changed()
             {
-                self.catalog.set_checked(&mut self.plan, id, checked);
-                self.checklist.refresh(&self.catalog, &self.plan);
+                self.plan.set_checked(id, checked);
+                self.checklist
+                    .refresh(&self.catalog, calculation, &self.plan.gathered);
             }
         });
     }
 
-    fn tree(&mut self, ui: &mut egui::Ui, node: &Node, path: String, root: bool) {
+    fn tree(
+        &mut self,
+        ui: &mut egui::Ui,
+        calculation: &Arc<cache::Calculation>,
+        node: &Node,
+        path: String,
+        root: bool,
+        ancestor_covered: bool,
+    ) {
         let item = self.browse.by_id[&node.id].clone();
+        // Top-down deduction: this occurrence is deducted only when it or
+        // an ancestor in this branch is checked, so a shared ingredient
+        // keeps the quantity other branches still need.
+        let covered =
+            Checklist::occurrence_covered(&node.id, &self.plan.gathered, ancestor_covered);
+        let remaining = if covered { 0 } else { node.quantity };
         if node.children.is_empty() {
             ui.horizontal(|ui| {
                 if root {
                     self.icon(ui, item.icon.as_deref(), crate::ui_polish::ICON_SM);
                 }
-                self.check_item(ui, &node.id, &item.name);
-                ui.label(
-                    RichText::new(crate::format::times(node.quantity))
-                        .color(ACCENT)
-                        .strong(),
+                self.check_item(
+                    ui,
+                    calculation,
+                    &node.id,
+                    &item.name,
+                    remaining,
+                    node.quantity,
                 );
+                let count = RichText::new(crate::format::remaining_times(remaining, node.quantity))
+                    .color(if covered { MUTED } else { ACCENT })
+                    .strong();
+                ui.label(if covered {
+                    count.strikethrough()
+                } else {
+                    count
+                });
                 crate::ui_polish::badge(
                     ui,
                     if item.ingredients.is_empty() {
@@ -381,7 +423,9 @@ impl Crafting {
                     } else {
                         "Ready to craft"
                     },
-                    if item.ingredients.is_empty() {
+                    if covered {
+                        MUTED
+                    } else if item.ingredients.is_empty() {
                         GOLD
                     } else {
                         crate::ui_polish::ACCENT
@@ -401,8 +445,11 @@ impl Crafting {
                     }
                     self.check_item(
                         ui,
+                        calculation,
                         &node.id,
-                        &crate::format::quantity(&item.name, node.quantity),
+                        &crate::format::remaining_quantity(&item.name, remaining, node.quantity),
+                        remaining,
+                        node.quantity,
                     );
                 })
                 .body(|ui| {
@@ -429,7 +476,14 @@ impl Crafting {
                         );
                     }
                     for (i, child) in node.children.iter().enumerate() {
-                        self.tree(ui, child, format!("{path}/{i}"), false);
+                        self.tree(
+                            ui,
+                            calculation,
+                            child,
+                            format!("{path}/{i}"),
+                            false,
+                            covered,
+                        );
                     }
                 });
         }
@@ -480,7 +534,6 @@ impl Crafting {
             });
             return import;
         }
-        self.checklist.refresh(&self.catalog, &self.plan);
         let mut import_icons = false;
         self.refresh_stock();
         egui::SidePanel::left("catalog")
@@ -632,10 +685,10 @@ impl Crafting {
             crate::ui_polish::page_header(ui, "Crafting");
             let use_stock=self.use_inventory&&self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
             self.refresh_stock();
-            self.checklist.refresh(&self.catalog,&self.plan);
             let calculation=match self.calculation.get(&self.catalog,&self.plan,&self.stock,self.stock_revision,use_stock) {
                 Ok(value)=>value,Err(error)=>{crate::ui_polish::error_label(ui,error);return;}
             };
+            self.checklist.refresh(&self.catalog,&calculation,&self.plan.gathered);
             let nodes=&calculation.nodes;
             if use_stock{
                 ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
@@ -652,12 +705,18 @@ impl Crafting {
                     },
                 );
             }
-            ui.label(RichText::new(format!("{} selected items · {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())).color(MUTED));
+            let complete = self.checklist.checklist.total.keys().filter(|id| self.checklist.checklist.is_complete(id)).count();
+            let summary = if self.checklist.checklist.total.is_empty() {
+                format!("{} selected items · {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())
+            } else {
+                format!("{} selected items · {} total requested · {} of {} checklist items complete", self.plan.selected.len(), self.plan.selected.values().sum::<u64>(), complete, self.checklist.checklist.total.len())
+            };
+            ui.label(RichText::new(summary).color(MUTED));
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });
+            ui.label(RichText::new("Checking an item deducts only the ingredients it needs; shared ingredients keep the count other items still need.").color(MUTED));
             crate::ui_polish::central_scroll(ui, "crafting-plan", |ui| {
                 if nodes.is_empty() { crate::ui_polish::empty_detail_state(ui, if use_stock&&!self.plan.selected.is_empty(){"Selected items are already available in the selected inventories."}else{"Choose items on the left to see their ingredients and raw materials."}); }
                 else if self.totals {
-                    ui.label(RichText::new("Checking an item completes its ingredients in both views.").color(MUTED));
                     let levels = &calculation.levels;
                     let highest_step = levels.keys().next_back().copied().unwrap_or(0);
                     for (step, entries) in levels.iter().rev() {
@@ -667,7 +726,8 @@ impl Crafting {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 if indent > 0.0 { ui.add_space(indent); }
-                                self.check_item(ui, id, &format!("{name}   × {quantity}"));
+                                let remaining = self.checklist.remaining_levels.get(step).and_then(|entries| entries.get(id)).copied().unwrap_or(*quantity);
+                                self.check_item(ui, &calculation, id, &crate::format::remaining_quantity(&name, remaining, *quantity), remaining, *quantity);
                             });
                         }
                     }
@@ -676,7 +736,7 @@ impl Crafting {
                 else if clear.clicked() { self.confirm_clear_checklist = true; }
                 } else {
                     for node in nodes {
-                        crate::ui_polish::card(ui, |ui| { self.tree(ui, node, node.id.clone(), true); });
+                        crate::ui_polish::card(ui, |ui| { self.tree(ui, &calculation, node, node.id.clone(), true, false); });
                     }
                 }
             });
@@ -691,7 +751,7 @@ impl Crafting {
                 Some(true) => {
                     self.confirm_reset = false;
                     self.plan = Plan::default();
-                    self.checklist.refresh(&self.catalog, &self.plan);
+                    self.checklist = Default::default();
                 }
                 Some(false) => self.confirm_reset = false,
                 None => {}
@@ -707,7 +767,7 @@ impl Crafting {
                 Some(true) => {
                     self.confirm_clear_checklist = false;
                     self.plan.gathered.clear();
-                    self.checklist.refresh(&self.catalog, &self.plan);
+                    self.checklist = Default::default();
                 }
                 Some(false) => self.confirm_clear_checklist = false,
                 None => {}
@@ -811,16 +871,24 @@ mod tests {
         let mut app = Crafting::new(root.clone(), root.join("state"));
         app.plan.selected.insert("made".into(), 1);
         let node = app.catalog.expand("made", 1).unwrap();
+        let calculation = Arc::new(cache::Calculation {
+            nodes: Vec::new(),
+            levels: Default::default(),
+        });
         let ctx = egui::Context::default();
         let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.tree(ui, &node, "made".into(), true));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.tree(ui, &calculation, &node, "made".into(), true, false)
+            });
         });
         assert!(app.icons.was_requested(&root, &icon('b')));
         assert!(!app.icons.was_requested(&root, &icon('a')));
         app.icons.clear();
         app.show_icons = false;
         let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.tree(ui, &node, "made".into(), true));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.tree(ui, &calculation, &node, "made".into(), true, false)
+            });
         });
         assert!(app.icons.is_empty());
         std::fs::remove_dir_all(root).unwrap();
@@ -834,9 +902,15 @@ mod tests {
         std::fs::write(root.join("recipes.json"),serde_json::json!([{"id":"raw","tech_type":"Raw","name":"Raw","category":"Materials","icon":icon}]).to_string()).unwrap();
         let mut app = Crafting::new(root.clone(), root.join("state"));
         let item = app.catalog.items["raw"].clone();
+        let calculation = Arc::new(cache::Calculation {
+            nodes: Vec::new(),
+            levels: Default::default(),
+        });
         let ctx = egui::Context::default();
         let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.check_item(ui, "raw", "Raw"));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.check_item(ui, &calculation, "raw", "Raw", 1, 1)
+            });
         });
         assert!(app.icons.is_empty());
         let _ = ctx.run(Default::default(), |ctx| {

@@ -24,7 +24,7 @@ fn remove_button(ui: &mut egui::Ui) -> bool {
 }
 
 use crate::base_planner_rules::{self as rules, Attachment, Piece, Placement};
-use crate::crafting_model::{Catalog, Node, Plan as MaterialPlan};
+use crate::crafting_model::{Catalog, Checklist, Node, Plan as MaterialPlan};
 use crate::map3d::planner::{Instance, View};
 use eframe::{egui, glow};
 use egui::{Color32, RichText};
@@ -982,13 +982,11 @@ impl Planner {
             selected: self.material_selected.clone(),
             gathered: (*self.plan.gathered).clone(),
         };
-        self.material_checklist
-            .borrow_mut()
-            .refresh(&self.catalog, &plan);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.material_steps, false, "Hierarchy");
             ui.selectable_value(&mut self.material_steps, true, "Steps");
         });
+        ui.weak("Checking an item deducts only the ingredients it needs; shared ingredients keep the count other pieces still need.");
         let calculation =
             match self
                 .material_calculation
@@ -1000,6 +998,9 @@ impl Planner {
                     return;
                 }
             };
+        self.material_checklist
+            .borrow_mut()
+            .refresh(&self.catalog, &calculation, &plan.gathered);
         let nodes = &calculation.nodes;
         if nodes.is_empty() {
             crate::ui_polish::empty_state(ui, "No base pieces.");
@@ -1011,13 +1012,21 @@ impl Planner {
                 for (id, count) in items {
                     ui.horizontal(|ui| {
                         ui.add_space((highest - level) as f32 * 12.);
-                        self.material_check(ui, &mut plan, id, *count);
+                        let remaining = self
+                            .material_checklist
+                            .borrow()
+                            .remaining_levels
+                            .get(level)
+                            .and_then(|entries| entries.get(id))
+                            .copied()
+                            .unwrap_or(*count);
+                        self.material_check(ui, &calculation, &mut plan, id, remaining, *count);
                     });
                 }
             }
         } else {
             for (i, node) in nodes.iter().enumerate() {
-                self.material_tree(ui, &mut plan, node, &i.to_string());
+                self.material_tree(ui, &calculation, &mut plan, node, &i.to_string(), false);
             }
         }
         if *self.plan.gathered != plan.gathered {
@@ -1025,27 +1034,65 @@ impl Planner {
             self.dirty = true;
         }
     }
-    fn material_check(&self, ui: &mut egui::Ui, plan: &mut MaterialPlan, id: &str, count: u64) {
-        let mut checked = self.material_checklist.borrow().checked.contains(id);
+    /// One material checklist row, with the same top-down deduction
+    /// semantics as the crafting screen: checked and struck through only
+    /// at zero remaining, and toggling only this item's own mark.
+    fn material_check(
+        &self,
+        ui: &mut egui::Ui,
+        calculation: &Arc<crate::crafting_model_cache::Calculation>,
+        plan: &mut MaterialPlan,
+        id: &str,
+        remaining: u64,
+        total: u64,
+    ) {
+        let explicit = plan.gathered.contains(id);
+        let mut checked = total > 0 && remaining == 0;
         let name = self
             .catalog
             .items
             .get(id)
             .map(|p| p.name.as_str())
             .unwrap_or(id);
+        let text = RichText::new(crate::format::remaining_quantity(name, remaining, total)).color(
+            if checked {
+                crate::ui_polish::MUTED
+            } else {
+                ui.visuals().text_color()
+            },
+        );
+        let text = if checked { text.strikethrough() } else { text };
         if ui
-            .checkbox(&mut checked, crate::format::quantity(name, count))
+            .checkbox(&mut checked, text)
+            .on_hover_text(crate::format::checkoff_hover(
+                explicit,
+                total > 0 && remaining == 0,
+            ))
             .changed()
         {
-            self.catalog.set_checked(plan, id, checked);
-            self.material_checklist
-                .borrow_mut()
-                .refresh(&self.catalog, plan);
+            plan.set_checked(id, checked);
+            self.material_checklist.borrow_mut().refresh(
+                &self.catalog,
+                calculation,
+                &plan.gathered,
+            );
         }
     }
-    fn material_tree(&self, ui: &mut egui::Ui, plan: &mut MaterialPlan, node: &Node, path: &str) {
+    fn material_tree(
+        &self,
+        ui: &mut egui::Ui,
+        calculation: &Arc<crate::crafting_model_cache::Calculation>,
+        plan: &mut MaterialPlan,
+        node: &Node,
+        path: &str,
+        ancestor_covered: bool,
+    ) {
+        // Deducted only when this occurrence or an ancestor in this
+        // branch is checked; shared ingredients keep other branches' counts.
+        let covered = Checklist::occurrence_covered(&node.id, &plan.gathered, ancestor_covered);
+        let remaining = if covered { 0 } else { node.quantity };
         if node.children.is_empty() {
-            self.material_check(ui, plan, &node.id, node.quantity);
+            self.material_check(ui, calculation, plan, &node.id, remaining, node.quantity);
             return;
         }
         let state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -1055,11 +1102,18 @@ impl Planner {
         );
         state
             .show_header(ui, |ui| {
-                self.material_check(ui, plan, &node.id, node.quantity)
+                self.material_check(ui, calculation, plan, &node.id, remaining, node.quantity)
             })
             .body(|ui| {
                 for (i, child) in node.children.iter().enumerate() {
-                    self.material_tree(ui, plan, child, &format!("{path}/{i}"));
+                    self.material_tree(
+                        ui,
+                        calculation,
+                        plan,
+                        child,
+                        &format!("{path}/{i}"),
+                        covered,
+                    );
                 }
             });
     }
