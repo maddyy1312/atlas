@@ -157,11 +157,13 @@ impl SidebarWidths {
         self.min..=self.max
     }
 }
-pub const NAV_SIDEBAR: SidebarWidths = SidebarWidths {
-    default: 210.0,
-    min: 190.0,
-    max: 280.0,
-};
+/// The Tools navigation sidebar is fixed-width, not resizable: its
+/// ten short entries never need a wider panel. 192 keeps the same
+/// usable text width the old 210 default had once the nested
+/// resizable-section scrollbar inset is gone, so the longest entry
+/// ("Base locations") still fits on one line at the default text
+/// size; larger text truncates with hover recovery, as list rows do.
+pub const NAV_SIDEBAR_WIDTH: f32 = 192.0;
 pub const LIST_SIDEBAR: SidebarWidths = SidebarWidths {
     default: 320.0,
     // 240 keeps the Base Planning drag-to-narrow behaviour at large text.

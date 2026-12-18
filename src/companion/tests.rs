@@ -235,3 +235,152 @@ fn all_tool_views_render_and_empty_data_has_an_import_action() {
     ));
     std::fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn tools_sidebar_is_fixed_width_and_entries_fit() {
+    fn draw(d: &mut Dashboard, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(1400., 950.),
+                )),
+                time: Some(ctx.input(|i| i.time) + 1. / 60.),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                d.sidebar(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label("central");
+                });
+            },
+        )
+    }
+    fn panel_width(ctx: &egui::Context) -> f32 {
+        egui::containers::panel::PanelState::load(ctx, egui::Id::new("planning_navigation"))
+            .unwrap()
+            .rect
+            .width()
+    }
+    fn drag(d: &mut Dashboard, ctx: &egui::Context, from: Pos2, to: Pos2) {
+        draw(d, ctx, vec![egui::Event::PointerMoved(from)]);
+        draw(
+            d,
+            ctx,
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        draw(d, ctx, vec![egui::Event::PointerMoved(to)]);
+        draw(
+            d,
+            ctx,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        draw(d, ctx, vec![]);
+    }
+    for size in [18.0_f32, 26.0] {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        crate::apply_atlas_theme(&ctx, size);
+        // A width dragged out under the old resizable panel must be
+        // ignored, not restored.
+        ctx.data_mut(|data| {
+            data.insert_persisted(
+                egui::Id::new("planning_navigation"),
+                egui::containers::panel::PanelState {
+                    rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(280., 950.)),
+                },
+            );
+        });
+        let mut d = Dashboard::default();
+        draw(&mut d, &ctx, vec![]);
+        draw(&mut d, &ctx, vec![]);
+        assert_eq!(
+            panel_width(&ctx),
+            crate::ui_polish::NAV_SIDEBAR_WIDTH,
+            "stored width restored at {size}pt"
+        );
+        // Dragging the right edge either way changes nothing.
+        let edge = Pos2::new(crate::ui_polish::NAV_SIDEBAR_WIDTH, 200.);
+        drag(&mut d, &ctx, edge, Pos2::new(280., 200.));
+        assert_eq!(panel_width(&ctx), crate::ui_polish::NAV_SIDEBAR_WIDTH);
+        drag(&mut d, &ctx, edge, Pos2::new(140., 200.));
+        assert_eq!(panel_width(&ctx), crate::ui_polish::NAV_SIDEBAR_WIDTH);
+        // Every group and entry is present on one line inside the
+        // panel. Nothing truncates at the default size (no ellipsis
+        // glyph); at the largest size rows truncate to one line
+        // instead of wrapping as they used to.
+        let out = draw(&mut d, &ctx, vec![]);
+        let mut bottom = 0.0_f32;
+        for title in [
+            "Plan",
+            "Discover",
+            "Library",
+            "Food",
+            "Garden",
+            "Base locations",
+            "Blueprints",
+            "Reactor fuel",
+            "Completion",
+            "Progression",
+            "Renewables",
+            "Saved bases",
+            "Base sharing",
+        ] {
+            let (pos, galley_size, truncated) = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == title => Some((
+                        t.pos,
+                        t.galley.size(),
+                        t.galley
+                            .rows
+                            .iter()
+                            .flat_map(|row| row.glyphs.iter())
+                            .any(|glyph| glyph.chr == '\u{2026}'),
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {title} at {size}pt"));
+            assert!(
+                galley_size.y <= size * 1.3,
+                "{title} wrapped at {size}pt: {galley_size:?}"
+            );
+            assert!(
+                pos.x + galley_size.x <= crate::ui_polish::NAV_SIDEBAR_WIDTH,
+                "{title} escapes the panel at {size}pt"
+            );
+            assert!(
+                size > 18.0 || !truncated,
+                "{title} truncated at the default size"
+            );
+            bottom = bottom.max(pos.y + galley_size.y);
+        }
+        if size == 18.0 {
+            // Slimmer than the old 32pt-scaled rows in resizable
+            // sections, which ended near y=572 at this size.
+            assert!(bottom < 440., "nav still clunky: ends at {bottom}");
+            // The selected entry (Food by default) keeps its fill.
+            let food = position(&out, "Food");
+            assert!(
+                out.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Rect(r) => {
+                        r.fill == crate::ui_polish::SELECTED_FILL && r.rect.contains(food)
+                    }
+                    _ => false,
+                }),
+                "selected entry has no selection fill"
+            );
+        }
+    }
+}

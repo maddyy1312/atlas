@@ -164,59 +164,52 @@ impl Dashboard {
         self.status = Some(message);
     }
     pub fn sidebar(&mut self, ctx: &egui::Context) {
+        // Fixed width: `exact_width` clamps any panel width stored by
+        // older builds, so a previously dragged width is ignored
+        // rather than restored. The groups are plain collapsing
+        // headers (as in Events), not height-resizable sections with
+        // their own nested scrollbars and drag dividers; any stored
+        // section heights are simply unread.
         egui::SidePanel::left("planning_navigation")
-            .default_width(crate::ui_polish::NAV_SIDEBAR.default)
-            .width_range(crate::ui_polish::NAV_SIDEBAR.range())
-            .resizable(true)
+            .exact_width(crate::ui_polish::NAV_SIDEBAR_WIDTH)
+            .resizable(false)
             .show(ctx, |ui| {
                 crate::ui_polish::sidebar_scroll_pill(ui, "planning-navigation", false, |ui| {
-                    for title in ["Plan", "Discover", "Library"] {
-                        crate::ui_polish::resizable_section_state(
-                            ui,
-                            &format!("tools-nav-{title}"),
-                            title,
-                            crate::ui_polish::SECTION_HEIGHT_MD,
-                            crate::ui_polish::SECTION_MIN_HEIGHT,
-                            true,
-                            None,
-                            |ui| {
-                                for view in [
-                                    View::Food,
-                                    View::Garden,
-                                    View::Sites,
-                                    View::Blueprints,
-                                    View::Fuel,
-                                    View::Completion,
-                                    View::Timeline,
-                                    View::Resources,
-                                    View::SaveBases,
-                                    View::Sharing,
-                                ] {
-                                    let group = match view {
-                                        View::Food
-                                        | View::Garden
-                                        | View::Sites
-                                        | View::Blueprints
-                                        | View::Fuel => "Plan",
-                                        View::Completion | View::Timeline | View::Resources => {
-                                            "Discover"
-                                        }
-                                        _ => "Library",
-                                    };
-                                    if group == title
-                                        && ui
-                                            .add_sized(
-                                                [
-                                                    ui.available_width(),
-                                                    crate::ui_polish::scaled_height(ui, 32.),
-                                                ],
-                                                egui::Button::selectable(
-                                                    self.view == view,
-                                                    view.title(),
-                                                )
-                                                .right_text(""),
-                                            )
-                                            .clicked()
+                    for (title, id, views) in [
+                        (
+                            "Plan",
+                            "tools-nav-Plan",
+                            &[
+                                View::Food,
+                                View::Garden,
+                                View::Sites,
+                                View::Blueprints,
+                                View::Fuel,
+                            ][..],
+                        ),
+                        (
+                            "Discover",
+                            "tools-nav-Discover",
+                            &[View::Completion, View::Timeline, View::Resources][..],
+                        ),
+                        (
+                            "Library",
+                            "tools-nav-Library",
+                            &[View::SaveBases, View::Sharing][..],
+                        ),
+                    ] {
+                        egui::CollapsingHeader::new(title)
+                            .id_salt(("resizable-section", id))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for &view in views {
+                                    if crate::ui_polish::selectable_row(
+                                        ui,
+                                        self.view == view,
+                                        view.title(),
+                                        view.title(),
+                                    )
+                                    .clicked()
                                         && self.view != view
                                     {
                                         self.selection_history
@@ -231,8 +224,7 @@ impl Dashboard {
                                         self.status = None;
                                     }
                                 }
-                            },
-                        );
+                            });
                     }
                 });
             });
