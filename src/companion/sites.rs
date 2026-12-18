@@ -412,125 +412,116 @@ impl Dashboard {
             "Within {:.0} m in all directions · expected totals · noon temperature estimate",
             comparison.radius
         ));
-        egui::ScrollArea::vertical()
-            .id_salt("site-comparison")
-            .show(ui, |ui| {
-                ui.columns(comparison.results.len().max(1), |cols| {
-                    for (col, result) in cols.iter_mut().zip(&comparison.results) {
-                        card(col, |ui| {
-                            ui.strong(&result.site.name);
-                            ui.colored_label(ACCENT, pretty(&result.biome));
-                            ui.label(format!("Depth {:.0} m", (-result.site.position[1]).max(0.)));
+        crate::ui_polish::central_scroll(ui, "site-comparison", |ui| {
+            ui.columns(comparison.results.len().max(1), |cols| {
+                for (col, result) in cols.iter_mut().zip(&comparison.results) {
+                    card(col, |ui| {
+                        ui.strong(&result.site.name);
+                        ui.colored_label(ACCENT, pretty(&result.biome));
+                        ui.label(format!("Depth {:.0} m", (-result.site.position[1]).max(0.)));
+                        ui.label(format!(
+                            "Water estimate {}",
+                            amount(result.temperature.map(|v| v as f64), "°C")
+                        ));
+                        ui.label(format!(
+                            "Solar depth factor {}",
+                            result
+                                .solar
+                                .map(|v| format!("{:.0}%", v * 100.))
+                                .unwrap_or_else(|| "—".into())
+                        ));
+                        ui.label(format!(
+                            "Nearest vent / geyser: {}",
+                            amount(result.nearest_heat.map(|v| v as f64), " m")
+                        ));
+                        ui.label(format!(
+                            "Nearest large wreck: {}",
+                            amount(result.nearest_wreck.map(|v| v as f64), " m")
+                        ));
+                        if result.travel.is_some() {
                             ui.label(format!(
-                                "Water estimate {}",
-                                amount(result.temperature.map(|v| v as f64), "°C")
+                                "From player (straight line): {}",
+                                amount(result.travel.map(|v| v as f64), " m")
                             ));
-                            ui.label(format!(
-                                "Solar depth factor {}",
-                                result
-                                    .solar
-                                    .map(|v| format!("{:.0}%", v * 100.))
-                                    .unwrap_or_else(|| "—".into())
-                            ));
-                            ui.label(format!(
-                                "Nearest vent / geyser: {}",
-                                amount(result.nearest_heat.map(|v| v as f64), " m")
-                            ));
-                            ui.label(format!(
-                                "Nearest large wreck: {}",
-                                amount(result.nearest_wreck.map(|v| v as f64), " m")
-                            ));
-                            if result.travel.is_some() {
-                                ui.label(format!(
-                                    "From player (straight line): {}",
-                                    amount(result.travel.map(|v| v as f64), " m")
-                                ));
-                            }
-                            badge(
-                                ui,
-                                match result.radiation {
-                                    Some(true) => "Inside saved radiation area",
-                                    Some(false) => "Outside saved radiation area",
-                                    None => "Radiation: no save reading",
-                                },
-                                if result.radiation == Some(true) {
-                                    RED
-                                } else {
-                                    MUTED
-                                },
-                            );
-                            if ui.small_button("View site").clicked() {
-                                *action = Some(Action::Map {
-                                    tech: None,
-                                    position: Some(result.site.position),
-                                })
-                            }
-                            ui.separator();
-                            ui.label(format!(
-                                "Expected objects: {}",
-                                floor_count(result.expected)
-                            ));
-                            ui.weak("Expected objects by type");
-                            radar(
-                                ui,
-                                result.groups,
-                                comparison
-                                    .results
-                                    .iter()
-                                    .flat_map(|s| s.groups)
-                                    .fold(1_f64, f64::max),
-                            );
-                            egui::CollapsingHeader::new("Nearby resources")
-                                .default_open(true)
-                                .id_salt(("site-resources", &result.site.name))
-                                .show(ui, |ui| {
-                                    for (tech, name, count, drops) in &result.resources {
-                                        let heading = format!("{name} × {}", floor_count(*count));
-                                        if drops.is_empty() {
-                                            if ui.small_button(&heading).clicked() {
-                                                *action = Some(Action::Map {
-                                                    tech: Some(tech.clone()),
-                                                    position: Some(result.site.position),
-                                                });
-                                            }
-                                        } else {
-                                            egui::CollapsingHeader::new(heading)
-                                                .id_salt((
-                                                    "resource-yield",
-                                                    &result.site.name,
-                                                    tech,
-                                                ))
-                                                .default_open(true)
-                                                .show(ui, |ui| {
-                                                    if ui.small_button("Find on map").clicked() {
-                                                        *action = Some(Action::Map {
-                                                            tech: Some(tech.clone()),
-                                                            position: Some(result.site.position),
-                                                        });
-                                                    }
-                                                    for (_, name, count) in drops {
-                                                        ui.colored_label(
-                                                            ACCENT,
-                                                            format!(
-                                                                "{name} × {}",
-                                                                floor_count(*count)
-                                                            ),
-                                                        );
-                                                    }
-                                                });
+                        }
+                        badge(
+                            ui,
+                            match result.radiation {
+                                Some(true) => "Inside saved radiation area",
+                                Some(false) => "Outside saved radiation area",
+                                None => "Radiation: no save reading",
+                            },
+                            if result.radiation == Some(true) {
+                                RED
+                            } else {
+                                MUTED
+                            },
+                        );
+                        if ui.small_button("View site").clicked() {
+                            *action = Some(Action::Map {
+                                tech: None,
+                                position: Some(result.site.position),
+                            })
+                        }
+                        ui.separator();
+                        ui.label(format!(
+                            "Expected objects: {}",
+                            floor_count(result.expected)
+                        ));
+                        ui.weak("Expected objects by type");
+                        radar(
+                            ui,
+                            result.groups,
+                            comparison
+                                .results
+                                .iter()
+                                .flat_map(|s| s.groups)
+                                .fold(1_f64, f64::max),
+                        );
+                        egui::CollapsingHeader::new("Nearby resources")
+                            .default_open(true)
+                            .id_salt(("site-resources", &result.site.name))
+                            .show(ui, |ui| {
+                                for (tech, name, count, drops) in &result.resources {
+                                    let heading = format!("{name} × {}", floor_count(*count));
+                                    if drops.is_empty() {
+                                        if ui.small_button(&heading).clicked() {
+                                            *action = Some(Action::Map {
+                                                tech: Some(tech.clone()),
+                                                position: Some(result.site.position),
+                                            });
                                         }
+                                    } else {
+                                        egui::CollapsingHeader::new(heading)
+                                            .id_salt(("resource-yield", &result.site.name, tech))
+                                            .default_open(true)
+                                            .show(ui, |ui| {
+                                                if ui.small_button("Find on map").clicked() {
+                                                    *action = Some(Action::Map {
+                                                        tech: Some(tech.clone()),
+                                                        position: Some(result.site.position),
+                                                    });
+                                                }
+                                                for (_, name, count) in drops {
+                                                    ui.colored_label(
+                                                        ACCENT,
+                                                        format!("{name} × {}", floor_count(*count)),
+                                                    );
+                                                }
+                                            });
                                     }
-                                    ui.separator();
-                                    ui.strong("Expected materials");
-                                    for (_, name, count) in &result.materials {
-                                        ui.label(format!("{name} × {}", floor_count(*count)));
-                                    }
-                                    ui.weak("Estimates, rounded down. Actual finds vary.");
-                                });
-                        });
-                    }
-                })
-            });
+                                }
+                                ui.separator();
+                                ui.strong("Expected materials");
+                                for (_, name, count) in &result.materials {
+                                    ui.label(format!("{name} × {}", floor_count(*count)));
+                                }
+                                ui.weak("Estimates, rounded down. Actual finds vary.");
+                            });
+                    });
+                }
+            })
+        });
     }
 }
 fn radar(ui: &mut egui::Ui, counts: [f64; 4], maximum: f64) {

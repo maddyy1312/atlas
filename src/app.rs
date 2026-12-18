@@ -523,7 +523,9 @@ impl DistributionApp {
             self.map3d.reload();
         }
     }
-    pub(crate) fn profile_toolbar(&mut self, ctx: &egui::Context) {
+    /// Map-import selector for the shared map toolbar row; returns the
+    /// chosen profile id for the caller to apply after the panel.
+    pub(crate) fn profile_toolbar_contents(&mut self, ui: &mut egui::Ui) -> String {
         // Scanning profile.json files every frame is wasteful; the list only
         // changes when imports complete (changed_data/profile_changed clear it).
         if self.map_choices.is_none() {
@@ -536,39 +538,56 @@ impl DistributionApp {
         }
         let choices = self.map_choices.clone().unwrap_or_default();
         let mut selected = self.selected_map_profile.clone();
-        egui::TopBottomPanel::top("map_import_selector").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
-                ui.add_space(4.);
-                ui.weak("Map import");
-                if selected == "legacy"
-                    && let Some(first) = choices.first()
-                {
-                    selected = first.id.clone();
-                }
-                let label = choices
-                    .iter()
-                    .find(|s| s.id == selected)
-                    .map(|s| s.label.as_str())
-                    .unwrap_or("No map imports");
-                egui::ComboBox::from_id_salt("selected_map_profile")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        for status in choices {
-                            ui.selectable_value(&mut selected, status.id, status.label);
-                        }
-                    });
-                if let Some(error) = &self.map_error {
-                    crate::ui_polish::error_label(ui, error);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Manage map imports").clicked() {
-                        self.screen = AppScreen::GameData;
+        {
+            ui.weak("Map import");
+            if selected == "legacy"
+                && let Some(first) = choices.first()
+            {
+                selected = first.id.clone();
+            }
+            let label = choices
+                .iter()
+                .find(|s| s.id == selected)
+                .map(|s| s.label.as_str())
+                .unwrap_or("No map imports");
+            egui::ComboBox::from_id_salt("selected_map_profile")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for status in choices {
+                        ui.selectable_value(&mut selected, status.id, status.label);
                     }
                 });
+            if let Some(error) = &self.map_error {
+                crate::ui_polish::error_label(ui, error);
+            }
+            if ui.button("Manage map imports").clicked() {
+                self.screen = AppScreen::GameData;
+            }
+        }
+        selected
+    }
+    /// One toolbar row for the map screens: map-import selector and
+    /// save snapshot controls together instead of stacked bars.
+    pub(crate) fn map_toolbar(&mut self, ctx: &egui::Context) {
+        let mut selected = None;
+        let mut manage_save = false;
+        egui::TopBottomPanel::top("map_toolbar").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
+                ui.add_space(4.);
+                selected = Some(self.profile_toolbar_contents(ui));
+                if self.saves.snapshot.is_some() {
+                    ui.separator();
+                    manage_save = self.saves.map_toolbar_contents(ui);
+                }
             });
         });
-        if selected != self.selected_map_profile {
+        if manage_save {
+            self.screen = AppScreen::Saves;
+        }
+        if let Some(selected) = selected
+            && selected != self.selected_map_profile
+        {
             self.select_profile(ctx, &selected);
         }
     }
@@ -621,9 +640,10 @@ impl DistributionApp {
         let mut restart = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             crate::ui_polish::sidebar_scroll(ui, "settings-scroll", |ui| {
-            ui.heading("Settings");
+            ui.set_max_width(ui.available_width().min(crate::ui_polish::READING_MAX_WIDTH));
+            crate::ui_polish::page_header(ui, "Settings");
             crate::ui_polish::resizable_section_state(
-                ui, "settings-mcp", "AI control (MCP)", 200., 70., false, None, |ui| {
+                ui, "settings-mcp", "AI control (MCP)", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui| {
                 let mut changed = ui.checkbox(&mut self.ai_control.enabled, "Enable local AI control").changed();
                 changed |= ui.add_enabled(self.ai_control.enabled, egui::Checkbox::new(&mut self.ai_control.allow_changes, "Allow changes to plans, markers, settings and imports")).changed();
                 if changed { self.ai_control.save(); }
@@ -667,14 +687,14 @@ impl DistributionApp {
             ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
             ui.add_space(crate::ui_polish::SPACE_LG);
             crate::ui_polish::resizable_section_state(
-                ui, "settings-about", "About and licenses", 140., 60., false, None, |ui| {
+                ui, "settings-about", "About and licenses", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui| {
                 ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
                 ui.label("Unofficial software, not affiliated with Unknown Worlds Entertainment. No game content is bundled.");
                 ui.label("See LICENSE and THIRD-PARTY in the application resources.");
                 },
             );
             crate::ui_polish::resizable_section_state(
-                ui, "settings-unfinished", "Unfinished", 160., 60., true, None, |ui| {
+                ui, "settings-unfinished", "Unfinished", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
                     ui.label("Base Planning: large-room partitions are currently disabled.");
                     if game_profile::active() == game_profile::Game::Subnautica { ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
                     ui.checkbox(&mut self.unfinished.object_renders, "Object Renders"); }
@@ -871,7 +891,7 @@ impl eframe::App for DistributionApp {
             return;
         }
         if matches!(self.screen, AppScreen::Map | AppScreen::Map3d) {
-            self.profile_toolbar(ctx);
+            self.map_toolbar(ctx);
         }
         if let Some(atlas) = &mut self.atlas {
             self.display.apply(&mut atlas.names);
@@ -915,9 +935,6 @@ impl eframe::App for DistributionApp {
             }
             AppScreen::Settings => self.settings(ctx),
             AppScreen::Map3d => {
-                if self.saves.map_toolbar(ctx) {
-                    self.screen = AppScreen::Saves;
-                }
                 let import = if let Some(atlas) = &mut self.atlas {
                     atlas.marker_scale = self.marker_scale;
                     atlas.interface_shared(ctx, Some((&mut self.map3d, frame)))
@@ -960,9 +977,6 @@ impl eframe::App for DistributionApp {
             }
 
             AppScreen::Map => {
-                if self.saves.map_toolbar(ctx) {
-                    self.screen = AppScreen::Saves;
-                }
                 if let Some(atlas) = &mut self.atlas {
                     atlas.marker_scale = self.marker_scale;
                     atlas.interface_maps(ctx, None, Some((&mut self.map3d, frame)));

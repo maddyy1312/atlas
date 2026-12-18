@@ -161,8 +161,8 @@ impl Dashboard {
     }
     pub fn sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("planning_navigation")
-            .default_width(205.)
-            .width_range(175.0..=280.)
+            .default_width(crate::ui_polish::NAV_SIDEBAR.default)
+            .width_range(crate::ui_polish::NAV_SIDEBAR.range())
             .resizable(true)
             .show(ctx, |ui| {
                 crate::ui_polish::sidebar_scroll_pill(ui, "planning-navigation", false, |ui| {
@@ -171,8 +171,8 @@ impl Dashboard {
                             ui,
                             &format!("tools-nav-{title}"),
                             title,
-                            220.,
-                            70.,
+                            crate::ui_polish::SECTION_HEIGHT_MD,
+                            crate::ui_polish::SECTION_MIN_HEIGHT,
                             true,
                             None,
                             |ui| {
@@ -202,7 +202,10 @@ impl Dashboard {
                                     if group == title
                                         && ui
                                             .add_sized(
-                                                [ui.available_width(), 32.],
+                                                [
+                                                    ui.available_width(),
+                                                    crate::ui_polish::scaled_height(ui, 32.),
+                                                ],
                                                 egui::Button::selectable(
                                                     self.view == view,
                                                     view.title(),
@@ -260,9 +263,7 @@ impl Dashboard {
         self.poll_picker();
         self.poll_sites();
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(8.);
-            ui.heading(self.view.title());
-            ui.add_space(8.);
+            crate::ui_polish::page_header(ui, self.view.title());
             if let Some(status) = &self.status {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(MUTED, status);
@@ -360,12 +361,21 @@ impl Dashboard {
             })
             .collect();
         ui.weak(format!("{} records", rows.len()));
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        crate::ui_polish::central_scroll(ui, "resources-list", |ui| {
             for r in rows {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         self.item_icon(ui, data, root, &r.tech, &r.category);
-                        ui.strong(&r.name);
+                        let reserved = crate::ui_polish::text_width(ui, &pretty(&r.category))
+                            + crate::ui_polish::BADGE_HORIZONTAL_PADDING
+                            + crate::ui_polish::small_button_width(ui, "Find on map")
+                            + ui.spacing().item_spacing.x * 2.0;
+                        crate::ui_polish::truncated_label(
+                            ui,
+                            (ui.available_width() - reserved).max(60.0),
+                            egui::RichText::new(&r.name).strong(),
+                            &r.name,
+                        );
                         badge(
                             ui,
                             &pretty(&r.category),

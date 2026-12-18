@@ -231,12 +231,17 @@ impl Library {
 
 /// Draw icons with lines so they work without platform-dependent emoji fonts.
 fn plan_icon(ui: &mut egui::Ui, trash: bool) -> egui::Response {
-    let response = ui.add_sized([22., 22.], egui::Button::new(""));
+    let size = crate::ui_polish::row_height(ui);
+    let response = ui.add_sized([size, size], egui::Button::new(""));
     let c = response.rect.center();
     let stroke = egui::Stroke::new(1.4_f32, ui.visuals().text_color());
     let line = |a: [f32; 2], b: [f32; 2]| {
+        let scale = size / 22.0;
         ui.painter().line_segment(
-            [c + egui::vec2(a[0], a[1]), c + egui::vec2(b[0], b[1])],
+            [
+                c + egui::vec2(a[0] * scale, a[1] * scale),
+                c + egui::vec2(b[0] * scale, b[1] * scale),
+            ],
             stroke,
         );
     };
@@ -401,10 +406,11 @@ impl Planner {
                     }
                 });
                 ui.weak(self.library.folder.display().to_string());
-                egui::ScrollArea::vertical()
-                    .id_salt("saved-base-plans")
-                    .max_height(180.)
-                    .show(ui, |ui| {
+                crate::ui_polish::bounded_list_scroll(
+                    ui,
+                    "saved-base-plans",
+                    Some(crate::ui_polish::scaled_height(ui, 180.)),
+                    |ui| {
                         for path in self.library.files.clone() {
                             ui.horizontal(|ui| {
                                 ui.with_layout(
@@ -432,8 +438,12 @@ impl Planner {
                                             path.file_stem().unwrap_or_default().to_string_lossy();
                                         if ui
                                             .add_sized(
-                                                [ui.available_width(), 20.],
+                                                [
+                                                    ui.available_width(),
+                                                    crate::ui_polish::row_height(ui),
+                                                ],
                                                 egui::Button::selectable(false, name.clone())
+                                                    .right_text("")
                                                     .truncate(),
                                             )
                                             .on_hover_text(name.as_ref())
@@ -446,7 +456,8 @@ impl Planner {
                                 );
                             });
                         }
-                    });
+                    },
+                );
                 if let Some(status) = &self.library.status {
                     ui.label(status);
                 }

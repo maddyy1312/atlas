@@ -123,6 +123,169 @@ pub fn diagram_font(ui: &egui::Ui, fraction: f32) -> egui::FontId {
     egui::FontId::proportional((body * fraction).max(8.))
 }
 
+// ---- Layout tokens (items 21/33/35) -------------------------------------
+/// Fixed inset above every page heading; `page_header` adds the same
+/// space below it. Workspace screens (Map/Base canvas) have no heading.
+pub const PAGE_TOP_INSET: f32 = 8.0;
+/// Reading/form screens cap at this width instead of stretching full
+/// window; workspace screens (Map, Base, Crafting plan) stay full width.
+pub const READING_MAX_WIDTH: f32 = 1040.0;
+/// Width kept clear at the right edge of a scroll viewport so rows are
+/// never underneath the floating scrollbar.
+pub const SCROLLBAR_INSET: f32 = 14.0;
+/// Section auto-fit caps. Sections shrink to content below the cap, so
+/// these only bound how much a long section shows before scrolling.
+pub const SECTION_HEIGHT_SM: f32 = 180.0;
+pub const SECTION_HEIGHT_MD: f32 = 280.0;
+pub const SECTION_HEIGHT_LG: f32 = 420.0;
+pub const SECTION_HEIGHT_XL: f32 = 560.0;
+pub const SECTION_MIN_HEIGHT: f32 = 70.0;
+/// One list/detail split for Tools sub-views (was 29% vs 32%).
+pub const LIST_SPLIT_FRACTION: f32 = 0.32;
+
+/// Sidebar width system: navigation, list and inspector panels.
+#[derive(Clone, Copy)]
+pub struct SidebarWidths {
+    pub default: f32,
+    pub min: f32,
+    pub max: f32,
+}
+impl SidebarWidths {
+    pub fn range(self) -> std::ops::RangeInclusive<f32> {
+        self.min..=self.max
+    }
+}
+pub const NAV_SIDEBAR: SidebarWidths = SidebarWidths {
+    default: 210.0,
+    min: 190.0,
+    max: 280.0,
+};
+pub const LIST_SIDEBAR: SidebarWidths = SidebarWidths {
+    default: 320.0,
+    // 240 keeps the Base Planning drag-to-narrow behaviour at large text.
+    min: 240.0,
+    max: 520.0,
+};
+pub const INSPECTOR_SIDEBAR: SidebarWidths = SidebarWidths {
+    default: 340.0,
+    min: 270.0,
+    max: 540.0,
+};
+
+/// Height of one interactive text row at the current text size.
+/// Fixed pixel row heights clip at the 22–26pt settings, so rows derive
+/// from the body line height plus button padding (item 28).
+pub fn row_height(ui: &egui::Ui) -> f32 {
+    let line = ui
+        .painter()
+        .layout_no_wrap(
+            "Ag".to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            Color32::WHITE,
+        )
+        .size()
+        .y;
+    (line + ui.spacing().button_padding.y * 2.0 + 2.0).max(ui.spacing().interact_size.y)
+}
+
+/// Scale a height designed at the 14pt default text size to the current
+/// setting, for rows whose content is more than one line (cards, nav).
+pub fn scaled_height(ui: &egui::Ui, at_default_text: f32) -> f32 {
+    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    at_default_text * (body / 14.0).clamp(1.0, 26.0 / 14.0)
+}
+
+/// Width of a list pane in a list/detail split at the current width.
+pub fn list_split_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() * LIST_SPLIT_FRACTION).clamp(200.0, 350.0)
+}
+
+/// The one page-header pattern: fixed top inset, heading, fixed gap.
+pub fn page_header(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(PAGE_TOP_INSET);
+    ui.heading(title);
+    ui.add_space(PAGE_TOP_INSET);
+}
+
+/// Cap content at reading width, left-aligned (form/reading screens).
+pub fn reading_column<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let width = ui.available_width().min(READING_MAX_WIDTH);
+    let height = ui.available_height();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::top_down(egui::Align::Min),
+        content,
+    )
+    .inner
+}
+
+/// Centred empty state for a detail pane (the plain weak-line
+/// `empty_state` below is for list/section contexts) with nothing selected, instead
+/// of a lone weak label stranded at the top of a tall empty pane.
+pub fn empty_detail_state(ui: &mut egui::Ui, message: &str) {
+    let drop = (ui.available_height() * 0.35).clamp(24.0, 220.0);
+    ui.add_space(drop);
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(ui.available_width().min(480.0));
+        ui.add(egui::Label::new(RichText::new(message).weak()).wrap());
+    });
+}
+
+/// Measured width of a normal button showing `text` (never wraps).
+pub fn button_width(ui: &egui::Ui, text: &str) -> f32 {
+    text_width(ui, text) + ui.spacing().button_padding.x * 2.0 + 2.0
+}
+
+/// Measured width of a small button showing `text` (never wraps).
+/// Reserve this beside a truncating label instead of a fixed pixel
+/// allowance, which is how "Remove" wrapped as "Remo / ve".
+pub fn small_button_width(ui: &egui::Ui, text: &str) -> f32 {
+    let small = ui
+        .painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            Color32::WHITE,
+        )
+        .size()
+        .x;
+    small + ui.spacing().button_padding.x * 2.0 + 2.0
+}
+
+/// A full-width selectable row that truncates to one line and recovers
+/// the full text on hover (item 30).
+pub fn selectable_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: impl Into<egui::WidgetText>,
+    full_text: &str,
+) -> egui::Response {
+    ui.add_sized(
+        [ui.available_width(), row_height(ui)],
+        egui::Button::selectable(selected, text)
+            .right_text("")
+            .truncate(),
+    )
+    .on_hover_text(full_text)
+}
+
+/// A path text field that flexes with the panel: it takes the width
+/// left after `reserved` (measured buttons beside it), bounded so it
+/// neither collapses nor stretches across a wide window (item 37).
+pub fn path_field(
+    ui: &mut egui::Ui,
+    path: &mut String,
+    reserved: f32,
+    hint: Option<&str>,
+) -> egui::Response {
+    let width = (ui.available_width() - reserved).clamp(80.0, 720.0);
+    let mut edit = egui::TextEdit::singleline(path).desired_width(width);
+    if let Some(hint) = hint {
+        edit = edit.hint_text(RichText::new(hint).color(MUTED));
+    }
+    ui.add(edit)
+}
+
 // ------------------------------------------------------------------ card
 fn card_frame<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
@@ -216,7 +379,8 @@ pub fn empty_state(ui: &mut egui::Ui, text: impl Into<RichText>) -> egui::Respon
 /// the spinner never paints over the text.
 pub fn loading_row(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
     ui.horizontal(|ui| {
-        ui.add_sized([SPINNER_SIZE, SPINNER_SIZE], egui::Spinner::new());
+        let size = row_height(ui).max(SPINNER_SIZE);
+        ui.add_sized([size, size], egui::Spinner::new());
         ui.label(text);
     });
 }
@@ -251,7 +415,7 @@ pub fn selectable_frame<R>(
 pub fn stat(ui: &mut egui::Ui, label: &str, value: impl Into<String>, color: Color32) {
     let value = value.into();
     let width = ui.available_width();
-    let height = ui.spacing().interact_size.y;
+    let height = row_height(ui);
     let gap = ROW_GAP;
     // Value is measured and shown in full; the label takes whatever is
     // left and only truncates when genuinely out of room. (A fixed 45/55
@@ -337,7 +501,11 @@ pub fn paint_truncated(ui: &egui::Ui, rect: egui::Rect, text: RichText, right: b
     let job = egui::WidgetText::from(text).into_layout_job(
         ui.style(),
         egui::FontSelection::Style(egui::TextStyle::Body),
-        egui::Align::Center,
+        if right {
+            egui::Align::Max
+        } else {
+            egui::Align::Min
+        },
     );
     let mut job = (*job).clone();
     job.wrap.max_width = rect.width().max(0.);
@@ -354,6 +522,23 @@ pub fn paint_truncated(ui: &egui::Ui, rect: egui::Rect, text: RichText, right: b
 }
 
 // -------------------------------------------------------------- progress row
+/// One-line label in an exact-width slot, left-aligned, truncating
+/// with the full text on hover. (A sized egui Label centres its text
+/// in the slot, which stranded row titles mid-panel.)
+pub fn truncated_label(
+    ui: &mut egui::Ui,
+    width: f32,
+    text: RichText,
+    full_text: &str,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width.max(0.0), row_height(ui)),
+        egui::Sense::hover(),
+    );
+    paint_truncated(ui, rect, text, false);
+    response.on_hover_text(full_text)
+}
+
 /// Label, progress bar and status text on one row with exact rects.
 ///
 /// Percentage/status text sits outside the bar, never inside it: egui
@@ -380,7 +565,7 @@ pub fn bar_row_fill(
     fill: Option<Color32>,
 ) {
     let width = ui.available_width();
-    let height = bar_height.max(ui.spacing().interact_size.y);
+    let height = bar_height.max(row_height(ui));
     let gap = ROW_GAP;
     let status_width = (text_width(ui, status) + 2.).min(width * 0.4);
     let label_width = label.map_or(0., |_| {
@@ -545,12 +730,15 @@ pub fn sidebar_scroll_pill<R>(
             // instead of widening the scroll content frame by frame.
             // Full width: separators and bars span the whole column;
             // the floating scrollbar overlays the right edge.
-            ui.set_width(width.max(24.));
-            ui.set_max_width(width.max(24.));
+            // Keep rows clear of the floating scrollbar at the right
+            // edge instead of letting it overlay (and clip) them.
+            let content_width = (width - SCROLLBAR_INSET).max(24.);
+            ui.set_width(content_width);
+            ui.set_max_width(content_width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            ui.spacing_mut().text_edit_width = (width - 24.).max(24.);
+            ui.spacing_mut().text_edit_width = (content_width - 8.).max(24.);
             ui.spacing_mut().slider_width =
-                (width - 150.).clamp(SLIDER_MIN_WIDTH, SLIDER_MAX_WIDTH);
+                (content_width - 150.).clamp(SLIDER_MIN_WIDTH, SLIDER_MAX_WIDTH);
             let result = content(ui);
             if pill_overlaps {
                 // The floating game switcher overlays the bottom-right;
@@ -574,14 +762,51 @@ pub fn bounded_list_scroll<R>(
     max_height: Option<f32>,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let viewport_width = ui.available_width();
     let mut area = egui::ScrollArea::both()
         .id_salt(id)
         .auto_shrink([false, false])
-        .max_width(ui.available_width());
+        .max_width(viewport_width);
     if let Some(max_height) = max_height {
         area = area.max_height(max_height);
     }
-    area.show(ui, content).inner
+    area.show(ui, |ui| {
+        let width = (viewport_width - SCROLLBAR_INSET).max(24.);
+        ui.set_width(width);
+        ui.set_max_width(width);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        content(ui)
+    })
+    .inner
+}
+
+/// Bounded scroll for a central (bottom-right) pane: content width is
+/// pinned clear of the scrollbar and the last rows can scroll clear of
+/// the floating game switcher pill (item 16). Left panels use
+/// `sidebar_scroll_pill(.., false, ..)` and get no clearance gap.
+pub fn central_scroll<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let width = ui.available_width();
+    let mut area = egui::ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .max_width(width);
+    if ui.available_height().is_finite() {
+        area = area.max_height(ui.available_height());
+    }
+    area.show(ui, |ui| {
+        let content_width = (width - SCROLLBAR_INSET).max(24.);
+        ui.set_width(content_width);
+        ui.set_max_width(content_width);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let result = content(ui);
+        ui.add_space(crate::game_profile::switcher_clearance());
+        result
+    })
+    .inner
 }
 
 /// A collapsible section whose body height the user can drag-resize.
@@ -700,8 +925,9 @@ pub fn resizable_section_enabled<R>(
                         .max_width(ui.available_width())
                         .max_height(shown_height)
                         .show(ui, |ui| {
-                            ui.set_width((ui.available_width() - 14.).max(24.));
-                            ui.set_max_width((ui.available_width() - 14.).max(24.));
+                            let width = (ui.available_width() - SCROLLBAR_INSET).max(24.);
+                            ui.set_width(width);
+                            ui.set_max_width(width);
                             content(ui)
                         });
                     body_height = output.inner_rect.height();
@@ -1056,7 +1282,7 @@ mod tests {
                 _ => None,
             })
             .fold(0f32, f32::max);
-        assert!(widest > 270., "widest line {widest}");
+        assert!(widest > 255., "widest line {widest}");
         // Last row sits near the top: no switcher-clearance gap below it
         // is not directly observable, but content must not be pushed
         // down by clearance padding.
@@ -1314,5 +1540,141 @@ mod tests {
                 .unwrap();
         }
         assert!(marker < 170., "old stored height pinned section: {marker}");
+    }
+
+    #[test]
+    fn rows_and_slider_fit_at_large_text() {
+        // 26pt is the largest user text setting; fixed-height rows and
+        // fixed-height rows and an unmeasured slider reserve clipped there (item 28).
+        let ctx = egui::Context::default();
+        crate::apply_atlas_theme(&ctx, 26.0);
+        let mut depth = 0f32;
+        let mut heights = (0f32, 0f32);
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 500.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::right("test-inspector")
+                        .exact_width(300.)
+                        .show(ctx, |ui| {
+                            sidebar_scroll(ui, "test-large", |ui| {
+                                heights.0 = row_height(ui);
+                                heights.1 = scaled_height(ui, 34.);
+                                slider(
+                                    ui,
+                                    egui::Slider::new(&mut depth, 0.0..=2000.0)
+                                        .text("Base depth")
+                                        .suffix(" m"),
+                                    "Base depth",
+                                    "2000 m",
+                                );
+                                // The Base Planning header-row shape:
+                                // truncating name + measured Remove.
+                                ui.horizontal(|ui| {
+                                    let remove = small_button_width(ui, "Remove");
+                                    let name_width = (ui.available_width()
+                                        - remove
+                                        - ui.spacing().item_spacing.x)
+                                        .max(40.);
+                                    ui.add_sized(
+                                        [name_width, row_height(ui)],
+                                        egui::Button::selectable(
+                                            false,
+                                            "Multipurpose room compartment",
+                                        )
+                                        .right_text("")
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        [remove, row_height(ui)],
+                                        egui::Button::new(
+                                            RichText::new("Remove").small().color(RED),
+                                        ),
+                                    );
+                                });
+                                selectable_row(
+                                    ui,
+                                    false,
+                                    "A very long encyclopedia entry name that must not wrap",
+                                    "A very long encyclopedia entry name that must not wrap",
+                                );
+                                stat(ui, "Total integrity", "12.34", GREEN);
+                            });
+                        });
+                },
+            ));
+        }
+        assert!(heights.0 > 30., "row height at 26pt: {}", heights.0);
+        assert!(heights.1 > 60., "scaled height at 26pt: {}", heights.1);
+        let output = output.unwrap();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                let right = text.pos.x + text.galley.size().x;
+                assert!(right <= 321., "{:?} extends to {right}", text.galley.text());
+                // No wrapped fragments of the Remove button.
+                assert_ne!(text.galley.text(), "Remo");
+                assert_ne!(text.galley.text(), "ve");
+            }
+        }
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Remove"
+        )));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains("Base depth")
+        )));
+    }
+
+    #[test]
+    fn page_header_reading_column_and_empty_state_layout() {
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        reading_column(ui, |ui| {
+                            page_header(ui, "Settings");
+                            ui.label("form row");
+                        });
+                    });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        let heading = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Settings" => Some(text.pos),
+                _ => None,
+            })
+            .unwrap();
+        // Fixed top inset (panel margin + PAGE_TOP_INSET), not flush.
+        assert!(heading.y >= PAGE_TOP_INSET, "heading at {}", heading.y);
+        let row = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "form row" => Some(text.pos),
+                _ => None,
+            })
+            .unwrap();
+        assert!(row.x < READING_MAX_WIDTH, "row escaped reading cap");
     }
 }

@@ -623,11 +623,13 @@ impl Setup {
             // label overflows narrow panels.
             if self.scripts.is_some() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let eta = self.eta_text();
                     ui.add(
-                        egui::Label::new(egui::RichText::new(self.eta_text()).weak())
+                        egui::Label::new(egui::RichText::new(&eta).weak())
                             .truncate()
                             .halign(egui::Align::Max),
-                    );
+                    )
+                    .on_hover_text(eta);
                 });
             }
         });
@@ -684,10 +686,9 @@ impl Setup {
             );
         } else if !pending.is_empty() {
             let names: Vec<_> = pending.iter().map(|(label, _, _)| label.as_str()).collect();
-            ui.add(
-                egui::Label::new(egui::RichText::new(format!("Next: {}", names.join(", "))).weak())
-                    .truncate(),
-            );
+            let next = format!("Next: {}", names.join(", "));
+            ui.add(egui::Label::new(egui::RichText::new(&next).weak()).truncate())
+                .on_hover_text(next);
         }
     }
     /// Spinner with its own reserved square so it can never paint over text.
@@ -752,7 +753,7 @@ impl Setup {
     /// Full-panel view while an import runs (or after it ends with a log):
     /// overall bar, step bars, current operation, then the log taking the rest.
     fn progress_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading(self.mode.title());
+        crate::ui_polish::page_header(ui, self.mode.title());
         if self.running {
             self.spinner_row(
                 ui,
@@ -791,7 +792,8 @@ impl Setup {
                 crate::ui_polish::BAR_HEIGHT,
             );
             if let Some(message) = self.logs.back() {
-                ui.add(egui::Label::new(message.as_str()).truncate());
+                ui.add(egui::Label::new(message.as_str()).truncate())
+                    .on_hover_text(message.as_str());
             }
             if ui
                 .add_enabled(!self.cancelling, egui::Button::new("Cancel import"))
@@ -876,15 +878,18 @@ impl Setup {
                 self.progress_view(ui, ctx);
                 return;
             }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading(self.mode.title());
+            crate::ui_polish::central_scroll(ui, "setup-options-scroll", |ui| {
+              crate::ui_polish::reading_column(ui, |ui| {
+                crate::ui_polish::page_header(ui, self.mode.title());
                 ui.label(self.mode.description());
                 ui.label("Atlas builds its maps from your installed game. No game data is included in the download.");
                 ui.separator();
                 ui.label(format!("{} installation", crate::game_profile::active().label()));
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width((ui.available_width() - 110.).clamp(120., 650.)).hint_text(egui::RichText::new("Game installation folder or game application").color(crate::ui_polish::MUTED)));
+                        let reserved = crate::ui_polish::button_width(ui, "Browse…")
+                            + ui.spacing().item_spacing.x;
+                        crate::ui_polish::path_field(ui, &mut self.game, reserved, Some("Game installation folder or game application"));
                         if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
                             thread::spawn(move || {let _=tx.send(Message::Folder(crate::dialogs::pick(crate::dialogs::Kind::GameFolder).ok().flatten()));ctx.request_repaint();});
@@ -898,7 +903,7 @@ impl Setup {
                             ui.label(heading);
                             for option in crate::map_imports::options().into_iter().filter(|o| o.source == source) {
                                 ui.horizontal(|ui| {
-                                    ui.add_sized([180f32.min(ui.available_width() * 0.4), 22.], egui::Label::new(&option.label).truncate());
+                                    crate::ui_polish::truncated_label(ui, 180f32.min(ui.available_width() * 0.4), egui::RichText::new(&option.label), &option.label);
                                     let mut mesh = self.setup_maps.contains(&option.id);
                                     if ui.checkbox(&mut mesh, "Mesh").changed() {
                                         if mesh { self.setup_maps.insert(option.id.clone()); }
@@ -992,6 +997,7 @@ impl Setup {
                 ui.label(egui::RichText::new(format!("Imported data folder: {}",crate::storage::data_dir().display())).small().weak());
                 ui.label(egui::RichText::new("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.").small().weak());
                 if !self.logs.is_empty() { self.log_ui(ui); }
+              });
             });
         });
     }

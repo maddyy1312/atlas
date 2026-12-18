@@ -295,6 +295,23 @@ fn tool_route(ui: &mut egui::Ui, nodes: &[(String, String)], color: Color32) {
         }
     }
 }
+/// Display name for a blueprint list row. Duplicate names (two
+/// "Battery charger" entries) get their unlock source in parentheses
+/// so the rows are distinguishable; unique names stay plain.
+fn blueprint_label(data: &Data, tech: &str, duplicate: bool) -> String {
+    let name = data.name(tech);
+    if !duplicate {
+        return name.to_owned();
+    }
+    let source = data
+        .blueprints
+        .get(tech)
+        .and_then(|routes| routes.iter().find(|route| !route.tech.is_empty()))
+        .map(|route| data.name(&route.tech).to_owned())
+        .unwrap_or_else(|| tech.to_owned());
+    format!("{name} ({source})")
+}
+
 impl Tools {
     pub fn ui(
         &mut self,
@@ -308,11 +325,13 @@ impl Tools {
         let data = reference.data;
         let mut action = None;
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(8.);
-            ui.heading(match page {
-                ToolPage::Blueprints => "Blueprints",
-                ToolPage::Fuel => "Reactor fuel",
-            });
+            crate::ui_polish::page_header(
+                ui,
+                match page {
+                    ToolPage::Blueprints => "Blueprints",
+                    ToolPage::Fuel => "Reactor fuel",
+                },
+            );
             if let Some(error) = &reference.error {
                 ui.collapsing("Planning data could not be refreshed", |ui| {
                     ui.label(error);
@@ -322,7 +341,6 @@ impl Tools {
                 crate::ui_polish::loading_row(ui, "Loading planning data…");
                 return;
             }
-            ui.add_space(10.);
             if data.schema_version == 0 {
                 ui.weak("Import planning rules from your installed game.");
                 if ui.button("Import planning rules").clicked() {
@@ -361,7 +379,7 @@ impl Tools {
             }
         });
         ui.add_space(12.);
-        let left = (ui.available_width() * 0.32).clamp(180., 350.);
+        let left = crate::ui_polish::list_split_width(ui);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(left, ui.available_height()),
@@ -369,43 +387,69 @@ impl Tools {
                 |ui| {
                     crate::ui_polish::search_field(ui, &mut self.search, "Search blueprints…");
                     ui.add_space(6.);
-                    let query = self.search.to_lowercase();
-                    egui::ScrollArea::vertical()
-                        .id_salt("blueprint-catalog")
-                        .show(ui, |ui| {
-                            for tech in all
-                                .iter()
-                                .filter(|t| data.name(t).to_lowercase().contains(&query))
+                    let query = self.search.trim().to_lowercase();
+                    let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
+                    for tech in &all {
+                        *name_counts
+                            .entry(data.name(tech).to_lowercase())
+                            .or_default() += 1;
+                    }
+                    crate::ui_polish::bounded_list_scroll(ui, "blueprint-catalog", None, |ui| {
+                        for tech in all.iter().filter(|t| {
+                            let duplicate = name_counts
+                                .get(&data.name(t).to_lowercase())
+                                .is_some_and(|count| *count > 1);
+                            blueprint_label(data, t, duplicate)
+                                .to_lowercase()
+                                .contains(&query)
+                                || t.to_lowercase().contains(&query)
+                        }) {
+                            let known = data.known(save, tech);
+                            let duplicate = name_counts
+                                .get(&data.name(tech).to_lowercase())
+                                .is_some_and(|count| *count > 1);
+                            let display = blueprint_label(data, tech, duplicate);
+                            let label = RichText::new(&display).color(if known {
+                                GREEN
+                            } else {
+                                ui.visuals().text_color()
+                            });
+                            if ui
+                                .add_sized(
+                                    [
+                                        ui.available_width(),
+                                        crate::ui_polish::scaled_height(ui, 34.),
+                                    ],
+                                    egui::Button::selectable(self.selected == **tech, label)
+                                        .right_text(if known { "Available" } else { "" })
+                                        .truncate(),
+                                )
+                                .on_hover_text(&display)
+                                .clicked()
                             {
-                                let known = data.known(save, tech);
-                                let label = RichText::new(data.name(tech)).color(if known {
-                                    GREEN
-                                } else {
-                                    ui.visuals().text_color()
-                                });
-                                if ui
-                                    .add_sized(
-                                        [left - 10., 34.],
-                                        egui::Button::selectable(self.selected == **tech, label)
-                                            .right_text(if known { "Available" } else { "" }),
-                                    )
-                                    .clicked()
-                                {
-                                    self.selected = (**tech).to_string();
-                                }
+                                self.selected = (**tech).to_string();
                             }
-                        });
+                        }
+                    });
                 },
             );
             ui.separator();
             ui.vertical(|ui| {
                 if self.selected.is_empty() {
-                    ui.weak("Select a blueprint");
+                    crate::ui_polish::empty_detail_state(ui, "Select a blueprint.");
                     return;
                 }
                 let known = data.known(save, &self.selected);
                 let routes = data.blueprints.get(&self.selected);
-                ui.heading(data.name(&self.selected));
+                let duplicate = all
+                    .iter()
+                    .filter(|tech| {
+                        data.name(tech)
+                            .eq_ignore_ascii_case(data.name(&self.selected))
+                    })
+                    .count()
+                    > 1;
+                ui.heading(blueprint_label(data, &self.selected, duplicate));
                 ui.colored_label(
                     if known { GREEN } else { GOLD },
                     if known {
@@ -450,11 +494,9 @@ impl Tools {
                         ui.add_space(10.);
                     }
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("blueprint-routes")
-                    .show(ui, |ui| {
-                        blueprint_ui(ui, data, save, &self.selected, &mut BTreeSet::new(), action);
-                    });
+                crate::ui_polish::central_scroll(ui, "blueprint-routes", |ui| {
+                    blueprint_ui(ui, data, save, &self.selected, &mut BTreeSet::new(), action);
+                });
             });
         });
     }
@@ -477,36 +519,39 @@ impl Tools {
         });
         ui.add_space(10.);
         let fuels = data.fuels.get(&self.fuel_kind);
-        let left = (ui.available_width() * 0.32).clamp(180., 350.);
+        let left = crate::ui_polish::list_split_width(ui);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(left, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.weak("Fuel · power per item");
-                    egui::ScrollArea::vertical()
-                        .id_salt("fuel-catalog")
-                        .show(ui, |ui| {
-                            if let Some(fuels) = fuels {
-                                let mut items: Vec<_> = fuels.iter().collect();
-                                items.sort_by(|a, b| b.1.total_cmp(a.1));
-                                for (tech, energy) in items {
-                                    if ui
-                                        .add_sized(
-                                            [left - 10., 38.],
-                                            egui::Button::selectable(
-                                                self.fuel == *tech,
-                                                data.name(tech),
-                                            )
-                                            .right_text(format!("{energy:.0} power")),
+                    crate::ui_polish::bounded_list_scroll(ui, "fuel-catalog", None, |ui| {
+                        if let Some(fuels) = fuels {
+                            let mut items: Vec<_> = fuels.iter().collect();
+                            items.sort_by(|a, b| b.1.total_cmp(a.1));
+                            for (tech, energy) in items {
+                                if ui
+                                    .add_sized(
+                                        [
+                                            ui.available_width(),
+                                            crate::ui_polish::scaled_height(ui, 38.),
+                                        ],
+                                        egui::Button::selectable(
+                                            self.fuel == *tech,
+                                            data.name(tech),
                                         )
-                                        .clicked()
-                                    {
-                                        self.fuel = tech.clone();
-                                    }
+                                        .right_text(format!("{energy:.0} power"))
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(data.name(tech))
+                                    .clicked()
+                                {
+                                    self.fuel = tech.clone();
                                 }
                             }
-                        });
+                        }
+                    });
                 },
             );
             ui.separator();
@@ -533,7 +578,7 @@ impl Tools {
                 ui.add_space(12.);
                 let Some(energy) = fuels.and_then(|f| f.get(&self.fuel)).filter(|v| **v > 0.)
                 else {
-                    ui.weak("Select a fuel");
+                    crate::ui_polish::empty_detail_state(ui, "Select a fuel.");
                     return;
                 };
                 ui.heading(data.name(&self.fuel));
@@ -830,8 +875,9 @@ impl MapTools {
                self.dirty = true;
                ui.close();
            }
-           egui::ScrollArea::vertical()
-               .max_height(320.)
+           egui::ScrollArea::both()
+               .auto_shrink([false, false])
+               .max_height(crate::ui_polish::scaled_height(ui, 320.))
                .show(ui, |ui| {
                    for (tech, name) in &targets {
                        if ui
@@ -1143,6 +1189,34 @@ impl PowerSimulation {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn duplicate_blueprint_names_show_unlock_source() {
+        let mut data = Data::default();
+        data.names
+            .insert("ChargerA".into(), "Battery charger".into());
+        data.names
+            .insert("ChargerB".into(), "Battery charger".into());
+        data.names
+            .insert("Fragment".into(), "Battery charger fragment".into());
+        data.blueprints.insert(
+            "ChargerA".into(),
+            vec![BlueprintRoute {
+                kind: "scan".into(),
+                tech: "Fragment".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(
+            blueprint_label(&data, "ChargerA", true),
+            "Battery charger (Battery charger fragment)"
+        );
+        // No route source: fall back to the tech id, still distinct.
+        assert_eq!(
+            blueprint_label(&data, "ChargerB", true),
+            "Battery charger (ChargerB)"
+        );
+        assert_eq!(blueprint_label(&data, "ChargerA", false), "Battery charger");
+    }
     #[test]
     fn scanner_targets_alphabetical_and_searchable() {
         let names = [

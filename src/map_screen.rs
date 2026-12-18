@@ -317,8 +317,11 @@ pub(crate) fn right_check(
     inspected: bool,
 ) -> (bool, bool) {
     ui.horizontal(|ui| {
-        let height = ui.spacing().interact_size.y;
-        let width = (ui.available_width() - height - ui.spacing().item_spacing.x).max(0.0);
+        let height = crate::ui_polish::row_height(ui);
+        // Checkbox sits just after the measured label instead of in a
+        // far-right column detached from short category names.
+        let width = crate::ui_polish::text_width(ui, label)
+            .min((ui.available_width() - height - ui.spacing().item_spacing.x).max(0.0));
         let (label_rect, label_response) =
             ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
         ui.painter().with_clip_rect(label_rect).text(
@@ -1148,8 +1151,8 @@ impl Atlas {
             ui,
             "map-type-filters",
             "Type filters",
-            280.,
-            80.,
+            crate::ui_polish::SECTION_HEIGHT_MD,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
             false,
             None,
             |ui| {
@@ -1236,10 +1239,11 @@ impl Atlas {
             })
             .collect();
         categories.sort_by_key(|(kind, _)| Kind::ALL.iter().position(|k| k == kind));
-        egui::ScrollArea::vertical()
-            .id_salt("biome_inventory")
-            .max_height(340.0)
-            .show(ui, |ui| {
+        crate::ui_polish::bounded_list_scroll(
+            ui,
+            "biome_inventory",
+            Some(crate::ui_polish::scaled_height(ui, 340.0)),
+            |ui| {
                 for (kind, rows) in categories {
                     if rows.is_empty() {
                         continue;
@@ -1247,7 +1251,8 @@ impl Atlas {
                     let ids = rows.iter().flat_map(|r| r.ids.iter().copied()).collect();
                     self.category_rows(ui, kind, &rows, &ids, "biome", kind != Kind::Other);
                 }
-            });
+            },
+        );
     }
     pub(crate) fn site_name(&self, site: &overlays::Site) -> String {
         if (self.names.show_techtype || self.names.show_techtype_id)

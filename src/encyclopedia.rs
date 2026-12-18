@@ -241,7 +241,7 @@ impl Encyclopedia {
         let mut import = false;
         if let Some(error) = &self.error {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("PDA Encyclopedia");
+                crate::ui_polish::page_header(ui, "PDA Encyclopedia");
                 ui.label(error);
                 ui.label("Import the encyclopedia from your installed Subnautica game to read entries and view their images.");
                 import = ui.button("Import encyclopedia…").clicked();
@@ -274,87 +274,94 @@ impl Encyclopedia {
         let previous_selection = self.selected;
         let matches = self.search_results(&query);
         egui::SidePanel::left("encyclopedia_sidebar")
-            .default_width(310.0)
-            .width_range(220.0..=480.0)
+            .default_width(crate::ui_polish::LIST_SIDEBAR.default)
+            .width_range(crate::ui_polish::LIST_SIDEBAR.range())
             .show(ctx, |ui| {
-                crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
-                // A one-frame override updates each header's own persistent state.
-                let mut panel_open = (query_changed && !query.is_empty()).then_some(true);
-                ui.horizontal(|ui| {
-                    if ui.small_button("Expand all").clicked() {
-                        all_keys(&self.tree, &mut self.open);
-                        panel_open = Some(true);
-                    }
-                    if ui.small_button("Collapse all").clicked() {
-                        self.open.clear();
-                        panel_open = Some(false);
-                    }
-                });
-                ui.checkbox(&mut self.show_unused, "Show unused entries");
-                ui.separator();
-                let pda_matches = &matches.pda;
-                let reference_matches = &matches.reference;
-                let max_height = (ui.available_height() * 0.6).max(100.0);
-                crate::ui_polish::resizable_section_state(
+                // Outer scroll so neither section is stranded off-panel
+                // in a short window; left panel gets no pill clearance.
+                crate::ui_polish::sidebar_scroll_pill(
                     ui,
-                    "encyclopedia-pda",
-                    "PDA Entries",
-                    max_height,
-                    100.,
-                    true,
-                    panel_open,
+                    "encyclopedia-sidebar-scroll",
+                    false,
                     |ui| {
-                        if !pda_matches.iter().any(|m| *m) {
-                            crate::ui_polish::empty_state(ui, "No matching PDA entries.");
-                        }
-                        tree_ui(
+                        crate::ui_polish::page_header(ui, "PDA Encyclopedia");
+                        crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
+                        // A one-frame override updates each header's own persistent state.
+                        let mut panel_open = (query_changed && !query.is_empty()).then_some(true);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Expand all").clicked() {
+                                all_keys(&self.tree, &mut self.open);
+                                panel_open = Some(true);
+                            }
+                            if ui.small_button("Collapse all").clicked() {
+                                self.open.clear();
+                                panel_open = Some(false);
+                            }
+                        });
+                        ui.checkbox(&mut self.show_unused, "Show unused entries");
+                        let pda_matches = &matches.pda;
+                        let reference_matches = &matches.reference;
+                        crate::ui_polish::resizable_section_state(
                             ui,
-                            &self.tree,
-                            &self.entries,
-                            pda_matches,
-                            &mut self.open,
-                            &mut self.selected,
-                            self.save.as_deref(),
+                            "encyclopedia-pda",
+                            "PDA Entries",
+                            crate::ui_polish::SECTION_HEIGHT_LG,
+                            crate::ui_polish::SECTION_MIN_HEIGHT,
+                            true,
+                            panel_open,
+                            |ui| {
+                                if !pda_matches.iter().any(|m| *m) {
+                                    crate::ui_polish::empty_state(ui, "No matching PDA entries.");
+                                }
+                                tree_ui(
+                                    ui,
+                                    &self.tree,
+                                    &self.entries,
+                                    pda_matches,
+                                    &mut self.open,
+                                    &mut self.selected,
+                                    self.save.as_deref(),
+                                );
+                            },
+                        );
+                        crate::ui_polish::resizable_section_state(
+                            ui,
+                            "encyclopedia-reference",
+                            "Game Reference",
+                            crate::ui_polish::SECTION_HEIGHT_MD,
+                            crate::ui_polish::SECTION_MIN_HEIGHT,
+                            false,
+                            panel_open,
+                            |ui| {
+                                if !reference_matches.iter().any(|m| *m) {
+                                    crate::ui_polish::empty_state(
+                                        ui,
+                                        "No matching game reference entries.",
+                                    );
+                                }
+                                for node in &self.tree {
+                                    let nodes = match node {
+                                        Node::Category { name, children, .. }
+                                            if name.eq_ignore_ascii_case("Game reference") =>
+                                        {
+                                            children.as_slice()
+                                        }
+                                        _ => std::slice::from_ref(node),
+                                    };
+                                    tree_ui(
+                                        ui,
+                                        nodes,
+                                        &self.entries,
+                                        reference_matches,
+                                        &mut self.open,
+                                        &mut self.selected,
+                                        self.save.as_deref(),
+                                    );
+                                }
+                            },
                         );
                     },
                 );
-                crate::ui_polish::resizable_section_state(
-                    ui,
-                    "encyclopedia-reference",
-                    "Game Reference",
-                    360.,
-                    100.,
-                    false,
-                    panel_open,
-                    |ui| {
-                        if !reference_matches.iter().any(|m| *m) {
-                            crate::ui_polish::empty_state(
-                                ui,
-                                "No matching game reference entries.",
-                            );
-                        }
-                        for node in &self.tree {
-                            let nodes = match node {
-                                Node::Category { name, children, .. }
-                                    if name.eq_ignore_ascii_case("Game reference") =>
-                                {
-                                    children.as_slice()
-                                }
-                                _ => std::slice::from_ref(node),
-                            };
-                            tree_ui(
-                                ui,
-                                nodes,
-                                &self.entries,
-                                reference_matches,
-                                &mut self.open,
-                                &mut self.selected,
-                                self.save.as_deref(),
-                            );
-                        }
-                    },
-                );
-                ui.add_space(crate::game_profile::switcher_clearance());
             });
         if self.selected != previous_selection {
             self.player.stop();
@@ -362,17 +369,15 @@ impl Encyclopedia {
             self.image = None;
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width().min(1040.), ui.available_height()),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
+            crate::ui_polish::central_scroll(ui, ("encyclopedia-detail", self.selected), |ui| {
+                crate::ui_polish::reading_column(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
                     let Some(index) = self.selected else {
-                        ui.label("Select an encyclopedia entry.");
+                        crate::ui_polish::empty_detail_state(ui, "Select an encyclopedia entry.");
                         return;
                     };
                     let entry = &self.entries[index];
-                    ui.add_space(6.0);
+                    ui.add_space(crate::ui_polish::PAGE_TOP_INSET);
                     ui.heading(&entry.title);
                     if let Some(save) = &self.save
                         && !entry.id.starts_with("tech:")
@@ -444,59 +449,50 @@ impl Encyclopedia {
                     if let Some(tracks) = self.audio.get(&entry.id).filter(|v| !v.is_empty()) {
                         crate::ui_polish::card(ui, |ui| self.player.ui(ui, &self.data_dir, tracks));
                     }
-                    egui::ScrollArea::vertical()
-                        .id_salt(("encyclopedia_entry", &entry.id))
-                        .show(ui, |ui| {
-                            ui.add_space(10.0);
-                            if !entry.body.trim().is_empty() {
-                                egui::CollapsingHeader::new("PDA entry")
-                                    .id_salt(("entry_body", &entry.id))
-                                    .default_open(true)
-                                    .show(ui, |ui| {
-                                        crate::ui_polish::card(ui, |ui| {
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(ui.available_width().min(850.), 0.),
-                                                egui::Layout::top_down(egui::Align::Min),
-                                                |ui| {
-                                                    ui.add(
-                                                        egui::Label::new(rich_text(
-                                                            &entry.body,
-                                                            ui,
-                                                        ))
+                    {
+                        ui.add_space(10.0);
+                        if !entry.body.trim().is_empty() {
+                            egui::CollapsingHeader::new("PDA entry")
+                                .id_salt(("entry_body", &entry.id))
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    crate::ui_polish::card(ui, |ui| {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(ui.available_width().min(850.), 0.),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(rich_text(&entry.body, ui))
                                                         .wrap(),
-                                                    );
-                                                },
-                                            );
-                                        });
+                                                );
+                                            },
+                                        );
                                     });
-                            }
-                            ui.add_space(crate::ui_polish::SPACE_MD);
-                            ui.push_id(&entry.id, |ui| {
-                                acquisition_ui(
+                                });
+                        }
+                        ui.add_space(crate::ui_polish::SPACE_MD);
+                        ui.push_id(&entry.id, |ui| {
+                            acquisition_ui(ui, &entry.details.acquisition, self.display.file_paths);
+                            sections_ui(ui, &entry.details.sections, self.display);
+                            if self.display.tech_name && !entry.details.techtypes.is_empty() {
+                                egui::CollapsingHeader::new("Technical identifiers").show(
                                     ui,
-                                    &entry.details.acquisition,
-                                    self.display.file_paths,
+                                    |ui| {
+                                        ui.label(entry.details.techtypes.join(", "));
+                                    },
                                 );
-                                sections_ui(ui, &entry.details.sections, self.display);
-                                if self.display.tech_name && !entry.details.techtypes.is_empty() {
-                                    egui::CollapsingHeader::new("Technical identifiers").show(
-                                        ui,
-                                        |ui| {
-                                            ui.label(entry.details.techtypes.join(", "));
-                                        },
-                                    );
-                                }
-                            });
-                            if let Some(status) = &self.details_status {
-                                ui.add_space(crate::ui_polish::SPACE_MD);
-                                ui.weak(status);
-                                if ui.small_button("Import encyclopedia details…").clicked() {
-                                    import = true;
-                                }
                             }
                         });
-                },
-            );
+                        if let Some(status) = &self.details_status {
+                            ui.add_space(crate::ui_polish::SPACE_MD);
+                            ui.weak(status);
+                            if ui.small_button("Import encyclopedia details…").clicked() {
+                                import = true;
+                            }
+                        }
+                    }
+                });
+            });
         });
         if self.enlarged
             && let Some((_, Ok(texture))) = &self.image
@@ -1023,9 +1019,13 @@ fn tree_ui(
                 } else {
                     RichText::new(&entry.title)
                 };
-                if ui
-                    .selectable_label(*selected == Some(*index), label)
-                    .clicked()
+                if crate::ui_polish::selectable_row(
+                    ui,
+                    *selected == Some(*index),
+                    label,
+                    &entry.title,
+                )
+                .clicked()
                 {
                     *selected = Some(*index);
                 }

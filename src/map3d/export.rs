@@ -449,16 +449,25 @@ impl Queue {
                     }
                     ui.separator();
                     ui.strong(format!("{} in queue", self.pending.len()));
-                    egui::ScrollArea::vertical()
-                        .max_height(260.)
-                        .show(ui, |ui| {
+                    crate::ui_polish::bounded_list_scroll(
+                        ui,
+                        "png-export-queue",
+                        Some(crate::ui_polish::scaled_height(ui, 260.)),
+                        |ui| {
                             for (index, job) in self.pending.iter().enumerate() {
                                 ui.horizontal(|ui| {
-                                    ui.label(format!(
-                                        "{}. {}",
-                                        index + 1,
-                                        job.destination.display()
-                                    ));
+                                    let destination =
+                                        format!("{}. {}", index + 1, job.destination.display());
+                                    let width = (ui.available_width()
+                                        - crate::ui_polish::button_width(ui, "Remove")
+                                        - ui.spacing().item_spacing.x)
+                                        .max(60.0);
+                                    crate::ui_polish::truncated_label(
+                                        ui,
+                                        width,
+                                        egui::RichText::new(&destination),
+                                        &destination,
+                                    );
                                     if ui.button("Remove").clicked() {
                                         remove = Some(index);
                                     }
@@ -475,7 +484,8 @@ impl Queue {
                                 };
                                 ui.weak(format!("{detail} · {layer}"));
                             }
-                        });
+                        },
+                    );
                     if !self.pending.is_empty() && ui.button("Clear waiting exports").clicked() {
                         self.pending.clear();
                     }
@@ -621,7 +631,7 @@ impl Viewer {
             match &mut state {
                 ExportState::Destination(path) => {
                     ui.label("Save PNG to");
-                    ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
+                    crate::ui_polish::path_field(ui, path, 0.0, None);
                     let core = assets::loaded_directory().unwrap_or(&self.root);
                     let statuses = crate::map_imports::statuses(core);
                     let selected = statuses

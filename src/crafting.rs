@@ -231,11 +231,12 @@ impl Crafting {
             return;
         }
         // Always allocate the slot, even without a usable icon, so
-        // row text does not shift between items.
+        // rows with and without icons keep their text at the same x.
         let size = egui::vec2(size, size);
+        let name = name.filter(|name| crate::crafting_model::valid_icon_path(name));
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if let Some(name) = name.filter(|name| crate::crafting_model::valid_icon_path(name))
-            && ui.is_rect_visible(rect)
+        if ui.is_rect_visible(rect)
+            && let Some(name) = name
             && let Some(texture) = self.icons.get(ui.ctx(), &self.data_dir, name, 0)
         {
             egui::Image::new(&texture)
@@ -255,8 +256,21 @@ impl Crafting {
                     ui.horizontal(|ui| {
                         self.icon(ui, item.icon.as_deref(), crate::ui_polish::ICON_MD);
                         ui.vertical(|ui| {
-                            ui.set_width((ui.available_width() - 145.0).max(90.0));
-                            ui.label(RichText::new(&item.name).strong());
+                            // Reserve the measured stepper width
+                            // (−, quantity, +) at the current text
+                            // size instead of a fixed 145px.
+                            let stepper = crate::ui_polish::small_button_width(ui, "−")
+                                + crate::ui_polish::small_button_width(ui, "+")
+                                + crate::ui_polish::text_width(ui, "9999")
+                                + 24.0
+                                + ui.spacing().item_spacing.x * 3.0;
+                            ui.set_width((ui.available_width() - stepper).max(90.0));
+                            ui.add(
+                                egui::Label::new(RichText::new(&item.name).strong())
+                                    .truncate()
+                                    .halign(egui::Align::Min),
+                            )
+                            .on_hover_text(&item.name);
                             ui.label(
                                 RichText::new(if item.legacy {
                                     format!("{} · Legacy", item.category)
@@ -430,7 +444,7 @@ impl Crafting {
         if self.error.is_some() {
             let mut import = false;
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("Crafting");
+                crate::ui_polish::page_header(ui, "Crafting");
                 ui.label("Import recipes from your installed game to plan builds and materials.");
                 import = ui.button("Import crafting recipes").clicked();
                 if !self.data_dir.join("recipes.json").exists() {
@@ -446,12 +460,14 @@ impl Crafting {
         let mut import_icons = false;
         self.refresh_stock();
         egui::SidePanel::left("catalog")
-            .default_width(420.0)
-            .width_range(300.0..=650.0)
+            // Wider than the list token: rows carry a quantity stepper.
+            .default_width(400.0)
+            .width_range(crate::ui_polish::LIST_SIDEBAR.min..=650.0)
             .resizable(true)
             .show(ctx, |ui| {
+                crate::ui_polish::sidebar_scroll_pill(ui, "crafting-sidebar-scroll", false, |ui| {
                 crate::ui_polish::resizable_section_state(
-                    ui, "crafting-options", "Options", 320., 100., true, None, |ui| {
+                    ui, "crafting-options", "Options", crate::ui_polish::SECTION_HEIGHT_LG, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
                 let available=self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
                 ui.add_enabled(available,egui::Checkbox::new(&mut self.use_inventory,"Use inventory from selected save"));
                 if self.use_inventory&&available{ui.horizontal(|ui|{ui.checkbox(&mut self.player_stock,"Player");ui.checkbox(&mut self.storage_stock,"Storage / vehicles");});}
@@ -491,7 +507,7 @@ impl Crafting {
                     .color(MUTED),
                 );
                 crate::ui_polish::resizable_section_state(
-                    ui, "crafting-items", "Items", 560., 120., true, None, |ui| {
+                    ui, "crafting-items", "Items", crate::ui_polish::SECTION_HEIGHT_XL, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
                         if items.is_empty() {
                             crate::ui_polish::empty_state(ui, "No matching items.");
                         }
@@ -504,10 +520,10 @@ impl Crafting {
                         }
                     },
                 );
-                ui.add_space(crate::game_profile::switcher_clearance());
+                });
             });
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(14.0);
+            crate::ui_polish::page_header(ui, "Crafting");
             let use_stock=self.use_inventory&&self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
             self.refresh_stock();
             self.checklist.refresh(&self.catalog,&self.plan);
@@ -519,7 +535,7 @@ impl Crafting {
                 ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
                 crate::ui_polish::resizable_section_state(
                     ui, "crafting-supplies", "Available supplies and storage locations",
-                    240., 70., false, None, |ui|{
+                    crate::ui_polish::SECTION_HEIGHT_MD, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui|{
                     for (id,locations) in &self.stock_locations{if let Some(item)=self.catalog.items.get(id){ui.collapsing(format!("{} × {}",item.name,self.stock[id]),|ui|{
                         for (owner,count) in locations{
                             let marker=self.snapshot.as_ref().and_then(|s|s["map_objects"].as_array()).and_then(|v|v.iter().find(|v|v["id"]==owner.as_str()));
@@ -532,9 +548,8 @@ impl Crafting {
             }
             ui.label(RichText::new(format!("{} selected items · {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())).color(MUTED));
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("crafting-plan").show(ui, |ui| {
-                if nodes.is_empty() { ui.label(if use_stock&&!self.plan.selected.is_empty(){"Selected items are already available in the selected inventories."}else{"Choose items on the left to see their ingredients and raw materials."}); }
+            crate::ui_polish::central_scroll(ui, "crafting-plan", |ui| {
+                if nodes.is_empty() { crate::ui_polish::empty_detail_state(ui, if use_stock&&!self.plan.selected.is_empty(){"Selected items are already available in the selected inventories."}else{"Choose items on the left to see their ingredients and raw materials."}); }
                 else if self.totals {
                     ui.label(RichText::new("Checking an item completes its ingredients in both views.").color(MUTED));
                     let levels = &calculation.levels;

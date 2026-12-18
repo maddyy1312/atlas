@@ -127,8 +127,11 @@ impl Settings {
                 .small()
                 .weak(),
         );
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(440.));
+        ui.horizontal_wrapped(|ui| {
+            let reserved = crate::ui_polish::button_width(ui, "Choose folder…")
+                + crate::ui_polish::button_width(ui, "Default")
+                + ui.spacing().item_spacing.x * 2.0;
+            crate::ui_polish::path_field(ui, &mut self.path, reserved, None);
             if ui
                 .add_enabled(self.picker.is_none(), egui::Button::new("Choose folder…"))
                 .clicked()

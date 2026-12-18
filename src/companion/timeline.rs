@@ -276,195 +276,191 @@ impl Dashboard {
                 ),
             ],
         );
-        let list_width = (ui.available_width() * 0.29).clamp(180., 340.);
+        let list_width = crate::ui_polish::list_split_width(ui);
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(list_width, height),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("timeline-list")
-                        .show(ui, |ui| {
-                            for event in rows {
-                                let id = label(event, "id");
-                                let color = if event_complete(save, event) {
-                                    GREEN
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                if ui
-                                    .selectable_label(
-                                        self.selected == id,
-                                        RichText::new(title(data, &id)).color(color),
-                                    )
-                                    .clicked()
-                                {
-                                    self.selected = id;
-                                }
+                    crate::ui_polish::bounded_list_scroll(ui, "timeline-list", None, |ui| {
+                        for event in rows {
+                            let id = label(event, "id");
+                            let color = if event_complete(save, event) {
+                                GREEN
+                            } else {
+                                ui.visuals().text_color()
+                            };
+                            if crate::ui_polish::selectable_row(
+                                ui,
+                                self.selected == id,
+                                RichText::new(title(data, &id)).color(color),
+                                &title(data, &id),
+                            )
+                            .clicked()
+                            {
+                                self.selected = id;
                             }
-                        });
+                        }
+                    });
                 },
             );
             ui.separator();
             ui.vertical(|ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("timeline-detail")
-                    .show(ui, |ui| {
-                        let Some(event) = data.events.iter().find(|e| e["id"] == self.selected)
-                        else {
-                            return;
-                        };
-                        let rules = crate::planning::load(&crate::storage::data_dir(), ui.ctx());
-                        ui.heading(title(data, &self.selected));
-                        if let Some(save) = save {
-                            badge(
-                                ui,
-                                crate::saves::event_status(save, &self.selected),
-                                if event_complete(Some(save), event) {
-                                    GREEN
-                                } else {
-                                    GOLD
-                                },
-                            );
-                        }
-                        let conditions =
-                            event["conditions"].as_array().cloned().unwrap_or_default();
-                        let alternative = event["trigger"]
-                            .as_str()
-                            .is_some_and(|s| s.starts_with("Alternative routes"));
-                        let next = data
-                            .events
-                            .iter()
-                            .filter(|e| {
-                                !label(e, "id").starts_with("OnPlay")
-                                    && prerequisites(e)
-                                        .iter()
-                                        .any(|key| display_id(data, key) == self.selected)
-                            })
-                            .map(|e| label(e, "id"))
-                            .collect::<Vec<_>>();
-                        self.progression_diagram(ui, data, save, &conditions, &next);
-                        let earlier = earlier_steps(data, &self.selected);
-                        if !earlier.is_empty() {
-                            egui::CollapsingHeader::new("Earlier connections")
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    for (index, id) in earlier.iter().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            let done = data
-                                                .events
-                                                .iter()
-                                                .find(|e| e["id"] == *id)
-                                                .is_some_and(|e| event_complete(save, e));
-                                            badge(
-                                                ui,
-                                                &format!("{}", index + 1),
-                                                if done { GREEN } else { MUTED },
-                                            );
-                                            if ui.link(title(data, id)).clicked() {
-                                                self.selected = id.clone();
-                                            }
-                                        });
-                                    }
-                                });
-                        }
-
-                        if let Some(seconds) =
-                            save.and_then(|s| crate::saves::scheduled_remaining(s, &self.selected))
-                        {
-                            crate::ui_polish::metric_card(
-                                ui,
-                                "Remaining on the saved game clock",
-                                &duration(Some(seconds)),
-                                ACCENT,
-                            );
-                            ui.add_space(crate::ui_polish::SPACE_SM);
-                        }
-                        card(ui, |ui| {
-                            ui.strong(if alternative {
-                                "Trigger routes"
+                crate::ui_polish::central_scroll(ui, "timeline-detail", |ui| {
+                    let Some(event) = data.events.iter().find(|e| e["id"] == self.selected) else {
+                        crate::ui_polish::empty_detail_state(ui, "Select an event.");
+                        return;
+                    };
+                    let rules = crate::planning::load(&crate::storage::data_dir(), ui.ctx());
+                    ui.heading(title(data, &self.selected));
+                    if let Some(save) = save {
+                        badge(
+                            ui,
+                            crate::saves::event_status(save, &self.selected),
+                            if event_complete(Some(save), event) {
+                                GREEN
                             } else {
-                                "Conditions"
-                            });
-                            if alternative {
-                                ui.weak("Any listed route can schedule this event.");
-                            }
-                            if conditions.is_empty() {
-                                ui.weak("No trigger condition was recovered for this entry.");
-                            }
-                            for (i, c) in conditions.iter().filter_map(Value::as_str).enumerate() {
-                                ui.separator();
-                                ui.horizontal_wrapped(|ui| {
-                                    if conditions.len() > 1 {
-                                        badge(ui, &format!("Route {}", i + 1), ACCENT);
-                                    }
-                                    ui.label(condition_name(data, c));
-                                });
-                                if let Some(guard) = event["routes"]
-                                    .get(i)
-                                    .and_then(|r| r["guard"].as_str())
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    ui.weak(guard);
-                                }
-                                let goals = routes(&serde_json::json!({"conditions":[c]}))
-                                    .into_iter()
-                                    .flatten()
-                                    .collect::<Vec<_>>();
-                                for id in goals {
+                                GOLD
+                            },
+                        );
+                    }
+                    let conditions = event["conditions"].as_array().cloned().unwrap_or_default();
+                    let alternative = event["trigger"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("Alternative routes"));
+                    let next = data
+                        .events
+                        .iter()
+                        .filter(|e| {
+                            !label(e, "id").starts_with("OnPlay")
+                                && prerequisites(e)
+                                    .iter()
+                                    .any(|key| display_id(data, key) == self.selected)
+                        })
+                        .map(|e| label(e, "id"))
+                        .collect::<Vec<_>>();
+                    self.progression_diagram(ui, data, save, &conditions, &next);
+                    let earlier = earlier_steps(data, &self.selected);
+                    if !earlier.is_empty() {
+                        egui::CollapsingHeader::new("Earlier connections")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for (index, id) in earlier.iter().enumerate() {
                                     ui.horizontal(|ui| {
+                                        let done = data
+                                            .events
+                                            .iter()
+                                            .find(|e| e["id"] == *id)
+                                            .is_some_and(|e| event_complete(save, e));
                                         badge(
                                             ui,
-                                            if complete(save, &id) {
-                                                "Met"
-                                            } else if save.is_some() {
-                                                "Not recorded"
-                                            } else {
-                                                ""
-                                            },
-                                            if complete(save, &id) { GREEN } else { MUTED },
+                                            &format!("{}", index + 1),
+                                            if done { GREEN } else { MUTED },
                                         );
-                                        if ui.link(title(data, &id)).clicked() {
-                                            self.selected = display_id(data, &id);
-                                        }
-                                    });
-                                }
-                                if let Some(seconds) = delay(c) {
-                                    ui.weak(format!("Then wait {}", duration(Some(seconds))));
-                                }
-                                if let Some(item) = c.strip_prefix("Add ").and_then(|s| {
-                                    s.split_once(" to inventory").map(|(item, _)| item)
-                                }) && ui.small_button("Find item on map").clicked()
-                                {
-                                    *action = Some(Action::Map {
-                                        tech: Some(item.into()),
-                                        position: None,
-                                    });
-                                }
-                            }
-                        });
-                        if let Some(effects) = event["effects"].as_array().filter(|v| !v.is_empty())
-                        {
-                            card(ui, |ui| {
-                                ui.strong("What changes");
-                                for effect in effects.iter().filter_map(Value::as_str) {
-                                    ui.label(effect_name(data, &rules, effect));
-                                }
-                            });
-                        }
-                        if !next.is_empty() {
-                            egui::CollapsingHeader::new("Next events")
-                                .default_open(true)
-                                .show(ui, |ui| {
-                                    for id in &next {
                                         if ui.link(title(data, id)).clicked() {
                                             self.selected = id.clone();
                                         }
+                                    });
+                                }
+                            });
+                    }
+
+                    if let Some(seconds) =
+                        save.and_then(|s| crate::saves::scheduled_remaining(s, &self.selected))
+                    {
+                        crate::ui_polish::metric_card(
+                            ui,
+                            "Remaining on the saved game clock",
+                            &duration(Some(seconds)),
+                            ACCENT,
+                        );
+                        ui.add_space(crate::ui_polish::SPACE_SM);
+                    }
+                    card(ui, |ui| {
+                        ui.strong(if alternative {
+                            "Trigger routes"
+                        } else {
+                            "Conditions"
+                        });
+                        if alternative {
+                            ui.weak("Any listed route can schedule this event.");
+                        }
+                        if conditions.is_empty() {
+                            ui.weak("No trigger condition was recovered for this entry.");
+                        }
+                        for (i, c) in conditions.iter().filter_map(Value::as_str).enumerate() {
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                if conditions.len() > 1 {
+                                    badge(ui, &format!("Route {}", i + 1), ACCENT);
+                                }
+                                ui.label(condition_name(data, c));
+                            });
+                            if let Some(guard) = event["routes"]
+                                .get(i)
+                                .and_then(|r| r["guard"].as_str())
+                                .filter(|s| !s.is_empty())
+                            {
+                                ui.weak(guard);
+                            }
+                            let goals = routes(&serde_json::json!({"conditions":[c]}))
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>();
+                            for id in goals {
+                                ui.horizontal(|ui| {
+                                    badge(
+                                        ui,
+                                        if complete(save, &id) {
+                                            "Met"
+                                        } else if save.is_some() {
+                                            "Not recorded"
+                                        } else {
+                                            ""
+                                        },
+                                        if complete(save, &id) { GREEN } else { MUTED },
+                                    );
+                                    if ui.link(title(data, &id)).clicked() {
+                                        self.selected = display_id(data, &id);
                                     }
                                 });
+                            }
+                            if let Some(seconds) = delay(c) {
+                                ui.weak(format!("Then wait {}", duration(Some(seconds))));
+                            }
+                            if let Some(item) = c
+                                .strip_prefix("Add ")
+                                .and_then(|s| s.split_once(" to inventory").map(|(item, _)| item))
+                                && ui.small_button("Find item on map").clicked()
+                            {
+                                *action = Some(Action::Map {
+                                    tech: Some(item.into()),
+                                    position: None,
+                                });
+                            }
                         }
                     });
+                    if let Some(effects) = event["effects"].as_array().filter(|v| !v.is_empty()) {
+                        card(ui, |ui| {
+                            ui.strong("What changes");
+                            for effect in effects.iter().filter_map(Value::as_str) {
+                                ui.label(effect_name(data, &rules, effect));
+                            }
+                        });
+                    }
+                    if !next.is_empty() {
+                        egui::CollapsingHeader::new("Next events")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for id in &next {
+                                    if ui.link(title(data, id)).clicked() {
+                                        self.selected = id.clone();
+                                    }
+                                }
+                            });
+                    }
+                });
             });
         });
     }

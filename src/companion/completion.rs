@@ -208,37 +208,50 @@ impl Dashboard {
                     .push(row);
             }
         }
-        egui::ScrollArea::vertical()
-            .id_salt("completion-list")
-            .show(ui, |ui| {
-                for (category, rows) in categories {
-                    egui::CollapsingHeader::new(category)
-                        .id_salt(("completion", &group, &rows[0].category))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for row in rows {
-                                ui.horizontal(|ui| {
-                                    let key = format!("{prefix}|{}", row.id);
-                                    let mut checked = row.manual || row.obtained == Some(true);
-                                    if ui
-                                        .checkbox(&mut checked, "")
-                                        .on_hover_text("Manual checkmark")
-                                        .changed()
-                                    {
-                                        if checked {
-                                            self.manual.insert(key);
-                                        } else {
-                                            self.manual.remove(&key);
-                                        }
-                                        if let Err(e) = crate::persistence::write_json(
-                                            &self.manual_path,
-                                            &self.manual,
-                                        ) {
-                                            self.status =
-                                                Some(format!("Cannot save checkmarks: {e}"));
-                                        }
+        crate::ui_polish::central_scroll(ui, "completion-list", |ui| {
+            for (category, rows) in categories {
+                egui::CollapsingHeader::new(category)
+                    .id_salt(("completion", &group, &rows[0].category))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for row in rows {
+                            ui.horizontal(|ui| {
+                                let key = format!("{prefix}|{}", row.id);
+                                let mut checked = row.manual || row.obtained == Some(true);
+                                if ui
+                                    .checkbox(&mut checked, "")
+                                    .on_hover_text("Manual checkmark")
+                                    .changed()
+                                {
+                                    if checked {
+                                        self.manual.insert(key);
+                                    } else {
+                                        self.manual.remove(&key);
                                     }
-                                    ui.colored_label(
+                                    if let Err(e) = crate::persistence::write_json(
+                                        &self.manual_path,
+                                        &self.manual,
+                                    ) {
+                                        self.status = Some(format!("Cannot save checkmarks: {e}"));
+                                    }
+                                }
+                                let badge_text = if row.obtained == Some(true) {
+                                    "Recorded"
+                                } else if row.manual {
+                                    "Marked"
+                                } else if row.obtained == Some(false) {
+                                    "Not recorded"
+                                } else {
+                                    "Manual"
+                                };
+                                let reserved = crate::ui_polish::text_width(ui, badge_text)
+                                    + crate::ui_polish::BADGE_HORIZONTAL_PADDING
+                                    + crate::ui_polish::small_button_width(ui, "Map")
+                                    + ui.spacing().item_spacing.x * 3.0;
+                                crate::ui_polish::truncated_label(
+                                    ui,
+                                    (ui.available_width() - reserved).max(60.0),
+                                    egui::RichText::new(&row.title).color(
                                         if row.obtained == Some(true) {
                                             GREEN
                                         } else if row.manual {
@@ -248,40 +261,29 @@ impl Dashboard {
                                         } else {
                                             MUTED
                                         },
-                                        &row.title,
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if (row.position.is_some() || row.tech.is_some())
-                                                && ui.small_button("Map").clicked()
-                                            {
-                                                *action = Some(Action::Map {
-                                                    tech: row.tech.clone(),
-                                                    position: row.position,
-                                                });
-                                            }
-                                            badge(
-                                                ui,
-                                                if row.obtained == Some(true) {
-                                                    "Recorded"
-                                                } else if row.manual {
-                                                    "Marked"
-                                                } else if row.obtained == Some(false) {
-                                                    "Not recorded"
-                                                } else {
-                                                    "Manual"
-                                                },
-                                                MUTED,
-                                            );
-                                        },
-                                    );
-                                });
-                                ui.add_space(4.);
-                            }
-                        });
-                }
-            });
+                                    ),
+                                    &row.title,
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if (row.position.is_some() || row.tech.is_some())
+                                            && ui.small_button("Map").clicked()
+                                        {
+                                            *action = Some(Action::Map {
+                                                tech: row.tech.clone(),
+                                                position: row.position,
+                                            });
+                                        }
+                                        badge(ui, badge_text, MUTED);
+                                    },
+                                );
+                            });
+                            ui.add_space(4.);
+                        }
+                    });
+            }
+        });
     }
 }
 pub(super) fn point(value: &Value, key: &str) -> Option<[f32; 3]> {

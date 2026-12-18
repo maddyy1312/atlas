@@ -100,27 +100,45 @@ impl Saves {
             self.read(ctx);
         }
     }
-    pub fn map_toolbar(&mut self, ctx: &egui::Context) -> bool {
+    /// Save snapshot controls for the shared map toolbar row.
+    pub fn map_toolbar_contents(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(save) = &self.snapshot else {
             return false;
         };
-        let mut refresh = false;
-        let mut manage = false;
-        egui::TopBottomPanel::top("snapshot_toolbar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let folder = save["folder"].as_str().unwrap_or_default();
-                let name = std::path::Path::new(folder).file_name().unwrap_or_default().to_string_lossy();
-                ui.label(egui::RichText::new(format!("Save: {name}")).small()).on_hover_text(folder);
-                if save["coverage"]["partial"].as_bool() == Some(true) { ui.colored_label(crate::ui_polish::GOLD, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts."); }
-                if self.error.is_some() { ui.colored_label(crate::ui_polish::GOLD, "Previous snapshot · refresh failed"); }
-                else if self.receiver.is_some() { crate::ui_polish::loading_row(ui, "Refreshing…"); }
-                else if let Some(age) = self.loaded.and_then(|time|time.elapsed().ok()) { ui.label(egui::RichText::new(format!("Read {}m ago",age.as_secs()/60)).small().weak()); }
-                refresh = ui.add_enabled(self.receiver.is_none(), egui::Button::new("Refresh save").small()).clicked();
-                manage = ui.small_button("Save details").clicked();
-            });
-        });
+        let refresh;
+        let manage;
+        {
+            let folder = save["folder"].as_str().unwrap_or_default();
+            let name = std::path::Path::new(folder)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            ui.label(egui::RichText::new(format!("Save: {name}")).small())
+                .on_hover_text(folder);
+            if save["coverage"]["partial"].as_bool() == Some(true) {
+                ui.colored_label(crate::ui_polish::GOLD, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts.");
+            }
+            if self.error.is_some() {
+                ui.colored_label(crate::ui_polish::GOLD, "Previous snapshot · refresh failed");
+            } else if self.receiver.is_some() {
+                crate::ui_polish::loading_row(ui, "Refreshing…");
+            } else if let Some(age) = self.loaded.and_then(|time| time.elapsed().ok()) {
+                ui.label(
+                    egui::RichText::new(format!("Read {}m ago", age.as_secs() / 60))
+                        .small()
+                        .weak(),
+                );
+            }
+            refresh = ui
+                .add_enabled(
+                    self.receiver.is_none(),
+                    egui::Button::new("Refresh save").small(),
+                )
+                .clicked();
+            manage = ui.small_button("Save details").clicked();
+        }
         if refresh {
-            self.refresh(ctx);
+            self.refresh(ui.ctx());
         }
         manage
     }
@@ -140,11 +158,16 @@ impl Saves {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Save game");
+          crate::ui_polish::reading_column(ui, |ui| {
+            crate::ui_polish::page_header(ui, "Save game");
             ui.label("Select a slot folder containing gameinfo.json. Saves are read-only; refresh after saving in-game.");
             ui.add_enabled_ui(self.receiver.is_none() && self.picker.is_none(), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.text_edit_singleline(&mut self.folder);
+                    let reserved = crate::ui_polish::button_width(ui, "Choose save…")
+                        + crate::ui_polish::button_width(ui, "Load / Refresh")
+                        + crate::ui_polish::button_width(ui, "Unload")
+                        + ui.spacing().item_spacing.x * 3.0;
+                    crate::ui_polish::path_field(ui, &mut self.folder, reserved, None);
                     if ui.button("Choose save…").clicked() {
                         self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::SaveFolder, ctx.clone()));
                     }
@@ -166,15 +189,15 @@ impl Saves {
             ui.separator();
             crate::ui_polish::search_field(ui, &mut self.search, "Search saved progress…");
             let query = self.search.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui_polish::central_scroll(ui, "save-progress-scroll", |ui| {
                 for (key, title) in [("encyclopedia", "Discovered encyclopedia"), ("pda_log", "Recorded PDA messages"), ("pending_radio", "Queued radio messages"), ("scheduled", "Scheduled goals"), ("completed_goals", "Completed goals"), ("scanned_tech", "Completed scans (TechType IDs)"), ("partial_scans", "Partial scans"), ("known_tech", "Additional unlocked technology (TechType IDs)"), ("analyzed_tech", "Analyzed technology (TechType IDs)")] {
                     let values = save[key].as_array().map(Vec::as_slice).unwrap_or_default();
                     crate::ui_polish::resizable_section_state(
                         ui,
                         &format!("save-{key}"),
                         &format!("{title} ({})", values.len()),
-                        (48. + values.len() as f32 * 22.).min(360.),
-                        60.,
+                        crate::ui_polish::SECTION_HEIGHT_MD,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
                         false,
                         None,
                         |ui| {
@@ -189,8 +212,8 @@ impl Saves {
                     );
                 }
                 ui.weak("Technology lists contain saved additions; the game's default unlocks are not stored here. Cached world cells are not treated as visited locations.");
-                ui.add_space(crate::game_profile::switcher_clearance());
             });
+          });
         });
     }
 }

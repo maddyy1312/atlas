@@ -257,8 +257,11 @@ impl Manager {
         let snapshot = self.snapshot.as_ref().filter(|s| s.root == root);
         let (count, bytes) = self.cached_status(root, key);
         let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(label);
+        // Grid row: label / status / Import / Delete columns line up
+        // across every row in the section instead of wandering with
+        // each label's length.
+        ui.label(label);
+        ui.vertical(|ui| {
             ui.weak(if snapshot.is_none() {
                 "Calculating…".into()
             } else if count == 0 {
@@ -277,120 +280,144 @@ impl Manager {
                     amount(bytes)
                 )
             });
-            let missing: Vec<_> = requires
-                .iter()
-                .filter(|n| snapshot.is_none_or(|s| !s.present.contains(*n)))
-                .collect();
-            let button = ui.add_enabled(
-                self.worker.is_none() && snapshot.is_some() && missing.is_empty(),
-                egui::Button::new(if count == 0 {
-                    "Import…"
-                } else {
-                    "Replace…"
-                }),
-            );
-            if button.clicked() {
-                action = Some(Action::Import(key.into()));
-            }
-            if !missing.is_empty() {
-                button.on_hover_text("Import the parent entries or world data first.");
-            }
-            if ui
-                .add_enabled(
-                    self.worker.is_none() && !self.imports_busy && count > 0,
-                    egui::Button::new("Delete…"),
-                )
-                .clicked()
+            if key == "terrain"
+                && count > 0
+                && let Some(terrain) = snapshot.and_then(|s| s.terrain.as_ref())
             {
-                self.confirm = Some((key.into(), label.into()));
-            }
-        });
-        if key == "terrain" && count > 0 {
-            // Show what is actually cached; grid resolution and source geometry are independent.
-            if let Some(terrain) = snapshot.and_then(|s| s.terrain.as_ref()) {
                 ui.weak(terrain);
             }
+        });
+        let missing: Vec<_> = requires
+            .iter()
+            .filter(|n| snapshot.is_none_or(|s| !s.present.contains(*n)))
+            .collect();
+        let import_width = crate::ui_polish::button_width(ui, "Replace…");
+        let button = ui.add_enabled(
+            self.worker.is_none() && snapshot.is_some() && missing.is_empty(),
+            egui::Button::new(if count == 0 {
+                "Import…"
+            } else {
+                "Replace…"
+            })
+            .min_size(egui::vec2(import_width, crate::ui_polish::row_height(ui))),
+        );
+        if button.clicked() {
+            action = Some(Action::Import(key.into()));
         }
+        if !missing.is_empty() {
+            button.on_hover_text("Import the parent entries or world data first.");
+        }
+        if ui
+            .add_enabled(
+                self.worker.is_none() && !self.imports_busy && count > 0,
+                egui::Button::new("Delete…").min_size(egui::vec2(
+                    crate::ui_polish::button_width(ui, "Delete…"),
+                    crate::ui_polish::row_height(ui),
+                )),
+            )
+            .clicked()
+        {
+            self.confirm = Some((key.into(), label.into()));
+        }
+        ui.end_row();
         action
     }
     pub fn ui(&mut self, ctx: &egui::Context, root: &Path, restart: bool) -> Option<Action> {
         self.refresh_status(ctx, root);
         let mut action = None;
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Import data");
-            ui.horizontal(|ui| {
-                ui.weak(root.display().to_string());
-                if ui
-                    .add_enabled(
-                        self.status_receiver.is_none(),
-                        egui::Button::new("Refresh sizes"),
-                    )
-                    .clicked()
-                {
-                    self.invalidate();
-                    ctx.request_repaint();
+            crate::ui_polish::reading_column(ui, |ui| {
+                crate::ui_polish::page_header(ui, "Import data");
+                ui.horizontal(|ui| {
+                    ui.weak(root.display().to_string());
+                    if ui
+                        .add_enabled(
+                            self.status_receiver.is_none(),
+                            egui::Button::new("Refresh sizes"),
+                        )
+                        .clicked()
+                    {
+                        self.invalidate();
+                        ctx.request_repaint();
+                    }
+                    if self.status_receiver.is_some() {
+                        ui.spinner();
+                    }
+                });
+                if let Some(message) = &self.message {
+                    ui.label(message);
                 }
-                if self.status_receiver.is_some() {
-                    ui.spinner();
+                if restart {
+                    ui.label("Restart Atlas to load changed map data.");
+                    if ui
+                        .add_enabled(
+                            !self.is_busy() && !self.imports_busy,
+                            egui::Button::new("Restart Atlas"),
+                        )
+                        .clicked()
+                    {
+                        action = Some(Action::Restart);
+                    }
                 }
-            });
-            if let Some(message) = &self.message {
-                ui.label(message);
-            }
-            if restart {
-                ui.label("Restart Atlas to load changed map data.");
-                if ui
-                    .add_enabled(
-                        !self.is_busy() && !self.imports_busy,
-                        egui::Button::new("Restart Atlas"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::Restart);
-                }
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(a) = self.row(ui, root, "all", "All import data", &[]) {
-                    action = Some(a)
-                }
-                for group in [
-                    "Map",
-                    "Encyclopedia",
-                    "Crafting",
-                    "Events",
-                    "Base Planning",
-                    "Planning",
-                ] {
-                    crate::ui_polish::resizable_section_state(
-                        ui,
-                        &format!("game-data-{group}"),
-                        group,
-                        320.,
-                        80.,
-                        true,
-                        None,
-                        |ui| {
-                            if group == "Map"
-                                && let Some(request) =
-                                    crate::map_imports::panel(ui, root, self.is_busy())
-                            {
-                                action = Some(Action::Profile(request));
-                            }
-                            let key = group.to_lowercase();
-                            if let Some(a) = self.row(ui, root, &key, "Entire section", &[]) {
+                crate::ui_polish::central_scroll(ui, "import-data-scroll", |ui| {
+                    egui::Grid::new("import-data-all")
+                        .num_columns(4)
+                        .spacing([16.0, 6.0])
+                        .show(ui, |ui| {
+                            if let Some(a) = self.row(ui, root, "all", "All import data", &[]) {
                                 action = Some(a)
                             }
-                            for part in parts().into_iter().filter(|p| p.group == group) {
-                                if let Some(a) =
-                                    self.row(ui, root, &part.key, &part.label, &part.requires)
+                        });
+                    for group in [
+                        "Map",
+                        "Encyclopedia",
+                        "Crafting",
+                        "Events",
+                        "Base Planning",
+                        "Planning",
+                    ] {
+                        crate::ui_polish::resizable_section_state(
+                            ui,
+                            &format!("game-data-{group}"),
+                            group,
+                            crate::ui_polish::SECTION_HEIGHT_LG,
+                            crate::ui_polish::SECTION_MIN_HEIGHT,
+                            true,
+                            None,
+                            |ui| {
+                                if group == "Map"
+                                    && let Some(request) =
+                                        crate::map_imports::panel(ui, root, self.is_busy())
                                 {
-                                    action = Some(a)
+                                    action = Some(Action::Profile(request));
                                 }
-                            }
-                        },
-                    );
-                }
-                ui.add_space(crate::game_profile::switcher_clearance());
+                                let key = group.to_lowercase();
+                                egui::Grid::new(format!("import-data-{key}"))
+                                    .num_columns(4)
+                                    .spacing([16.0, 6.0])
+                                    .show(ui, |ui| {
+                                        if let Some(a) =
+                                            self.row(ui, root, &key, "Entire section", &[])
+                                        {
+                                            action = Some(a)
+                                        }
+                                        for part in parts().into_iter().filter(|p| p.group == group)
+                                        {
+                                            if let Some(a) = self.row(
+                                                ui,
+                                                root,
+                                                &part.key,
+                                                &part.label,
+                                                &part.requires,
+                                            ) {
+                                                action = Some(a)
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                    }
+                });
             });
         });
         if let Some((key, label)) = self.confirm.clone() {

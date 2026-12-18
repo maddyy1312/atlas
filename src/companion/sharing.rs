@@ -53,111 +53,112 @@ impl Dashboard {
         input: Option<ShareInput>,
         action: &mut Option<Action>,
     ) {
-        egui::ScrollArea::vertical()
-            .id_salt("base-sharing-page")
-            .show(ui, |ui| {
-                let pieces = input
-                    .as_ref()
-                    .and_then(|i| i.base["placements"].as_array())
-                    .map(Vec::len)
-                    .unwrap_or(0);
-                card(ui, |ui| {
-                    ui.strong("Share a base design");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.share_name)
-                            .hint_text("Base plan name")
-                            .desired_width(ui.available_width()),
-                    );
-                    ui.weak("One file containing base designs only. No game assets or save data.");
-                    metrics(ui, &[("Base pieces", pieces.to_string())]);
-                });
-                card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.share_path)
-                                .hint_text("Path to a .atlasplan file")
-                                .desired_width((ui.available_width() - 140.).max(120.)),
-                        );
-                        if ui
-                            .add_enabled(
-                                self.picker.is_none(),
-                                egui::Button::new("Choose export path…"),
-                            )
-                            .clicked()
-                        {
-                            self.picker_save = true;
-                            self.picker = Some(crate::dialogs::spawn(
-                                crate::dialogs::Kind::SavePlan,
-                                ctx.clone(),
-                            ));
-                        }
-                        if ui
-                            .add_enabled(self.picker.is_none(), egui::Button::new("Open…"))
-                            .clicked()
-                        {
-                            self.picker_save = false;
-                            self.picker = Some(crate::dialogs::spawn(
-                                crate::dialogs::Kind::OpenPlan,
-                                ctx.clone(),
-                            ));
-                        }
-                    });
-                    if self.picker.is_some() {
-                        ui.spinner();
-                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    }
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(pieces > 0, egui::Button::new("Export base .atlasplan"))
-                            .clicked()
-                        {
-                            let mut plan = SharedPlan::empty(self.share_name.trim().into());
-                            plan.base = input.map(|i| i.base);
-                            self.status = Some(
-                                match write_share(Path::new(self.share_path.trim()), &plan) {
-                                    Ok(()) => "Base design exported.".into(),
-                                    Err(e) => e,
-                                },
-                            );
-                        }
-                        if ui.button("Read file").clicked() {
-                            self.read_shared();
-                        }
-                    });
-                });
-                if let Some(plan) = &self.shared
-                    && let Some(base) = &plan.base
-                {
-                    card(ui, |ui| {
-                        ui.strong(format!("Ready to load: {}", plan.name));
-                        let count =
-                            |key| base[key].as_array().map(Vec::len).unwrap_or(0).to_string();
-                        metrics(
-                            ui,
-                            &[
-                                ("Base pieces", count("placements")),
-                                ("Interior pieces", count("attachments")),
-                            ],
-                        );
-                        base_diagram(ui, base);
-                        ui.checkbox(&mut self.replace, "Replace current base plan");
-                        if ui
-                            .button(if self.replace {
-                                "Replace current base plan"
-                            } else {
-                                "Add to current base plan"
-                            })
-                            .clicked()
-                        {
-                            *action = Some(Action::Base {
-                                plan: base.clone(),
-                                replace: self.replace,
-                            });
-                        }
-                        ui.weak("Base changes remain unsaved until you save them.");
-                    });
-                }
+        crate::ui_polish::central_scroll(ui, "base-sharing-page", |ui| {
+            let pieces = input
+                .as_ref()
+                .and_then(|i| i.base["placements"].as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
+            card(ui, |ui| {
+                ui.strong("Share a base design");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.share_name)
+                        .hint_text("Base plan name")
+                        .desired_width(ui.available_width()),
+                );
+                ui.weak("One file containing base designs only. No game assets or save data.");
+                metrics(ui, &[("Base pieces", pieces.to_string())]);
             });
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let reserved = crate::ui_polish::button_width(ui, "Choose export path…")
+                        + crate::ui_polish::button_width(ui, "Open…")
+                        + ui.spacing().item_spacing.x * 2.0;
+                    crate::ui_polish::path_field(
+                        ui,
+                        &mut self.share_path,
+                        reserved,
+                        Some("Path to a .atlasplan file"),
+                    );
+                    if ui
+                        .add_enabled(
+                            self.picker.is_none(),
+                            egui::Button::new("Choose export path…"),
+                        )
+                        .clicked()
+                    {
+                        self.picker_save = true;
+                        self.picker = Some(crate::dialogs::spawn(
+                            crate::dialogs::Kind::SavePlan,
+                            ctx.clone(),
+                        ));
+                    }
+                    if ui
+                        .add_enabled(self.picker.is_none(), egui::Button::new("Open…"))
+                        .clicked()
+                    {
+                        self.picker_save = false;
+                        self.picker = Some(crate::dialogs::spawn(
+                            crate::dialogs::Kind::OpenPlan,
+                            ctx.clone(),
+                        ));
+                    }
+                });
+                if self.picker.is_some() {
+                    ui.spinner();
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(pieces > 0, egui::Button::new("Export base .atlasplan"))
+                        .clicked()
+                    {
+                        let mut plan = SharedPlan::empty(self.share_name.trim().into());
+                        plan.base = input.map(|i| i.base);
+                        self.status = Some(
+                            match write_share(Path::new(self.share_path.trim()), &plan) {
+                                Ok(()) => "Base design exported.".into(),
+                                Err(e) => e,
+                            },
+                        );
+                    }
+                    if ui.button("Read file").clicked() {
+                        self.read_shared();
+                    }
+                });
+            });
+            if let Some(plan) = &self.shared
+                && let Some(base) = &plan.base
+            {
+                card(ui, |ui| {
+                    ui.strong(format!("Ready to load: {}", plan.name));
+                    let count = |key| base[key].as_array().map(Vec::len).unwrap_or(0).to_string();
+                    metrics(
+                        ui,
+                        &[
+                            ("Base pieces", count("placements")),
+                            ("Interior pieces", count("attachments")),
+                        ],
+                    );
+                    base_diagram(ui, base);
+                    ui.checkbox(&mut self.replace, "Replace current base plan");
+                    if ui
+                        .button(if self.replace {
+                            "Replace current base plan"
+                        } else {
+                            "Add to current base plan"
+                        })
+                        .clicked()
+                    {
+                        *action = Some(Action::Base {
+                            plan: base.clone(),
+                            replace: self.replace,
+                        });
+                    }
+                    ui.weak("Base changes remain unsaved until you save them.");
+                });
+            }
+        });
     }
 }
 /// Accept older files, but only expose their base design. The removed sharing

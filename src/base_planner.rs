@@ -10,6 +10,17 @@ mod saves;
 mod tracked;
 use tracked::Tracked;
 
+/// Small Remove button sized from its measured text so it can never
+/// wrap ("Remo / ve") beside a truncating name label.
+fn remove_button(ui: &mut egui::Ui) -> bool {
+    let width = crate::ui_polish::small_button_width(ui, "Remove");
+    ui.add_sized(
+        [width, crate::ui_polish::row_height(ui)],
+        egui::Button::new(egui::RichText::new("Remove").color(crate::ui_polish::RED)).small(),
+    )
+    .clicked()
+}
+
 use crate::base_planner_rules::{self as rules, Attachment, Piece, Placement};
 use crate::crafting_model::{Catalog, Node, Plan as MaterialPlan};
 use crate::map3d::planner::{Instance, View};
@@ -691,11 +702,16 @@ impl Planner {
                 true,
             )
             .show_header(ui, |ui| {
+                let icon = crate::ui_polish::row_height(ui);
+                let reserved = icon
+                    + crate::ui_polish::small_button_width(ui, "Save")
+                    + crate::ui_polish::small_button_width(ui, "Remove")
+                    + ui.spacing().item_spacing.x * 3.0;
                 if ui
                     .add_sized(
                         [
-                            (ui.available_width() - 145.).max(45.),
-                            ui.spacing().interact_size.y,
+                            (ui.available_width() - reserved).max(45.),
+                            crate::ui_polish::row_height(ui),
                         ],
                         egui::Button::selectable(selected, &name)
                             .right_text("")
@@ -712,16 +728,23 @@ impl Planner {
                         members.first().copied(),
                     );
                 }
-                let response = ui.add_sized([20., 20.], egui::Button::new(""));
+                let response = ui.add_sized([icon, icon], egui::Button::new(""));
                 let center = response.rect.center();
                 let stroke = egui::Stroke::new(1.4_f32, ui.visuals().text_color());
+                let half = icon * 0.3;
                 ui.painter().line_segment(
-                    [center + egui::vec2(0., -6.), center + egui::vec2(0., 6.)],
+                    [
+                        center + egui::vec2(0., -half),
+                        center + egui::vec2(0., half),
+                    ],
                     stroke,
                 );
-                for y in [-6., 6.] {
+                for y in [-half, half] {
                     ui.painter().line_segment(
-                        [center + egui::vec2(-3., y), center + egui::vec2(3., y)],
+                        [
+                            center + egui::vec2(-half / 2., y),
+                            center + egui::vec2(half / 2., y),
+                        ],
                         stroke,
                     );
                 }
@@ -729,19 +752,20 @@ impl Planner {
                     self.renaming_base = Some((base_id, name.clone()));
                 }
                 response.on_hover_text("Rename base");
-                if ui.small_button("Save").clicked() {
-                    let snapshot = self.snapshot(Some(&members));
-                    self.library.begin_save(name.clone(), snapshot);
-                }
                 if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new("Remove").color(crate::ui_polish::RED),
-                        )
-                        .small(),
+                    .add_sized(
+                        [
+                            crate::ui_polish::small_button_width(ui, "Save"),
+                            crate::ui_polish::row_height(ui),
+                        ],
+                        egui::Button::new("Save").small(),
                     )
                     .clicked()
                 {
+                    let snapshot = self.snapshot(Some(&members));
+                    self.library.begin_save(name.clone(), snapshot);
+                }
+                if remove_button(ui) {
                     remove.extend(ids.clone());
                 }
             })
@@ -771,8 +795,11 @@ impl Planner {
                         if ui
                             .add_sized(
                                 [
-                                    (ui.available_width() - 65.).max(40.),
-                                    ui.spacing().interact_size.y,
+                                    (ui.available_width()
+                                        - crate::ui_polish::small_button_width(ui, "Remove")
+                                        - ui.spacing().item_spacing.x)
+                                        .max(40.),
+                                    crate::ui_polish::row_height(ui),
                                 ],
                                 egui::Button::selectable(self.selected_ids.contains(&id), &name)
                                     .right_text("")
@@ -789,15 +816,7 @@ impl Planner {
                                 Some(id),
                             );
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Remove").color(crate::ui_polish::RED),
-                                )
-                                .small(),
-                            )
-                            .clicked()
-                        {
+                        if remove_button(ui) {
                             remove.extend(ids.clone());
                         }
                     })
@@ -810,8 +829,13 @@ impl Planner {
                                 if ui
                                     .add_sized(
                                         [
-                                            (ui.available_width() - 65.).max(40.),
-                                            ui.spacing().interact_size.y,
+                                            (ui.available_width()
+                                                - crate::ui_polish::small_button_width(
+                                                    ui, "Remove",
+                                                )
+                                                - ui.spacing().item_spacing.x)
+                                                .max(40.),
+                                            crate::ui_polish::row_height(ui),
                                         ],
                                         egui::Button::selectable(
                                             self.selected_ids.contains(&child),
@@ -831,16 +855,7 @@ impl Planner {
                                         Some(id),
                                     );
                                 }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Remove")
-                                                .color(crate::ui_polish::RED),
-                                        )
-                                        .small(),
-                                    )
-                                    .clicked()
-                                {
+                                if remove_button(ui) {
                                     remove.insert(child);
                                 }
                             });
@@ -998,7 +1013,7 @@ impl Planner {
             .and_then(|id| self.plan.placements.iter().find(|p| p.id == id))
             .cloned()
         else {
-            crate::ui_polish::empty_state(ui, "No base piece selected.");
+            crate::ui_polish::empty_detail_state(ui, "No base piece selected.");
             return;
         };
         let Some(owner) = rules::find_piece(&self.data.pieces, &parent.tech).cloned() else {
@@ -1080,20 +1095,15 @@ impl Planner {
         {
             ui.push_id(attachment.id, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        rules::find_piece(&self.data.pieces, &attachment.tech)
-                            .map(|p| p.name.as_str())
-                            .unwrap_or(&attachment.tech),
-                    );
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("Remove").color(crate::ui_polish::RED),
-                            )
-                            .small(),
-                        )
-                        .clicked()
-                    {
+                    let name = rules::find_piece(&self.data.pieces, &attachment.tech)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or(&attachment.tech);
+                    let width = (ui.available_width()
+                        - crate::ui_polish::small_button_width(ui, "Remove")
+                        - ui.spacing().item_spacing.x)
+                        .max(40.);
+                    crate::ui_polish::truncated_label(ui, width, egui::RichText::new(name), name);
+                    if remove_button(ui) {
                         remove = Some(attachment.id);
                     }
                 });
@@ -1120,32 +1130,39 @@ impl Planner {
                 tree.insert(&p.category, i);
             }
         }
-        egui::ScrollArea::vertical()
-            .id_salt("base-interior-list")
-            .max_height(270.)
-            .show(ui, |ui| self.categories(ui, &tree, "interior", true));
+        self.categories(ui, &tree, "interior", true);
     }
     fn right(&mut self, ui: &mut egui::Ui) {
         crate::ui_polish::resizable_section(
             ui,
             "base-components",
             "Base Components",
-            260.,
-            80.,
+            crate::ui_polish::SECTION_HEIGHT_MD,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| self.component_tree(ui),
         );
-        crate::ui_polish::resizable_section(ui, "base-interior", "Interior", 220., 80., |ui| {
-            self.interior_panel(ui)
-        });
-        crate::ui_polish::resizable_section(ui, "base-materials", "Materials", 260., 80., |ui| {
-            self.materials(ui)
-        });
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-interior",
+            "Interior",
+            crate::ui_polish::SECTION_HEIGHT_MD,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
+            |ui| self.interior_panel(ui),
+        );
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-materials",
+            "Materials",
+            crate::ui_polish::SECTION_HEIGHT_MD,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
+            |ui| self.materials(ui),
+        );
         crate::ui_polish::resizable_section(
             ui,
             "base-structural",
             "Structural Integrity",
-            180.,
-            70.,
+            crate::ui_polish::SECTION_HEIGHT_SM,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| {
                 self.dirty |= crate::ui_polish::slider(
                     ui,
@@ -1191,21 +1208,27 @@ impl Planner {
                 }
             },
         );
-        crate::ui_polish::resizable_section(ui, "base-energy", "Energy", 420., 100., |ui| {
-            self.dirty |= crate::ui_polish::slider(
-                ui,
-                egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"),
-                "Sunlight",
-                "1.00",
-            )
-            .changed();
-            if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
-                let control_room = self
-                    .plan
-                    .placements
-                    .iter()
-                    .any(|p| p.tech == "BaseControlRoom");
-                ui.add_enabled_ui(control_room, |ui| {
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-energy",
+            "Energy",
+            crate::ui_polish::SECTION_HEIGHT_LG,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
+            |ui| {
+                self.dirty |= crate::ui_polish::slider(
+                    ui,
+                    egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"),
+                    "Sunlight",
+                    "1.00",
+                )
+                .changed();
+                if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
+                    let control_room = self
+                        .plan
+                        .placements
+                        .iter()
+                        .any(|p| p.tech == "BaseControlRoom");
+                    ui.add_enabled_ui(control_room, |ui| {
                         egui::CollapsingHeader::new("Control Room power settings").show(ui, |ui| {
                             ui.weak("Turn room loads off for the power estimate. Generators continue supplying the base.");
                             for index in 0..self.plan.placements.len() {
@@ -1220,125 +1243,126 @@ impl Planner {
                             }
                         });
                     });
-                if !control_room {
-                    ui.weak("Add a Control Room to plan room power settings.");
+                    if !control_room {
+                        ui.weak("Add a Control Room to plan room power settings.");
+                    }
                 }
-            }
-            // Thermal output still depends on the chosen environment;
-            // charging and scanning always use their active consumption.
-            for index in 0..self.plan.placements.len() {
-                let piece = &self.plan.placements[index];
-                if crate::base_planner_energy::is_vehicle_charger(&piece.tech) {
-                    let mut capacity = piece.charging_capacity.unwrap_or(0.0);
-                    let changed = ui
-                        .push_id((piece.id, "vehicle-capacity"), |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Charging vehicle battery capacity");
-                                ui.add(
-                                    egui::DragValue::new(&mut capacity)
-                                        .range(0.0..=10_000.0)
-                                        .speed(10.0)
-                                        .suffix(" energy"),
+                // Thermal output still depends on the chosen environment;
+                // charging and scanning always use their active consumption.
+                for index in 0..self.plan.placements.len() {
+                    let piece = &self.plan.placements[index];
+                    if crate::base_planner_energy::is_vehicle_charger(&piece.tech) {
+                        let mut capacity = piece.charging_capacity.unwrap_or(0.0);
+                        let changed = ui
+                            .push_id((piece.id, "vehicle-capacity"), |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Charging vehicle battery capacity");
+                                    ui.add(
+                                        egui::DragValue::new(&mut capacity)
+                                            .range(0.0..=10_000.0)
+                                            .speed(10.0)
+                                            .suffix(" energy"),
+                                    )
+                                    .changed()
+                                })
+                                .inner
+                            })
+                            .inner;
+                        if changed {
+                            self.plan.placements[index].charging_capacity =
+                                (capacity > 0.0).then_some(capacity);
+                            self.dirty = true;
+                        }
+                    }
+                    let piece = &self.plan.placements[index];
+                    if crate::base_planner_energy::is_thermal(&piece.tech) {
+                        let name = rules::find_piece(&self.data.pieces, &piece.tech)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or(&piece.tech);
+                        let mut temperature = piece.temperature;
+                        let changed = ui
+                            .push_id(piece.id, |ui| {
+                                ui.label(name);
+                                crate::ui_polish::slider(
+                                    ui,
+                                    egui::Slider::new(&mut temperature, 0.0..=200.0)
+                                        .text("Temperature")
+                                        .suffix(" °C"),
+                                    "Temperature",
+                                    "200 °C",
                                 )
                                 .changed()
                             })
-                            .inner
-                        })
-                        .inner;
-                    if changed {
-                        self.plan.placements[index].charging_capacity =
-                            (capacity > 0.0).then_some(capacity);
-                        self.dirty = true;
+                            .inner;
+                        if changed {
+                            self.plan.placements[index].temperature = temperature;
+                            self.dirty = true;
+                        }
                     }
                 }
-                let piece = &self.plan.placements[index];
-                if crate::base_planner_energy::is_thermal(&piece.tech) {
-                    let name = rules::find_piece(&self.data.pieces, &piece.tech)
-                        .map(|p| p.name.as_str())
-                        .unwrap_or(&piece.tech);
-                    let mut temperature = piece.temperature;
-                    let changed = ui
-                        .push_id(piece.id, |ui| {
-                            ui.label(name);
-                            crate::ui_polish::slider(
-                                ui,
-                                egui::Slider::new(&mut temperature, 0.0..=200.0)
-                                    .text("Temperature")
-                                    .suffix(" °C"),
-                                "Temperature",
-                                "200 °C",
-                            )
-                            .changed()
-                        })
-                        .inner;
-                    if changed {
-                        self.plan.placements[index].temperature = temperature;
-                        self.dirty = true;
+                for index in 0..self.plan.attachments.len() {
+                    let piece = &self.plan.attachments[index];
+                    if crate::base_planner_energy::is_thermal(&piece.tech) {
+                        let mut temperature = piece.temperature;
+                        let changed = ui
+                            .push_id(piece.id, |ui| {
+                                crate::ui_polish::slider(
+                                    ui,
+                                    egui::Slider::new(&mut temperature, 0.0..=200.0)
+                                        .text("Thermal plant temperature")
+                                        .suffix(" °C"),
+                                    "Thermal plant temperature",
+                                    "200 °C",
+                                )
+                                .changed()
+                            })
+                            .inner;
+                        if changed {
+                            self.plan.attachments[index].temperature = temperature;
+                            self.dirty = true;
+                        }
                     }
                 }
-            }
-            for index in 0..self.plan.attachments.len() {
-                let piece = &self.plan.attachments[index];
-                if crate::base_planner_energy::is_thermal(&piece.tech) {
-                    let mut temperature = piece.temperature;
-                    let changed = ui
-                        .push_id(piece.id, |ui| {
-                            crate::ui_polish::slider(
-                                ui,
-                                egui::Slider::new(&mut temperature, 0.0..=200.0)
-                                    .text("Thermal plant temperature")
-                                    .suffix(" °C"),
-                                "Thermal plant temperature",
-                                "200 °C",
-                            )
-                            .changed()
-                        })
-                        .inner;
-                    if changed {
-                        self.plan.attachments[index].temperature = temperature;
-                        self.dirty = true;
-                    }
+                let summary = self.summary();
+                crate::ui_polish::card(ui, |ui| {
+                    crate::ui_polish::stat(
+                        ui,
+                        "Production",
+                        format!("{:.2} /s", summary.production),
+                        crate::ui_polish::GREEN,
+                    );
+                    crate::ui_polish::stat(
+                        ui,
+                        "Consumption",
+                        format!("{:.2} /s", summary.consumption),
+                        crate::ui_polish::GOLD,
+                    );
+                    crate::ui_polish::stat(
+                        ui,
+                        "Capacity",
+                        format!("{:.0} power", summary.capacity),
+                        crate::ui_polish::ACCENT,
+                    );
+                    ui.separator();
+                    crate::ui_polish::stat(
+                        ui,
+                        "Balance",
+                        format!("{:+.2} /s", summary.production - summary.consumption),
+                        if summary.production >= summary.consumption {
+                            crate::ui_polish::GREEN
+                        } else {
+                            crate::ui_polish::RED
+                        },
+                    );
+                });
+                let curves = self.power_curves();
+                self.power_simulation
+                    .ui(ui, &crate::planning::load(&self.root, ui.ctx()), &curves);
+                for unknown in summary.unknown {
+                    ui.weak(unknown);
                 }
-            }
-            let summary = self.summary();
-            crate::ui_polish::card(ui, |ui| {
-                crate::ui_polish::stat(
-                    ui,
-                    "Production",
-                    format!("{:.2} /s", summary.production),
-                    crate::ui_polish::GREEN,
-                );
-                crate::ui_polish::stat(
-                    ui,
-                    "Consumption",
-                    format!("{:.2} /s", summary.consumption),
-                    crate::ui_polish::GOLD,
-                );
-                crate::ui_polish::stat(
-                    ui,
-                    "Capacity",
-                    format!("{:.0} power", summary.capacity),
-                    crate::ui_polish::ACCENT,
-                );
-                ui.separator();
-                crate::ui_polish::stat(
-                    ui,
-                    "Balance",
-                    format!("{:+.2} /s", summary.production - summary.consumption),
-                    if summary.production >= summary.consumption {
-                        crate::ui_polish::GREEN
-                    } else {
-                        crate::ui_polish::RED
-                    },
-                );
-            });
-            let curves = self.power_curves();
-            self.power_simulation
-                .ui(ui, &crate::planning::load(&self.root, ui.ctx()), &curves);
-            for unknown in summary.unknown {
-                ui.weak(unknown);
-            }
-        });
+            },
+        );
     }
     /// Use a face model authored for its parent room (underwater hatch by
     /// default), including the short end wall of a moonpool or large room.
@@ -1856,8 +1880,8 @@ impl Planner {
             ui,
             "base-catalog-section",
             "Catalog",
-            420.,
-            100.,
+            crate::ui_polish::SECTION_HEIGHT_LG,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| {
                 crate::ui_polish::search_field(ui, &mut self.search, "Search base pieces…");
                 let query = self.search.to_lowercase();
@@ -1872,9 +1896,7 @@ impl Planner {
                         tree.insert(&piece.category, i);
                     }
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("base-catalog")
-                    .show(ui, |ui| self.categories(ui, &tree, "catalog", false));
+                self.categories(ui, &tree, "catalog", false);
             },
         );
         import
@@ -1882,16 +1904,16 @@ impl Planner {
     fn sidebars(&mut self, ctx: &egui::Context) -> bool {
         let mut import = false;
         egui::SidePanel::left("base-options")
-            .default_width(320.)
-            .width_range(240.0..=480.0)
+            .default_width(crate::ui_polish::LIST_SIDEBAR.default)
+            .width_range(crate::ui_polish::LIST_SIDEBAR.range())
             .show(ctx, |ui| {
                 import = crate::ui_polish::sidebar_scroll_pill(ui, "base-left", false, |ui| {
                     self.left(ui)
                 });
             });
         egui::SidePanel::right("base-requirements")
-            .default_width(360.)
-            .width_range(280.0..=580.0)
+            .default_width(crate::ui_polish::INSPECTOR_SIDEBAR.default)
+            .width_range(crate::ui_polish::INSPECTOR_SIDEBAR.range())
             .show(ctx, |ui| {
                 crate::ui_polish::sidebar_scroll(ui, "base-right", |ui| self.right(ui));
             });
@@ -1910,7 +1932,7 @@ impl Planner {
         }
         if self.error.is_some() {
             let mut import = false;
-            egui::CentralPanel::default().show(ctx,|ui|{ui.heading("Base Planning");ui.label("Import Habitat Builder pieces, models and building rules from your installed game.");import=ui.button("Import base planning data").clicked();if self.root.join("base-planner.json").exists(){ui.weak(self.error.as_deref().unwrap_or_default());}});
+            egui::CentralPanel::default().show(ctx,|ui|{crate::ui_polish::page_header(ui,"Base Planning");ui.label("Import Habitat Builder pieces, models and building rules from your installed game.");import=ui.button("Import base planning data").clicked();if self.root.join("base-planner.json").exists(){ui.weak(self.error.as_deref().unwrap_or_default());}});
             return import;
         }
         let import = self.sidebars(ctx);

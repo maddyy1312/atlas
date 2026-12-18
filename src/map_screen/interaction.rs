@@ -59,12 +59,12 @@ impl Atlas {
             });
         });
         egui::SidePanel::left("controls")
-            .default_width(310.0)
-            .width_range(270.0..=440.0)
+            .default_width(crate::ui_polish::LIST_SIDEBAR.default)
+            .width_range(crate::ui_polish::LIST_SIDEBAR.range())
             .show_animated(ctx, self.left_open, |ui| {
                 crate::ui_polish::sidebar_scroll_pill(ui, "controls_scroll", false, |ui| {
                         crate::ui_polish::resizable_section_state(
-                            ui, "map-markers", "Markers", 200., 70., false, None, |ui| {
+                            ui, "map-markers", "Markers", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui| {
                             ui.toggle_value(&mut self.placing_pin, "Place marker on map");
                             let mut remove = None;
                             for (index, pin) in self.pins.iter_mut().enumerate() {
@@ -96,7 +96,7 @@ impl Atlas {
                             },
                         );
                         crate::ui_polish::resizable_section_state(
-                            ui, "map-goto", "Go to", 90., 60., false, None, |ui| {
+                            ui, "map-goto", "Go to", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui| {
                                 ui.label("X / Z");
                                 ui.horizontal(|ui| {
                                     ui.add(egui::DragValue::new(&mut self.goto[0]));
@@ -111,7 +111,7 @@ impl Atlas {
                             },
                         );
                         crate::ui_polish::resizable_section_state(
-                            ui, "map-layer", "Map layer", 380., 100., true, None, |ui| {
+                            ui, "map-layer", "Map layer", crate::ui_polish::SECTION_HEIGHT_LG, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
                                 let old_layer = self.layer;
                                 let old_mode = self.small_caves;
                                 let old_cave = self.cave_step;
@@ -152,7 +152,13 @@ impl Atlas {
                                 } else {
                                     // Surface includes land; preserve the dataset indices for caves.
                                     self.biome_step = self.biome_step.clamp(1, 5);
-                                    ui.label(self.meta.layer_name(self.biome_step));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.strong(self.meta.layer_name(self.biome_step));
+                                        ui.weak(format!(
+                                            "layer {} of 5",
+                                            self.biome_step
+                                        ));
+                                    });
                                     crate::ui_polish::slider(
                                         ui,
                                         egui::Slider::new(&mut self.biome_step, 1..=5)
@@ -283,7 +289,7 @@ impl Atlas {
                             },
                         );
                         crate::ui_polish::resizable_section_enabled(
-                            ui, "map-save-data", "Save Data", 280., 80., false, None,
+                            ui, "map-save-data", "Save Data", crate::ui_polish::SECTION_HEIGHT_MD, crate::ui_polish::SECTION_MIN_HEIGHT, false, None,
                             self.save.is_some(),
                             Some("load a save first"),
                             |ui| {
@@ -336,7 +342,7 @@ impl Atlas {
                         );
                         self.filter_panel(ui);
                         crate::ui_polish::resizable_section_state(
-                            ui, "map-objects", "Objects", 480., 120., true, None, |ui| {
+                            ui, "map-objects", "Objects", crate::ui_polish::SECTION_HEIGHT_XL, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
                                 if ui.button("Clear selection").clicked() {
                                     self.selected.clear();
                                     self.selected_biome = None;
@@ -398,16 +404,16 @@ impl Atlas {
                 });
             });
         egui::SidePanel::right("inspector")
-            .default_width(330.0)
-            .width_range(270.0..=520.0)
+            .default_width(crate::ui_polish::INSPECTOR_SIDEBAR.default)
+            .width_range(crate::ui_polish::INSPECTOR_SIDEBAR.range())
             .show_animated(ctx, self.right_open, |ui| {
                 crate::ui_polish::sidebar_scroll(ui, "inspector_scroll", |ui| {
                     crate::ui_polish::resizable_section_state(
                         ui,
                         "map-biome",
                         "Biome",
-                        260.,
-                        80.,
+                        crate::ui_polish::SECTION_HEIGHT_MD,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
                         true,
                         None,
                         |ui| crate::ui_polish::card(ui, |ui| self.biome_panel(ui)),
@@ -416,8 +422,8 @@ impl Atlas {
                         ui,
                         "map-object-data",
                         "Object Data",
-                        380.,
-                        100.,
+                        crate::ui_polish::SECTION_HEIGHT_LG,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
                         true,
                         None,
                         |ui| {
@@ -434,8 +440,8 @@ impl Atlas {
                         ui,
                         "map-marker-colors",
                         "Marker colors",
-                        260.,
-                        80.,
+                        crate::ui_polish::SECTION_HEIGHT_MD,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
                         false,
                         None,
                         |ui| {
@@ -462,8 +468,8 @@ impl Atlas {
                         ui,
                         "map-biome-legend",
                         "Biome legend",
-                        300.,
-                        80.,
+                        crate::ui_polish::SECTION_HEIGHT_MD,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
                         false,
                         None,
                         |ui| {
@@ -1123,6 +1129,8 @@ impl Atlas {
                         .unwrap_or_default()
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Keep the button clear of the floating switcher pill.
+                    ui.add_space(crate::game_profile::switcher_horizontal_clearance());
                     if let Some((viewer, _)) = terrain_view.as_mut()
                         && ui.button("Export Map PNG").clicked()
                     {
@@ -1136,7 +1144,8 @@ impl Atlas {
                                     .color(crate::ui_polish::MUTED),
                             )
                             .truncate(),
-                        );
+                        )
+                        .on_hover_text(format!("{}{}", self.status, depth_label));
                     });
                 });
                 if !self.terrain_lod

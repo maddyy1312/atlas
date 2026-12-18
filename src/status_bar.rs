@@ -2,8 +2,7 @@
 //! Width allocation shares `ui_polish` bar-row constants so this row
 //! and `bar_row` cannot drift apart.
 use crate::ui_polish::{
-    BAR_HEIGHT, BAR_RADIUS, SPINNER_SIZE, STATUS_BAR_FRACTION, STATUS_BAR_MIN_WIDTH,
-    STATUS_BAR_WIDTH, TEXT_PAD,
+    BAR_HEIGHT, BAR_RADIUS, STATUS_BAR_FRACTION, STATUS_BAR_MIN_WIDTH, STATUS_BAR_WIDTH, TEXT_PAD,
 };
 use eframe::egui;
 pub fn row(
@@ -15,7 +14,7 @@ pub fn row(
     remaining: &str,
     actions: impl FnOnce(&mut egui::Ui),
 ) {
-    let height = ui.spacing().interact_size.y;
+    let height = crate::ui_polish::row_height(ui);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), height),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -28,20 +27,21 @@ pub fn row(
                 |ui| {
                     // Reserved square: the spinner must never paint over text.
                     if running {
-                        ui.add_sized([SPINNER_SIZE, SPINNER_SIZE], egui::Spinner::new());
+                        ui.add_sized([height, height], egui::Spinner::new());
                     } else {
-                        ui.add_sized([SPINNER_SIZE, SPINNER_SIZE], egui::Label::new("•"));
+                        ui.add_sized([height, height], egui::Label::new("•"));
                     }
                     // Status sized to its text and left-aligned, percentage
                     // outside the bar: fixed centred boxes left "Stopped"
                     // and "0%" cramped against each other at the left edge.
-                    let status_width =
-                        (crate::ui_polish::text_width(ui, status) + TEXT_PAD).clamp(48., 150.);
+                    let status_width = (crate::ui_polish::text_width(ui, status) + TEXT_PAD)
+                        .clamp(48., crate::ui_polish::scaled_height(ui, 150.));
                     ui.allocate_ui_with_layout(
                         egui::vec2(status_width, height),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.add(egui::Label::new(status).truncate().halign(egui::Align::Min));
+                            ui.add(egui::Label::new(status).truncate().halign(egui::Align::Min))
+                                .on_hover_text(status);
                         },
                     );
                     let status_text = if progress.is_finite() {
@@ -79,14 +79,21 @@ pub fn row(
                     };
                     let info_width = (ui.available_width() - eta_width).max(0.);
                     if info_width >= 60. {
-                        ui.add_sized([info_width, height], egui::Label::new(info).truncate());
+                        crate::ui_polish::truncated_label(
+                            ui,
+                            info_width,
+                            egui::RichText::new(info),
+                            info,
+                        );
                     } else if eta_width > 0. {
                         ui.add_space(info_width);
                     }
                     if !remaining.is_empty() {
-                        ui.add_sized(
-                            [ui.available_width().max(0.), height],
-                            egui::Label::new(remaining).truncate(),
+                        crate::ui_polish::truncated_label(
+                            ui,
+                            ui.available_width().max(0.),
+                            egui::RichText::new(remaining),
+                            remaining,
                         );
                     }
                 },

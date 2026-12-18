@@ -146,7 +146,7 @@ impl Events {
         let Some(document) = &self.document else {
             let mut import = false;
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading(if crate::game_profile::active() == crate::game_profile::Game::BelowZero { "Events and contacts" } else { "Events and radio" });
+                crate::ui_polish::page_header(ui, if crate::game_profile::active() == crate::game_profile::Game::BelowZero { "Events and contacts" } else { "Events and radio" });
                 if let Some(error) = &self.error { ui.label(error); }
                 ui.label("Import event records from your selected game to view radio messages, story events and their triggers.");
                 import = ui.button("Import events…").clicked();
@@ -157,10 +157,11 @@ impl Events {
         let query = self.search.trim().to_lowercase();
         let groups = matching_groups(&document.events, &query);
         egui::SidePanel::left("events_sidebar")
-            .default_width(340.0)
-            .width_range(240.0..=520.0)
+            .default_width(crate::ui_polish::LIST_SIDEBAR.default)
+            .width_range(crate::ui_polish::LIST_SIDEBAR.range())
             .show(ctx, |ui| {
-                ui.heading(
+                crate::ui_polish::page_header(
+                    ui,
                     if crate::game_profile::active() == crate::game_profile::Game::BelowZero {
                         "Events and contacts"
                     } else {
@@ -187,67 +188,65 @@ impl Events {
                         self.closed.extend(groups.keys().cloned());
                     }
                 });
-                ui.separator();
                 crate::ui_polish::bounded_list_scroll(ui, "events_list_scroll", None, |ui| {
                     // Bottom padding is added after the categories below.
                     if groups.is_empty() {
                         crate::ui_polish::empty_state(ui, "No matching events.");
                     }
                     for (category, indices) in &groups {
+                        // L2 plain collapsing inside the single list
+                        // scroll; resizable sections here nested a
+                        // second scrollbar per category.
                         let open = !self.closed.contains(category);
-                        let (_, header_clicked) = crate::ui_polish::resizable_section_state(
-                            ui,
-                            &format!("event-category-{category}"),
-                            &format!("{} ({})", category, indices.len()),
-                            (48. + indices.len() as f32 * 28.).min(420.),
-                            60.,
-                            true,
-                            Some(open),
-                            |ui| {
-                                for &index in indices {
-                                    let event = &document.events[index];
-                                    ui.horizontal(|ui| {
-                                        let badge = self
-                                            .save
-                                            .as_ref()
-                                            .map(|save| event_badge(save, &event.id));
-                                        let color = badge
-                                            .as_ref()
-                                            .map(|(_, color)| *color)
-                                            .unwrap_or(ui.visuals().text_color());
-                                        let badge_text_width = badge.as_ref().map(|(text, _)| {
-                                            ui.painter()
-                                                .layout_no_wrap(
-                                                    text.clone(),
-                                                    egui::TextStyle::Small.resolve(ui.style()),
-                                                    color,
-                                                )
-                                                .size()
-                                                .x
-                                        });
-                                        let width = event_row_width(
-                                            ui.available_width(),
-                                            badge_text_width,
-                                            ui.spacing().item_spacing.x,
-                                        );
-                                        let response = event_row(
-                                            ui,
-                                            width,
-                                            self.selected == Some(index),
-                                            &event.title,
-                                            color,
-                                        );
-                                        if response.on_hover_text(&event.title).clicked() {
-                                            self.selected = Some(index);
-                                        }
-                                        if let Some((badge, color)) = badge {
-                                            crate::ui_polish::badge(ui, &badge, color);
-                                        }
+                        let header = egui::CollapsingHeader::new(format!(
+                            "{} ({})",
+                            category,
+                            indices.len()
+                        ))
+                        .id_salt(format!("event-category-{category}"))
+                        .open(Some(open))
+                        .show(ui, |ui| {
+                            for &index in indices {
+                                let event = &document.events[index];
+                                ui.horizontal(|ui| {
+                                    let badge =
+                                        self.save.as_ref().map(|save| event_badge(save, &event.id));
+                                    let color = badge
+                                        .as_ref()
+                                        .map(|(_, color)| *color)
+                                        .unwrap_or(ui.visuals().text_color());
+                                    let badge_text_width = badge.as_ref().map(|(text, _)| {
+                                        ui.painter()
+                                            .layout_no_wrap(
+                                                text.clone(),
+                                                egui::TextStyle::Small.resolve(ui.style()),
+                                                color,
+                                            )
+                                            .size()
+                                            .x
                                     });
-                                }
-                            },
-                        );
-                        if header_clicked {
+                                    let width = event_row_width(
+                                        ui.available_width(),
+                                        badge_text_width,
+                                        ui.spacing().item_spacing.x,
+                                    );
+                                    let response = event_row(
+                                        ui,
+                                        width,
+                                        self.selected == Some(index),
+                                        &event.title,
+                                        color,
+                                    );
+                                    if response.on_hover_text(&event.title).clicked() {
+                                        self.selected = Some(index);
+                                    }
+                                    if let Some((badge, color)) = badge {
+                                        crate::ui_polish::badge(ui, &badge, color);
+                                    }
+                                });
+                            }
+                        });
+                        if header.header_response.clicked() {
                             if open {
                                 self.closed.insert(category.clone());
                             } else {
@@ -262,163 +261,143 @@ impl Events {
             self.playing_entry = self.selected;
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt(("events_detail_scroll", self.selected))
-                .show(ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_max_width(ui.available_width().min(1040.));
-                        ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
-                        let Some(index) = self.selected else {
-                            ui.heading(
-                                if crate::game_profile::active()
-                                    == crate::game_profile::Game::BelowZero
-                                {
-                                    "Events and contacts"
-                                } else {
-                                    "Events and radio"
-                                },
-                            );
-                            ui.label(
-                                "Select an event to view its message, conditions and consequences.",
-                            );
-                            return;
-                        };
-                        let event = &document.events[index];
-                        ui.heading(&event.title);
-                        if let Some(save) = &self.save {
-                            let (text, color) = event_badge(save, &event.id);
-                            crate::ui_polish::badge(ui, &text, color);
-                        }
-                        ui.label(RichText::new(&event.category).weak());
-                        ui.separator();
-                        if let Some(save) = &self.save
-                            && let Some(remaining) =
-                                crate::saves::scheduled_remaining(save, &event.id)
+            crate::ui_polish::central_scroll(ui, ("events_detail_scroll", self.selected), |ui| {
+                crate::ui_polish::reading_column(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
+                    let Some(index) = self.selected else {
+                        crate::ui_polish::empty_detail_state(
+                            ui,
+                            "Select an event to view its message, conditions and consequences.",
+                        );
+                        return;
+                    };
+                    let event = &document.events[index];
+                    ui.add_space(crate::ui_polish::PAGE_TOP_INSET);
+                    ui.heading(&event.title);
+                    if let Some(save) = &self.save {
+                        let (text, color) = event_badge(save, &event.id);
+                        crate::ui_polish::badge(ui, &text, color);
+                    }
+                    ui.label(RichText::new(&event.category).weak());
+                    ui.separator();
+                    if let Some(save) = &self.save
+                        && let Some(remaining) = crate::saves::scheduled_remaining(save, &event.id)
+                    {
+                        crate::ui_polish::badge(
+                            ui,
+                            &format!("{} remaining · saved clock", duration(remaining)),
+                            crate::ui_polish::GOLD,
+                        );
+                    }
+                    if !event.message.is_empty() {
+                        section(ui, "Message", &event.message);
+                    }
+                    if !event.audio.is_empty() {
+                        crate::ui_polish::card(ui, |ui| {
+                            self.player.ui(ui, &self.data_dir, &event.audio)
+                        });
+                    }
+                    for cue in &event.unavailable_audio {
+                        ui.weak(format!("No audible sample in game cue: {cue}"));
+                    }
+                    if !event.conditions.is_empty() {
+                        crate::ui_polish::card(ui, |ui| {
+                            ui.strong("Conditions and prerequisites");
+                            for (i, condition) in event.conditions.iter().enumerate() {
+                                if i > 0 {
+                                    ui.separator();
+                                }
+                                ui.add(
+                                    egui::Label::new(friendly_condition(
+                                        condition,
+                                        &document.events,
+                                    ))
+                                    .wrap()
+                                    .halign(egui::Align::Min),
+                                );
+                                if let Some(save) = &self.save {
+                                    for (label, state) in
+                                        crate::saves::condition_checks(save, condition)
+                                            .into_iter()
+                                            .filter(|(_, state)| state.is_some())
+                                    {
+                                        ui.horizontal_wrapped(|ui| {
+                                            crate::ui_polish::badge(
+                                                ui,
+                                                if state == Some(true) { "Met" } else { "Unmet" },
+                                                if state == Some(true) {
+                                                    crate::ui_polish::GREEN
+                                                } else {
+                                                    crate::ui_polish::RED
+                                                },
+                                            );
+                                            ui.label(
+                                                RichText::new(label)
+                                                    .small()
+                                                    .color(crate::ui_polish::MUTED),
+                                            );
+                                        });
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    if document.presentation_version >= 2 {
+                        if !event.trigger.starts_with("Alternative routes")
+                            && event.trigger != "Serialized story condition:"
                         {
-                            crate::ui_polish::badge(
-                                ui,
-                                &format!("{} remaining · saved clock", duration(remaining)),
-                                crate::ui_polish::GOLD,
-                            );
+                            section(ui, "Trigger", &event.trigger);
                         }
-                        if !event.message.is_empty() {
-                            section(ui, "Message", &event.message);
+                        if let Some(delay) = event.delay_seconds {
+                            ui.label(format!("Delay: {}", duration(delay)));
+                            ui.add_space(crate::ui_polish::SPACE_SM);
                         }
-                        if !event.audio.is_empty() {
+                        if !event.effects.is_empty() {
                             crate::ui_polish::card(ui, |ui| {
-                                self.player.ui(ui, &self.data_dir, &event.audio)
-                            });
-                        }
-                        for cue in &event.unavailable_audio {
-                            ui.weak(format!("No audible sample in game cue: {cue}"));
-                        }
-                        if !event.conditions.is_empty() {
-                            crate::ui_polish::card(ui, |ui| {
-                                ui.strong("Conditions and prerequisites");
-                                for (i, condition) in event.conditions.iter().enumerate() {
+                                ui.strong("Effects");
+                                for (i, effect) in event.effects.iter().enumerate() {
                                     if i > 0 {
                                         ui.separator();
                                     }
                                     ui.add(
-                                        egui::Label::new(friendly_condition(
-                                            condition,
-                                            &document.events,
-                                        ))
-                                        .wrap()
-                                        .halign(egui::Align::Min),
+                                        egui::Label::new(friendly_effect(effect, &document.events))
+                                            .wrap()
+                                            .halign(egui::Align::Min),
                                     );
-                                    if let Some(save) = &self.save {
-                                        for (label, state) in
-                                            crate::saves::condition_checks(save, condition)
-                                                .into_iter()
-                                                .filter(|(_, state)| state.is_some())
-                                        {
-                                            ui.horizontal_wrapped(|ui| {
-                                                crate::ui_polish::badge(
-                                                    ui,
-                                                    if state == Some(true) {
-                                                        "Met"
-                                                    } else {
-                                                        "Unmet"
-                                                    },
-                                                    if state == Some(true) {
-                                                        crate::ui_polish::GREEN
-                                                    } else {
-                                                        crate::ui_polish::RED
-                                                    },
-                                                );
-                                                ui.label(
-                                                    RichText::new(label)
-                                                        .small()
-                                                        .color(crate::ui_polish::MUTED),
-                                                );
-                                            });
-                                        }
-                                    }
                                 }
                             });
                         }
-                        if document.presentation_version >= 2 {
-                            if !event.trigger.starts_with("Alternative routes")
-                                && event.trigger != "Serialized story condition:"
-                            {
-                                section(ui, "Trigger", &event.trigger);
-                            }
-                            if let Some(delay) = event.delay_seconds {
-                                ui.label(format!("Delay: {}", duration(delay)));
-                                ui.add_space(crate::ui_polish::SPACE_SM);
-                            }
-                            if !event.effects.is_empty() {
-                                crate::ui_polish::card(ui, |ui| {
-                                    ui.strong("Effects");
-                                    for (i, effect) in event.effects.iter().enumerate() {
-                                        if i > 0 {
-                                            ui.separator();
-                                        }
-                                        ui.add(
-                                            egui::Label::new(friendly_effect(
-                                                effect,
-                                                &document.events,
-                                            ))
-                                            .wrap()
-                                            .halign(egui::Align::Min),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                        crate::ui_polish::resizable_section_state(
-                            ui,
-                            "event-game-data",
-                            "Game data",
-                            260.,
-                            70.,
-                            false,
-                            None,
-                            |ui| {
-                                ui.label(format!("Record ID: {}", event.id));
-                                ui.collapsing("Raw conditions and effects", |ui| {
-                                    for text in event.conditions.iter().chain(&event.effects) {
-                                        ui.label(text);
-                                    }
-                                });
-                                if self.display.file_paths && !event.source.is_empty() {
-                                    ui.label(&event.source);
+                    }
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "event-game-data",
+                        "Game data",
+                        crate::ui_polish::SECTION_HEIGHT_MD,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
+                        false,
+                        None,
+                        |ui| {
+                            ui.label(format!("Record ID: {}", event.id));
+                            ui.collapsing("Raw conditions and effects", |ui| {
+                                for text in event.conditions.iter().chain(&event.effects) {
+                                    ui.label(text);
                                 }
-                                if !event.code.is_empty() {
-                                    ui.collapsing("Extracted trigger code", |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&event.code).monospace(),
-                                            )
+                            });
+                            if self.display.file_paths && !event.source.is_empty() {
+                                ui.label(&event.source);
+                            }
+                            if !event.code.is_empty() {
+                                ui.collapsing("Extracted trigger code", |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&event.code).monospace())
                                             .wrap(),
-                                        );
-                                    });
-                                }
-                            },
-                        );
-                    });
+                                    );
+                                });
+                            }
+                        },
+                    );
                 });
+            });
         });
         if import {
             self.stop_audio();
@@ -447,7 +426,7 @@ fn event_row(
     color: egui::Color32,
 ) -> egui::Response {
     ui.add_sized(
-        [width, ui.spacing().interact_size.y],
+        [width, crate::ui_polish::row_height(ui)],
         egui::Button::selectable(
             selected,
             (RichText::new(title).color(color), egui::Atom::grow()),
