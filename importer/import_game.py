@@ -3364,8 +3364,20 @@ class Importer:
                     raise
                 order = {key: index for index, key in enumerate(group)}
                 jobs.sort(key=lambda job: order.get(job["key"], -1))
-                with self.__dict__.setdefault("_publish_lock", threading.Lock()):
-                    self._publish_jobs(jobs)
+                if jobs:
+                    with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+                        self._publish_jobs(jobs)
+                else:
+                    emit(
+                        stage="Finalising import",
+                        message=(
+                            "Setup group "
+                            + ", ".join(group)
+                            + " generated no publishable sections; "
+                            "nothing was published for this group"
+                        ),
+                        progress=None,
+                    )
             finally:
                 self._deferred_publish_jobs = None
                 for key, tree in isolated.items():
