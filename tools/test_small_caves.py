@@ -1,6 +1,6 @@
 from test_support import data_file, evidence_file
 from pathlib import Path
-import json, subprocess, tempfile, struct, unittest, array, sys
+import json, os, shutil, subprocess, tempfile, struct, unittest, array, sys
 from build_small_caves import group, NAMES
 
 BASE = Path(__file__).resolve().parents[1]
@@ -31,10 +31,16 @@ class SmallCavesTests(unittest.TestCase):
     def test_overlapping_caves_follow_authored_tags_at_their_own_height(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            binary = root / "classify"
+            compiler = next(
+                (shutil.which(c) for c in ("clang++", "g++", "c++") if shutil.which(c)),
+                None,
+            )
+            if compiler is None:
+                self.skipTest("C++17 compiler unavailable")
+            binary = root / ("classify.exe" if os.name == "nt" else "classify")
             subprocess.run(
                 [
-                    "clang++",
+                    compiler,
                     "-O2",
                     "-std=c++17",
                     str(BASE / "tools/build_small_caves.cpp"),

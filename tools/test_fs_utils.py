@@ -18,7 +18,11 @@ class EnsureDirTests(unittest.TestCase):
     def test_through_symlink_creates_in_target(self):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d)/"target"; target.mkdir()
-            link = Path(d)/"link"; link.symlink_to(target, target_is_directory=True)
+            link = Path(d)/"link"
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
             ensure_dir(link/"parsed-prefabs", exist_ok=True)
             self.assertTrue((target/"parsed-prefabs").is_dir())
             ensure_dir(link/"parsed-prefabs", exist_ok=True)
@@ -47,7 +51,11 @@ class EnsureDirTests(unittest.TestCase):
     def test_resolve_path_tail(self):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d)/"target"; target.mkdir()
-            link = Path(d)/"link"; link.symlink_to(target, target_is_directory=True)
+            link = Path(d)/"link"
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
             self.assertEqual(resolve_path(link/"x"/"y"), Path(os.path.realpath(target))/"x"/"y")
 if __name__ == "__main__":
     unittest.main()
