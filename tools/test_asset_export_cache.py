@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from asset_export_cache import ExportCache
+from asset_export_cache import ExportCache, _manifest, _stat_fingerprint
 
 
 def fake_assetstudio(calls, ambiguous=False, layout=None):
@@ -233,6 +233,35 @@ class ExportCacheTests(unittest.TestCase):
             self.assertEqual((root / "two/1.txt").read_text(), "dump of alpha")
 
 
+
+
+class ManifestWalkTests(unittest.TestCase):
+    def test_manifest_and_fingerprint_cover_nested_files(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "sub/deep").mkdir(parents=True)
+            (root / "a.txt").write_text("a", encoding="utf-8")
+            (root / "sub/b.txt").write_text("bb", encoding="utf-8")
+            (root / "sub/deep/c.txt").write_text("ccc", encoding="utf-8")
+            (root / "atlas-export-cache.json").write_text(
+                "{}", encoding="utf-8"
+            )
+            manifest = _manifest(root)
+            self.assertEqual(
+                {name: size for name, (size, _mtime) in manifest.items()},
+                {
+                    "a.txt": 1,
+                    os.path.join("sub", "b.txt"): 2,
+                    os.path.join("sub", "deep", "c.txt"): 3,
+                },
+            )
+            fingerprint = _stat_fingerprint(root)
+            self.assertEqual(
+                [row[0] for row in fingerprint],
+                sorted([*manifest, "atlas-export-cache.json"]),
+            )
 
 
 class BatchSplitSalvageTests(unittest.TestCase):

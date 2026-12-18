@@ -58,14 +58,33 @@ MAX_BATCH_BYTES = 32 * 1024 * 1024
 MAX_BATCH_FILES = 24
 
 
+def _walk_files(folder):
+    """Yield ``(relative path, stat)`` for every file below ``folder``.
+
+    One scandir + one stat per file: manifest validation and
+    fingerprinting walk every file of every cache entry they touch
+    (thousands of dump files for --load-all wreck prefabs), and the
+    previous rglob walk statted each file three times.
+    """
+    stack = [(Path(folder), "")]
+    while stack:
+        current, prefix = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                relative = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((Path(entry.path), relative + os.sep))
+                elif entry.is_file():
+                    yield relative, entry.stat()
+
+
 def _stat_fingerprint(path):
     path = Path(path)
     if path.is_dir():
-        return [
-            [str(p.relative_to(path)), p.stat().st_size, p.stat().st_mtime_ns]
-            for p in sorted(path.rglob("*"))
-            if p.is_file()
-        ]
+        return sorted(
+            [relative, stat.st_size, stat.st_mtime_ns]
+            for relative, stat in _walk_files(path)
+        )
     stat = path.stat()
     return [[path.name, stat.st_size, stat.st_mtime_ns]]
 
@@ -115,9 +134,9 @@ def cache_key(source, options, extra=()):
 
 def _manifest(folder):
     return {
-        str(p.relative_to(folder)): [p.stat().st_size, p.stat().st_mtime_ns]
-        for p in sorted(folder.rglob("*"))
-        if p.is_file() and p.name != MANIFEST
+        relative: [stat.st_size, stat.st_mtime_ns]
+        for relative, stat in sorted(_walk_files(folder))
+        if Path(relative).name != MANIFEST
     }
 
 
