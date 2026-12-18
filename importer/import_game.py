@@ -1972,8 +1972,9 @@ class Importer:
         # The extractor writes the complete Items atlas index, not only craftable recipes.
 
     def events(self, audio=True):
-        if audio:
+        if audio and not getattr(self, "_audio_library_checked", False):
             self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
+            self._audio_library_checked = True
         self.step("Reading radio messages and story events")
         folder = self.build / "work/events-main"
         if getattr(self, "identity", "subnautica") == "below-zero":
@@ -2057,7 +2058,9 @@ class Importer:
             self.event_audio()
 
     def event_audio(self):
-        self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
+        if not getattr(self, "_audio_library_checked", False):
+            self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
+            self._audio_library_checked = True
         self.step("Reading event sounds and music from local game banks")
         audio = self.build / "work/event-audio-source"
         prefixes = [
@@ -2675,6 +2678,23 @@ class Importer:
         # terrain/model extraction when audio was explicitly requested.
         if extra & {"events", "audio"}:
             self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
+            self._audio_library_checked = True
+        # One union SchemaProbe pass for every selected section. Without it
+        # each addon added its types and rescanned the whole assembly
+        # (five runs on a full setup import); later schema() calls reuse
+        # the recorded evidence. Map/crafting need the base evidence,
+        # encyclopedia reference types, events/audio event types, and
+        # planning/field-guide their rule types.
+        schema_types = []
+        if "planning" in extra or "field-guide" in extra:
+            schema_types.append(PLANNING_TYPES)
+        if "field-guide" in extra:
+            schema_types.append(FIELD_GUIDE_TYPES)
+        self.schema(
+            events=bool(extra & {"events", "event-entries", "audio"}),
+            reference="encyclopedia" in extra,
+            types=",".join(schema_types) or None,
+        )
         choices = [o for o in map_profiles.OPTIONS if o["id"] in requested]
         first = choices[0]
         self.args.terrain_source = first["source"]

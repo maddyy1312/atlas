@@ -39,6 +39,7 @@ class SetupSelection(unittest.TestCase):
 
         worker.execute_addon = addon
         worker.tool = lambda *args: calls.append(args)
+        worker.schema = lambda **kwargs: calls.append(("schema", kwargs))
         return worker, calls
 
     def test_mesh_only_base_and_textured_additional_map_are_independent(self):
@@ -48,7 +49,17 @@ class SetupSelection(unittest.TestCase):
                 worker.execute_setup(
                     "mini2-2m,full-quarter", "event-entries", "full-quarter"
                 )
-            self.assertEqual(calls, [("map", True), ("event-entries", False)])
+            self.assertEqual(
+                calls,
+                [
+                    (
+                        "schema",
+                        {"events": True, "reference": False, "types": None},
+                    ),
+                    ("map", True),
+                    ("event-entries", False),
+                ],
+            )
             profiles.assert_called_once_with(worker, "full-quarter", "all", "import")
             saved = json.loads(
                 (worker.output / "map-imports/mini2-2m/profile.json").read_text()
@@ -61,7 +72,16 @@ class SetupSelection(unittest.TestCase):
             worker, calls = self.worker(Path(temp))
             with patch("map_profiles.execute") as profiles, patch("import_game.emit"):
                 worker.execute_setup("mini2-2m,full-quarter", "", "mini2-2m")
-            self.assertEqual(calls, [("map", False)])
+            self.assertEqual(
+                calls,
+                [
+                    (
+                        "schema",
+                        {"events": False, "reference": False, "types": None},
+                    ),
+                    ("map", False),
+                ],
+            )
             profiles.assert_called_once_with(worker, "full-quarter", "mesh", "import")
             saved = json.loads(
                 (worker.output / "map-imports/mini2-2m/profile.json").read_text()
@@ -86,3 +106,24 @@ class SetupSelection(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "matching mesh"):
                 worker.execute_setup("mini2-2m", "", "full-quarter")
             self.assertEqual(calls, [])
+
+
+class SetupSchemaUnion(unittest.TestCase):
+    def test_full_setup_requests_one_union_schema_pass(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = SetupSelection().worker(Path(temp))
+            with patch("map_profiles.execute"), patch("import_game.emit"):
+                worker.execute_setup(
+                    "mini2-2m",
+                    "encyclopedia,crafting,event-entries,audio,planning,field-guide,base-planner",
+                    "mini2-2m",
+                )
+            schema_calls = [c for c in calls if c[0] == "schema"]
+            self.assertEqual(len(schema_calls), 1)
+            kwargs = schema_calls[0][1]
+            self.assertTrue(kwargs["events"])
+            self.assertTrue(kwargs["reference"])
+            self.assertIn(import_game.PLANNING_TYPES, kwargs["types"])
+            self.assertIn(import_game.FIELD_GUIDE_TYPES, kwargs["types"])
+            # Schema union happens before any addon extraction.
+            self.assertLess(calls.index(schema_calls[0]), calls.index(("map", False)))
