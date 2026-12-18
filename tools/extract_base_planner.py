@@ -2349,6 +2349,21 @@ def _extract(args):
             # Exact OBB queries replace the old document-only AABB fallback.
             piece["collision_bounds"] = []
     status("Resolving base placement, integrity and power rules", 0.8)
+    # Texture export only reads assembled models; rules only read
+    # evidence/prefab data and mutate pieces.  Overlap them.
+    texture_error = []
+
+    def textures():
+        try:
+            export_textures(args, output, work, workers=workers)
+        except BaseException as error:  # noqa: BLE001 - re-raised below
+            texture_error.append(error)
+
+    texture_thread = None
+    if not args.catalog_only:
+        status("Preparing base model textures", 0.82)
+        texture_thread = threading.Thread(target=textures, daemon=True)
+        texture_thread.start()
     rules = {}
     try:
         import base_planner_rules
@@ -2359,9 +2374,10 @@ def _extract(args):
             )
     except ImportError:
         pass
-    status("Preparing base model textures", 0.82)
-    if not args.catalog_only:
-        export_textures(args, output, work, workers=workers)
+    if texture_thread is not None:
+        texture_thread.join()
+        if texture_error:
+            raise texture_error[0]
     result = dict(
         schema_version=1,
         game_id="below-zero" if below_zero else "subnautica",
