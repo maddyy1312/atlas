@@ -1605,6 +1605,7 @@ class Importer:
         cache = self.build / "work/section-cache" / name
         record = cache / "fingerprint.json"
         data = self.build / "data"
+        miss_reason = "no cached section"
         if record.is_file():
             try:
                 saved = json.loads(record.read_text(encoding="utf-8-sig"))
@@ -1626,6 +1627,12 @@ class Importer:
                         destination.unlink()
                     _link_entry(cache / "files" / entry, destination)
                 return True
+            miss_reason = "fingerprint or cached entries changed"
+        emit(
+            stage=name,
+            message=f"Section cache miss ({miss_reason}): rebuilding {name}",
+            progress=None,
+        )
         before = (
             {
                 entry.name: _entry_signature(entry)

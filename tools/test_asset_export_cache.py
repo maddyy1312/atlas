@@ -156,6 +156,32 @@ class ExportCacheTests(unittest.TestCase):
             cache.export(source, root / "three", options)
             self.assertEqual(len(calls), 2)
 
+    def test_hit_and_miss_are_logged(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            calls, messages = [], []
+            bundles, cache = self.make(root, calls, messages=messages)
+            source = bundles / "alpha.prefab_abc.bundle"
+            options = ["-m", "dump", "-g", "none"]
+            cache.export(source, root / "one", options)
+            cache.export(source, root / "two", options)
+            self.assertIn(
+                "export cache miss: alpha.prefab_abc.bundle", messages
+            )
+            self.assertIn("export cache hit: alpha.prefab_abc.bundle", messages)
+            messages.clear()
+            cache.export_many(self.jobs(root, bundles))
+            # The single export above used different options, so all
+            # three batched jobs miss the first time.
+            self.assertTrue(
+                any("0 hit(s), 3 miss(es)" in m for m in messages), messages
+            )
+            messages.clear()
+            cache.export_many(self.jobs(root, bundles))
+            self.assertTrue(
+                any("3 hit(s), 0 miss(es)" in m for m in messages), messages
+            )
+
     def test_corrupt_cache_entry_is_reexported(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

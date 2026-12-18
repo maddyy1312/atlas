@@ -252,6 +252,9 @@ class ReferenceMediaTests(unittest.TestCase):
                 "work/encyclopedia-prefabs/views/temp.txt",
                 "work/encyclopedia-textures/texture-batches/a",
                 "work/terrain/large.obj",
+                "work/asset-export-cache/abc/atlas-export-cache.json",
+                "work/asset-export-cache/abc/1.txt",
+                "work/section-cache/recipes/fingerprint.json",
                 "data/encyclopedia-models/a.bin",
                 "data/unrelated.png",
                 "evidence/TechType.cs",
@@ -273,6 +276,41 @@ class ReferenceMediaTests(unittest.TestCase):
             self.assertFalse((build / "data/unrelated.png").exists())
             self.assertFalse((build / "evidence").exists())
             self.assertFalse((build / "work/encyclopedia-prefabs/views").exists())
+            # Retained export/section caches make reimports cheap; they
+            # must survive successful-import cleanup.
+            self.assertTrue(
+                (build / "work/asset-export-cache/abc/1.txt").is_file()
+            )
+            self.assertTrue(
+                (build / "work/section-cache/recipes/fingerprint.json").is_file()
+            )
+
+    def test_delete_all_data_keeps_retained_import_caches(self):
+        # The export cache lives in the sibling .import-work scratch,
+        # outside the data root manage_data deletes from; deleting all
+        # imported data must not take the retained caches with it, so a
+        # reimport after deletion still hits them.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "data"
+            root.mkdir()
+            (root / "manifest.json").write_text('{"schema_version": 1}')
+            (root / "recipes.json").write_text("[]")
+            cache = (
+                Path(temp)
+                / "data.import-work/build/work/asset-export-cache/abc/1.txt"
+            )
+            cache.parent.mkdir(parents=True)
+            cache.write_bytes(b"export")
+            section = (
+                Path(temp)
+                / "data.import-work/build/work/section-cache/recipes/files/out.json"
+            )
+            section.parent.mkdir(parents=True)
+            section.write_bytes(b"section")
+            manage_data.delete(root, "all")
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertEqual(cache.read_bytes(), b"export")
+            self.assertEqual(section.read_bytes(), b"section")
 
 
 class MeasuredPublicationTests(unittest.TestCase):

@@ -239,6 +239,10 @@ class ExportCache:
         options = [str(o) for o in options]
         self.root.mkdir(parents=True, exist_ok=True)
         key, entry = self._entry_for(source, options)
+        self._log(
+            f"export cache {'hit' if entry is not None else 'miss'}: "
+            + source.name
+        )
         if entry is None:
             produced = self.root / (".tmp-" + uuid.uuid4().hex)
             produced.mkdir(parents=True)
@@ -264,6 +268,7 @@ class ExportCache:
         self.root.mkdir(parents=True, exist_ok=True)
         identified = {}
         pending = []
+        hits = 0
         for job in jobs:
             job = dict(job)
             job["source"] = Path(job["source"])
@@ -272,12 +277,19 @@ class ExportCache:
             key, entry = self._entry_for(job["source"], job["options"])
             job["key"] = key
             if entry is not None:
+                hits += 1
                 _materialise(entry, job["destination"])
                 source = _single_source(job["destination"])
                 if source:
                     identified[job["destination"]] = source
             else:
                 pending.append(job)
+        # One summary line instead of a line per job: some callers pass
+        # over a thousand prefab jobs.  Split failures log individually.
+        self._log(
+            f"export cache: {hits} hit(s), {len(pending)} miss(es) "
+            f"of {hits + len(pending)} requested export(s)"
+        )
         groups = {}
         for job in pending:
             # Jobs differing only by --filter-by-pathid values batch together
