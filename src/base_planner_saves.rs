@@ -396,9 +396,21 @@ impl Planner {
     }
 
     pub(super) fn saved_plans_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Base plans")
-            .default_open(false)
-            .show(ui, |ui| {
+        // Its own resizable/auto-fit section, separate from Catalogue
+        // below it (which keeps its section id, so its search,
+        // selection, open state and scroll position are untouched).
+        // The section body scrolls, so no nested fixed-height list
+        // scroll: that reserved a scaled 180px blank area (plus a
+        // second scrollbar inset) even for an empty or short list.
+        crate::ui_polish::resizable_section_state(
+            ui,
+            "base-plans-section",
+            "Base plans",
+            crate::ui_polish::SECTION_HEIGHT_MD,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
+            false,
+            None,
+            |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Save whole plan…").clicked() {
                         self.library
@@ -409,62 +421,49 @@ impl Planner {
                     }
                 });
                 ui.weak(self.library.folder.display().to_string());
-                crate::ui_polish::bounded_list_scroll(
-                    ui,
-                    "saved-base-plans",
-                    Some(crate::ui_polish::scaled_height(ui, 180.)),
-                    |ui| {
-                        for path in self.library.files.clone() {
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if plan_icon(ui, true)
-                                            .on_hover_text("Delete plan")
-                                            .clicked()
-                                        {
-                                            self.library.delete = Some(path.clone());
-                                        }
-                                        if plan_icon(ui, false)
-                                            .on_hover_text("Rename plan")
-                                            .clicked()
-                                        {
-                                            self.library.rename = Some((
-                                                path.clone(),
-                                                path.file_stem()
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy()
-                                                    .into_owned(),
-                                            ));
-                                        }
-                                        let name =
-                                            path.file_stem().unwrap_or_default().to_string_lossy();
-                                        if ui
-                                            .add_sized(
-                                                [
-                                                    ui.available_width(),
-                                                    crate::ui_polish::row_height(ui).max(28.),
-                                                ],
-                                                egui::Button::selectable(false, name.clone())
-                                                    .right_text("")
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(name.as_ref())
-                                            .clicked()
-                                            && let Err(error) = self.library.open(&path)
-                                        {
-                                            self.library.status = Some(error);
-                                        }
-                                    },
-                                );
-                            });
-                        }
-                    },
-                );
+                if self.library.files.is_empty() {
+                    crate::ui_polish::empty_state(ui, "No saved base plans yet.");
+                }
+                for path in self.library.files.clone() {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if plan_icon(ui, true).on_hover_text("Delete plan").clicked() {
+                                self.library.delete = Some(path.clone());
+                            }
+                            if plan_icon(ui, false).on_hover_text("Rename plan").clicked() {
+                                self.library.rename = Some((
+                                    path.clone(),
+                                    path.file_stem()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                ));
+                            }
+                            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                            if ui
+                                .add_sized(
+                                    [
+                                        ui.available_width(),
+                                        crate::ui_polish::row_height(ui).max(28.),
+                                    ],
+                                    egui::Button::selectable(false, name.clone())
+                                        .right_text("")
+                                        .truncate(),
+                                )
+                                .on_hover_text(name.as_ref())
+                                .clicked()
+                                && let Err(error) = self.library.open(&path)
+                            {
+                                self.library.status = Some(error);
+                            }
+                        });
+                    });
+                }
                 if let Some(status) = &self.library.status {
                     ui.label(status);
                 }
-            });
+            },
+        );
     }
 
     pub(super) fn apply_saved_plan(

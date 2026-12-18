@@ -2730,6 +2730,152 @@ mod tests {
     }
 
     #[test]
+    fn left_panel_sections_are_separate_resizable_and_auto_fit() {
+        fn draw(
+            app: &mut Planner,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 900.),
+                    )),
+                    time: Some(ctx.input(|i| i.time) + 1. / 60.),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.sidebars(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.label("3D canvas");
+                    });
+                },
+            )
+        }
+        fn text_pos(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => Some(shape.pos),
+                _ => None,
+            })
+        }
+        fn dividers(output: &egui::FullOutput) -> Vec<f32> {
+            // Section drag dividers are the wide horizontal lines in
+            // the left panel, one under each resizable section.
+            let mut ys: Vec<f32> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { points, .. }
+                        if points[0].x < 40. && (points[1].x - points[0].x) > 200. =>
+                    {
+                        Some(points[0].y)
+                    }
+                    _ => None,
+                })
+                .collect();
+            ys.sort_by(f32::total_cmp);
+            ys.dedup_by(|a, b| (*a - *b).abs() < 2.);
+            ys
+        }
+        let root = std::env::temp_dir().join(format!("atlas-left-sections-{}", std::process::id()));
+        let mut app = Planner::new(root.join("data"), root.join("state"));
+        app.search = "room".into();
+        app.selected_piece = Some("BaseRoom".into());
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        crate::apply_atlas_theme(&ctx, 14.);
+        draw(&mut app, &ctx, vec![]);
+        let output = draw(&mut app, &ctx, vec![]);
+        // Options, Base plans and Catalogue are three separate
+        // sections, each with its own drag divider.
+        let options = text_pos(&output, "Options").expect("Options header");
+        let plans = text_pos(&output, "Base plans").expect("Base plans header");
+        let catalogue = text_pos(&output, "Catalogue").expect("Catalogue header");
+        assert!(options.y < plans.y && plans.y < catalogue.y);
+        assert!(text_pos(&output, "Placement preview").is_some());
+        // Base plans still starts closed, as before the split.
+        assert!(text_pos(&output, "Save whole plan…").is_none());
+        let lines = dividers(&output);
+        assert!(lines.len() >= 3, "section dividers: {lines:?}");
+        // Opening Base plans auto-fits around its short list instead
+        // of reserving the old fixed-height blank list area: the
+        // Catalogue header stays close below it.
+        let click = plans + egui::vec2(30., 6.);
+        draw(&mut app, &ctx, vec![egui::Event::PointerMoved(click)]);
+        draw(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        draw(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        draw(&mut app, &ctx, vec![]);
+        let output = draw(&mut app, &ctx, vec![]);
+        let plans_open = text_pos(&output, "Base plans").unwrap();
+        let catalogue_open = text_pos(&output, "Catalogue").unwrap();
+        assert!(text_pos(&output, "Save whole plan…").is_some());
+        assert!(
+            catalogue_open.y - plans_open.y < 240.,
+            "Base plans section height {}",
+            catalogue_open.y - plans_open.y
+        );
+        // Dragging the Options divider resizes that section and
+        // pushes the sections below it down (persisted height).
+        let lines = dividers(&output);
+        let start = egui::pos2(160., lines[0]);
+        let end = start + egui::vec2(0., 70.);
+        draw(&mut app, &ctx, vec![egui::Event::PointerMoved(start)]);
+        draw(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        draw(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
+        draw(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let output = draw(&mut app, &ctx, vec![]);
+        let plans_dragged = text_pos(&output, "Base plans").unwrap();
+        assert!(
+            plans_dragged.y > plans_open.y + 35.,
+            "Options drag: {} -> {}",
+            plans_open.y,
+            plans_dragged.y
+        );
+        // Splitting the sections kept catalogue search and selection.
+        assert_eq!(app.search, "room");
+        assert_eq!(app.selected_piece.as_deref(), Some("BaseRoom"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn selection_and_operating_assumptions_keep_cached_geometry() {
         let root = std::env::temp_dir().join(format!("atlas-planner-cache-{}", std::process::id()));
         let mut app = Planner::new(root.join("data"), root.join("state"));
