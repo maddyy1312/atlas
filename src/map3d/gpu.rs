@@ -850,7 +850,7 @@ impl Gpu {
                     })
                     .sum::<f32>()
             };
-            visible_tiles.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            visible_tiles.sort_by_cached_key(|t| distance(t).to_bits());
             if options.terrain && !self.full_detail && !visible_tiles.is_empty() {
                 // First measure the overview depth. A deeply buried fine chunk
                 // must not remove a surface that lies in front of it.

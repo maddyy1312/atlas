@@ -484,7 +484,21 @@ impl Gpu {
         for (i, m) in self.materials.iter().enumerate() {
             lookup[m.kind as usize] = i;
         }
-        let mut groups = vec![Vec::<u8>::new(); self.materials.len()];
+        let faces: Vec<[u32; 3]> = faces.collect();
+        // Count first so each material group is allocated once; growing up to
+        // three index copies per face through reallocations was measurable
+        // on the UI thread for every full-detail tile.
+        let mut counts = vec![0usize; self.materials.len()];
+        for f in &faces {
+            let kinds = f.map(|v| self.types[v as usize]);
+            for j in 0..3 {
+                if kinds[j] == 0 || kinds[..j].contains(&kinds[j]) {
+                    continue;
+                }
+                counts[lookup[kinds[j] as usize]] += 12;
+            }
+        }
+        let mut groups: Vec<Vec<u8>> = counts.iter().map(|&n| Vec::with_capacity(n)).collect();
         for f in faces {
             let kinds = f.map(|v| self.types[v as usize]);
             for j in 0..3 {

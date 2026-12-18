@@ -72,7 +72,29 @@ pub(crate) fn read_mesh_data(path: &Path, clean_terrain: bool) -> Result<Mesh, S
     // OpenGL buffers use native-endian floats/indices; source files are always little-endian.
     let mut vertices = data[40..split].to_vec();
     let mut indices = Vec::with_capacity(data.len() - split);
-    let mut seen = std::collections::HashSet::new();
+    // Face dedupe runs over millions of faces per tile; SipHash dominated it.
+    #[derive(Default)]
+    struct FaceHasher(u64);
+    impl std::hash::Hasher for FaceHasher {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for chunk in bytes.as_chunks::<8>().0 {
+                self.0 = (self.0 ^ u64::from_ne_bytes(*chunk)).wrapping_mul(0x9e3779b97f4a7c15);
+                self.0 ^= self.0 >> 29;
+            }
+        }
+        fn write_u32(&mut self, n: u32) {
+            self.0 = (self.0 ^ n as u64).wrapping_mul(0x9e3779b97f4a7c15);
+            self.0 ^= self.0 >> 29;
+        }
+    }
+    let mut seen: std::collections::HashSet<[u32; 3], std::hash::BuildHasherDefault<FaceHasher>> =
+        std::collections::HashSet::with_capacity_and_hasher(
+            ni / 3,
+            std::hash::BuildHasherDefault::default(),
+        );
     for face in data[split..].as_chunks::<12>().0 {
         let mut ids = std::array::from_fn::<_, 3, _>(|i| {
             u32::from_le_bytes(face[i * 4..i * 4 + 4].try_into().unwrap())
