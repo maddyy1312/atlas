@@ -100,6 +100,24 @@ class TerrainCacheTests(unittest.TestCase):
                 TerrainCache(obj, True, 1024).key, TerrainCache(obj, True, 4096).key
             )
 
+    def test_snapshot_metadata_keys_cache_like_live_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            obj = self.fixture(root)
+            live_key = TerrainCache(obj, True, 2048).key
+            snapshot = root / "terrain-metadata.json"
+            snapshot.write_text(
+                json.dumps(dict(origin=[0, 0, 0], world_size=4096))
+            )
+            snapshot_key = TerrainCache(
+                obj, True, 2048, metadata=snapshot
+            ).key
+            self.assertNotEqual(snapshot_key, live_key)
+            # Same content in the live file keys identically: overlapping
+            # terrain does not invalidate previously cached results.
+            (obj.build / "data/metadata.json").write_text(snapshot.read_text())
+            self.assertEqual(TerrainCache(obj, True, 2048).key, snapshot_key)
+
     def test_cleanup_keeps_terrain_cache_without_encyclopedia(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

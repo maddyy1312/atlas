@@ -19,6 +19,8 @@ The mesher writes world-coordinate `ATLASM01` triangle batches. Isolated mesher 
 
 The same triangle projections produce surface/island depth, major cave floors, and enclosed floor/ceiling intervals. Existing small-cave processing then runs normally. Map grid metadata and biome labels are staged with those rasters, and validation must pass before cache replacement. A failed import retains the active cache. Mini2 uses its existing export path and never requires the full-terrain adapter.
 
+Terrain extraction also overlaps the rest of the map stage. Once world decoding has produced the metadata, slots and cave batches terrain needs (and the biome grid is resized and metadata snapshotted), terrain runs alongside the world catalog (overlay sites, tech info, ion cubes, capabilities), the start-mask/Aurora/routes extras, and terrain-colour material extraction, whose outputs are all disjoint; material sampling still waits for the finished mesh. Each branch keeps its own log (`import-map-*.log`) and internal order, and a branch failure aborts the others through the usual cancellation path.
+
 ## Boundaries of the extracted mesh
 
 Full terrain means the terrain's LOD0 geometry, not every rendered object. Separate rocks, structures, flora, wrecks and the Aurora are prefab meshes and do not become terrain in this step. A two-dimensional surface map still shows the highest terrain intersection; cave views use their own floor/ceiling data. Player terrain edits and built bases are not part of the installed world's unmodified octrees.

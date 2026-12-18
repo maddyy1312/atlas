@@ -339,6 +339,201 @@ class ParallelStageTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "boom"):
                 imp.parallel_stages([("bad", fail), ("slow", wait)])
 
+    def test_nested_parallel_failure_reports_real_error_and_aborts_outer(self):
+        # map_data nests parallel_stages inside the outer map stage. An
+        # inner failure must abort outer siblings and surface as itself,
+        # not as the ImportCancelled an aborted sibling appends first,
+        # and must not poison later work with a set abort event.
+        import time
+
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            imp.build = Path(temp) / "build"
+
+            def wait():
+                for _ in range(200):
+                    imp.check_cancel()
+                    time.sleep(0.02)
+
+            def fail():
+                raise RuntimeError("terrain boom")
+
+            def map_branch():
+                imp.parallel_stages(
+                    [("inner-bad", fail), ("inner-slow", wait)]
+                )
+
+            with self.assertRaisesRegex(RuntimeError, "terrain boom"):
+                imp.parallel_stages([("map", map_branch), ("sibling", wait)])
+            imp.check_cancel()
+
+    def test_nested_parallel_workers_inherit_build_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            imp.build = Path(temp) / "isolated-build"
+            seen = {}
+
+            def record(name):
+                seen[name] = (imp.build, imp.log.name, imp.stage)
+
+            def map_branch():
+                imp.parallel_stages(
+                    [
+                        ("map-terrain", lambda: record("terrain")),
+                        ("map-world", lambda: record("world")),
+                    ]
+                )
+
+            imp.parallel_stages([("map", map_branch), ("other", lambda: None)])
+            self.assertEqual(
+                seen,
+                {
+                    "terrain": (imp.build, "import-map-terrain.log", "map-terrain"),
+                    "world": (imp.build, "import-map-world.log", "map-world"),
+                },
+            )
+
+    def test_user_cancel_outcome_wins_over_simultaneous_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = self.importer(root)
+            cancel = root / "cancel"
+            cancel.touch()
+            imp.args = argparse.Namespace(cancel_file=cancel)
+
+            def fail():
+                raise RuntimeError("boom")
+
+            def cancelled():
+                raise module.ImportCancelled("cancelled")
+
+            with self.assertRaises(module.ImportCancelled):
+                imp.parallel_stages([("bad", fail), ("cancelled", cancelled)])
+
+
+class MapDataTests(unittest.TestCase):
+    """Terrain overlaps catalog/extras/materials after the decode head."""
+
+    def importer(self, root, identity="subnautica"):
+        imp = object.__new__(module.Importer)
+        imp.scratch = root
+        imp.build = root / "build"
+        (imp.build / "data").mkdir(parents=True)
+        (imp.build / "work").mkdir()
+        imp.output = root / "output"
+        imp.identity = identity
+        imp.completed = 0
+        imp.args = argparse.Namespace(cancel_file=None, terrain_resolution=1024)
+        metadata = {
+            "width": 1024,
+            "height": 1024,
+            "origin": [-2048, -3040, -2048],
+            "types": [],
+            "slot_biomes": {},
+        }
+        (imp.build / "data/metadata.json").write_text(json.dumps(metadata))
+        (imp.build / "data/biomes.bin").write_bytes(bytes(1024 * 1024))
+        return imp
+
+    def test_terrain_overlaps_catalog_extras_and_materials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            events = []
+            # All four branches must be live at once; serial execution
+            # would break the barrier instead of passing slowly.
+            barrier = threading.Barrier(4)
+
+            imp._world_decode = lambda: events.append("decode")
+
+            def rasterize(metadata_snapshot=None):
+                snapshot = json.loads(metadata_snapshot.read_text())
+                events.append(("terrain", snapshot["types"], imp.build))
+                barrier.wait(timeout=30)
+
+            def catalog():
+                barrier.wait(timeout=30)
+                # Augment tools rewrite metadata while terrain runs.
+                path = imp.build / "data/metadata.json"
+                doc = json.loads(path.read_text())
+                doc["types"].append({"id": "nested"})
+                path.write_text(json.dumps(doc, indent=2) + "\n")
+                events.append("catalog")
+
+            imp.rasterize = rasterize
+            imp._world_catalog = catalog
+            imp.world_features = lambda: events.append("features")
+            imp.spawn_area = lambda: (events.append("spawn"), barrier.wait(timeout=30))
+            imp.aurora = lambda: events.append("aurora")
+            imp.routes = lambda: events.append("routes")
+            imp.terrain_colour_materials = lambda: (
+                events.append("materials"),
+                barrier.wait(timeout=30),
+            )
+
+            imp.map_data(textures=True)
+
+            self.assertEqual(events[0], "decode")
+            self.assertIn(("terrain", [], imp.build), events)
+            for name in ("catalog", "spawn", "aurora", "routes", "materials"):
+                self.assertIn(name, events)
+            self.assertLess(events.index("catalog"), events.index("features"))
+            # Snapshot stayed frozen; final metadata carries the catalog
+            # additions in the exact serial (resize-reasserted) layout.
+            snapshot = json.loads(
+                (imp.build / "work/terrain-metadata.json").read_text()
+            )
+            self.assertEqual(snapshot["types"], [])
+            final = (imp.build / "data/metadata.json").read_text()
+            doc = json.loads(final)
+            self.assertEqual(doc["types"], [{"id": "nested"}])
+            self.assertEqual(doc["width"], 1024)
+            self.assertEqual(final, json.dumps(doc) + "\n")
+
+    def test_below_zero_without_textures_runs_two_branches(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp), identity="below-zero")
+            barrier = threading.Barrier(2)
+            imp._world_decode = lambda: None
+            imp.rasterize = lambda metadata_snapshot=None: barrier.wait(timeout=30)
+            imp._world_catalog = lambda: barrier.wait(timeout=30)
+            imp.world_features = lambda: None
+            imp.spawn_area = imp.aurora = imp.routes = lambda: self.fail(
+                "Subnautica-only extras ran for Below Zero"
+            )
+            imp.terrain_colour_materials = lambda: self.fail(
+                "materials ran without textures"
+            )
+            imp.map_data()
+
+    def test_branch_failure_aborts_sibling_and_skips_join_resize(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp), identity="below-zero")
+            imp._world_decode = lambda: None
+
+            def rasterize(metadata_snapshot=None):
+                raise RuntimeError("mesher failed")
+
+            def catalog():
+                path = imp.build / "data/metadata.json"
+                path.write_text(json.dumps(json.loads(path.read_text()), indent=2))
+                for _ in range(200):
+                    imp.check_cancel()
+                    time.sleep(0.02)
+
+            imp.rasterize = rasterize
+            imp._world_catalog = catalog
+            imp.world_features = lambda: self.fail("features ran after failure")
+            with self.assertRaisesRegex(RuntimeError, "mesher failed"):
+                imp.map_data()
+            # Join resize never re-asserted the serial layout.
+            self.assertIn(
+                '\n  "width"',
+                (imp.build / "data/metadata.json").read_text(),
+            )
+            imp.check_cancel()
+
 
 class IsolatedAddonAssetTests(unittest.TestCase):
     """Regression: parallel setup addons export into shared work caches.

@@ -935,6 +935,16 @@ class Importer:
         except (OSError, AttributeError):
             pass
 
+    def _set_env(self, name, value):
+        """Set a child-process variable without racing a concurrent spawn.
+
+        Parallel map branches spawn tools while the terrain branch records
+        its small-caves helper; run() copies the mapping under the same
+        lock, so Popen never iterates a dict another thread is resizing.
+        """
+        with self.__dict__.setdefault("_env_lock", threading.Lock()):
+            self.env[name] = value
+
     # Give each extraction process its own process group so cancellation also stops its child tools.
     def run(self, command, *, label=None, cwd=None):
         self.check_cancel()
@@ -948,9 +958,11 @@ class Importer:
                 f"\n[{elapsed}] COMMAND " + repr([str(v) for v in command]) + "\n"
             )
             log.flush()
+            with self.__dict__.setdefault("_env_lock", threading.Lock()):
+                environment = dict(self.env)
             kw = {
                 "cwd": str(cwd or self.build),
-                "env": self.env,
+                "env": environment,
                 "stdout": log,
                 "stderr": subprocess.STDOUT,
             }
@@ -1166,8 +1178,13 @@ class Importer:
         return matches[0]
 
     def export_cache(self):
-        cache = getattr(self, "_export_cache", None)
-        if cache is None:
+        # Parallel branches may reach the shared cache first at the same
+        # moment; two instances would each hold their own store lock and
+        # could publish the same entry concurrently.
+        with self.__dict__.setdefault("_export_cache_lock", threading.Lock()):
+            cache = getattr(self, "_export_cache", None)
+            if cache is not None:
+                return cache
             from asset_export_cache import ExportCache, managed_fingerprint
 
             cache = ExportCache(
@@ -1380,7 +1397,7 @@ class Importer:
             label="Verifying selected terrain coordinates",
         )
         self.tool("extract_world_origin.py", "--scene", scene, "--output", profile)
-        self.env["ATLAS_WORLD_PROFILE"] = str(profile.resolve())
+        self._set_env("ATLAS_WORLD_PROFILE", str(profile.resolve()))
 
     def prepare_resources(self):
         # Not merged with the other resources.assets consumers (TechData
@@ -1428,13 +1445,25 @@ class Importer:
         # Only the categorical biome grid is resampled; terrain triangles are rasterized afresh.
         resize_world_grid(self.build / "data", width)
 
-    def rasterize(self, mesh_only=False):
+    def rasterize(self, mesh_only=False, metadata_snapshot=None):
+        """Rasterize terrain, optionally from a frozen metadata snapshot.
+
+        map_data() passes a snapshot taken after resizing the biome grid:
+        the world-catalog branch then rewrites data/metadata.json (nested
+        PDA/ion-cube types) while terrain runs, so every terrain reader
+        (cache key, TerrainProbe origin, small-cave slot labels) must use
+        the snapshot, never the live file, and the resize must not repeat
+        concurrently with catalog readers. Standalone callers pass no
+        snapshot and keep the original resize-then-read-live behaviour.
+        """
         width = getattr(self.args, "terrain_resolution", 2048)
-        if not mesh_only:
+        if not mesh_only and metadata_snapshot is None:
             self.resize_world(width)
         # Unit fixtures without a selected source tree bypass persistent caching.
         cache = (
-            TerrainCache(self, mesh_only, width) if hasattr(self, "bundles") else None
+            TerrainCache(self, mesh_only, width, metadata=metadata_snapshot)
+            if hasattr(self, "bundles")
+            else None
         )
         restore_started = time.monotonic()
         if cache and cache.restore():
@@ -1482,7 +1511,7 @@ class Importer:
                 "--dotnet",
                 self.args.dotnet,
                 "--metadata",
-                self.build / "data/metadata.json",
+                metadata_snapshot or self.build / "data/metadata.json",
                 "--tags",
                 tags,
                 "--output",
@@ -1562,11 +1591,20 @@ class Importer:
                     )
                 )
             # Independent readers share the immutable exported meshes; their outputs do not overlap.
+            # Pool threads inherit this branch's stage/log/build: thread-local
+            # state does not propagate, and the fallbacks would send progress
+            # to the main log under the wrong stage (and build tree).
+            stage, log, build = self.stage, self.log, self.build
+
+            def run_command(command, label):
+                self.stage, self.log, self.build = stage, log, build
+                self.run(command, label=label)
+
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=len(commands)
             ) as pool:
                 futures = [
-                    pool.submit(self.run, command, label=label)
+                    pool.submit(run_command, command, label)
                     for command, label in commands
                 ]
                 for future in concurrent.futures.as_completed(futures):
@@ -1581,16 +1619,24 @@ class Importer:
             return
         # Existing small-cave script can consume the packaged native helper without requiring a compiler.
         self.compile("build_small_caves")
-        self.env["ATLAS_SMALL_CAVES_BINARY"] = str(
-            self.rasterizers["build_small_caves"]
+        self._set_env(
+            "ATLAS_SMALL_CAVES_BINARY", str(self.rasterizers["build_small_caves"])
         )
-        self.tool("build_small_caves.py")
+        self.tool(
+            "build_small_caves.py",
+            *(
+                ["--metadata", metadata_snapshot]
+                if metadata_snapshot is not None
+                else []
+            ),
+        )
         if cache:
             cache.store()
 
     def _stage_fingerprint(self, name, extra=None):
-        if not hasattr(self, "_code_fp"):
-            self._code_fp = _code_fingerprint()
+        with self.__dict__.setdefault("_code_fp_lock", threading.Lock()):
+            if not hasattr(self, "_code_fp"):
+                self._code_fp = _code_fingerprint()
         payload = {
             "stage": name,
             "source": getattr(self, "source_token", ""),
@@ -1733,9 +1779,7 @@ class Importer:
             if staging.exists():
                 shutil.rmtree(staging)
 
-    def terrain_colours(self, data):
-        """Read materials and sample the existing mesh; never invoke a terrain mesher here."""
-        self.step("Reading terrain colours and textures")
+    def _terrain_probe_helper(self):
         helper = (
             getattr(self.args, "terrain_probe", None)
             or HERE / "TerrainProbe/published/TerrainProbe.dll"
@@ -1744,12 +1788,22 @@ class Importer:
             raise RuntimeError(
                 "Terrain colours require the latest TerrainProbe.dll. Use the complete Atlas release package."
             )
+        return helper
+
+    def terrain_colour_materials(self):
+        """Extract/restore the material palette into data/terrain-colours.
+
+        Depends only on game inputs, not on the mesh being sampled, so
+        map_data() and map profiles run it alongside terrain extraction;
+        sampling (terrain_colours) still waits for the finished mesh.
+        """
+        self.step("Reading terrain colours and textures")
+        self._terrain_probe_helper()
         output = self.build / "data/terrain-colours"
         if output.exists():
             shutil.rmtree(output)
-        # Material/palette extraction depends only on game inputs, not on the
-        # mesh being sampled, so cache it across profiles and reimports and
-        # re-run only the TerrainProbe sampling below per mesh.
+        # Cache the palette across profiles and reimports and re-run only
+        # the TerrainProbe sampling in terrain_colours() per mesh.
         materials = self.build / "work/terrain-colours-materials"
         fingerprint = self._stage_fingerprint("terrain-colours-materials")
         marker = materials / "fingerprint.json"
@@ -1809,6 +1863,21 @@ class Importer:
             finally:
                 if staging.exists():
                     shutil.rmtree(staging)
+        return output
+
+    def terrain_colours(self, data, materials_ready=False):
+        """Sample materials onto the existing mesh; never invoke a terrain mesher here.
+
+        materials_ready means terrain_colour_materials() already ran
+        (overlapped with terrain extraction); the palette in
+        data/terrain-colours must not be deleted or re-extracted.
+        """
+        helper = self._terrain_probe_helper()
+        output = (
+            self.build / "data/terrain-colours"
+            if materials_ready
+            else self.terrain_colour_materials()
+        )
         self.run(
             [
                 self.args.dotnet,
@@ -2596,7 +2665,10 @@ class Importer:
             elif key in ("world", "sites", "item-data"):
                 self.world_data()
             else:
-                self.map_data()
+                # Only the map group reaches here; overlap material
+                # extraction with terrain/catalog when colours are wanted
+                # (skip_textures already removed them from ids).
+                self.map_data(textures="terrain-colours" in ids)
         if "base-planner" in ids:
             self.base_planner()
         if "aurora-models" in ids and key != "aurora-models":
@@ -2607,7 +2679,9 @@ class Importer:
             self.object_models()
         if "terrain-colours" in ids:
             self.terrain_colours(
-                self.build / "data" if ids & {"terrain", "mesh3d"} else self.output
+                self.build / "data" if ids & {"terrain", "mesh3d"} else self.output,
+                # map_data already extracted materials alongside terrain.
+                materials_ready=key == "map",
             )
         if ids & {"encyclopedia-entries", "encyclopedia-images"}:
             self.encyclopedia()
@@ -3012,21 +3086,36 @@ class Importer:
         and script progress are lock-guarded. The first failure aborts the
         others through the same cancellation path as a user cancel, so
         subprocess groups are killed and the previous dataset is retained.
+
+        One branch may nest a parallel_stages call (map_data inside the
+        outer map stage): the inner abort event replaces the outer one
+        while it runs, inherits an already-set outer abort, and propagates
+        its own abort back to the outer event on exit, so neither level
+        loses a sibling failure. Workers inherit the calling thread's
+        build tree (isolated addons) but not its log/stage.
         """
         if len(stages) == 1:
             stages[0][1]()
             return
-        self._abort = threading.Event()
+        depth = self.__dict__.get("_parallel_depth", 0)
+        previous = self.__dict__.get("_abort") if depth else None
+        abort = threading.Event()
+        if previous is not None and previous.is_set():
+            abort.set()
+        self._abort = abort
+        self._parallel_depth = depth + 1
+        build = self.build
         errors = []
 
         def worker(name, run):
             self.log = self.scratch / ("import-" + name + ".log")
             self.stage = name
+            self.build = build
             try:
                 run()
             except BaseException as error:  # noqa: BLE001 - re-raised below
                 errors.append(error)
-                self._abort.set()
+                abort.set()
 
         # Stages mostly wait on subprocesses, so thread count need not
         # track CPU count; cpu//2 serialised stages on small CI runners.
@@ -3039,8 +3128,38 @@ class Importer:
                 for future in futures:
                     future.result()
         finally:
-            self._abort = threading.Event()
+            self._parallel_depth = depth
+            if previous is not None:
+                if abort.is_set():
+                    previous.set()
+                self._abort = previous
+            else:
+                # Fresh event: a failed group must not poison later work
+                # that the caller chose to continue with.
+                self._abort = threading.Event()
         if errors:
+            # Siblings aborted by a failure raise ImportCancelled and can
+            # append before the failing branch (notably an outer stage
+            # watching a nested map branch); report the real failure, not
+            # a cancellation nobody requested. A user cancel file keeps
+            # the cancelled outcome (exit 2) even if a stage also failed.
+            cancel_file = getattr(getattr(self, "args", None), "cancel_file", None)
+            if cancel_file and cancel_file.exists():
+                cancelled = [
+                    error
+                    for error in errors
+                    if isinstance(error, ImportCancelled)
+                ]
+                if cancelled:
+                    raise cancelled[0]
+            else:
+                real = [
+                    error
+                    for error in errors
+                    if not isinstance(error, ImportCancelled)
+                ]
+                if real:
+                    raise real[0]
             raise errors[0]
 
     def execute(self):
@@ -3063,8 +3182,10 @@ class Importer:
             progress=None,
         )
         def map_stage():
-            self.map_data()
-            self.terrain_colours(self.build / "data")
+            # Material extraction overlaps terrain/catalog inside map_data;
+            # only mesh sampling waits for the joined map.
+            self.map_data(textures=True)
+            self.terrain_colours(self.build / "data", materials_ready=True)
 
         map_entries = [
             name
@@ -3184,22 +3305,94 @@ class Importer:
             counts=counts,
         )
 
-    def map_data(self):
-        self.world_data()
-        self.rasterize()
-        if getattr(self, "identity", "subnautica") == "subnautica":
+    def map_data(self, textures=False):
+        """Build the map with terrain overlapped against independent work.
+
+        Serial head (_world_decode) produces everything terrain needs:
+        metadata.json (origin/slot_biomes), slots.bin and cave-batches.json.
+        The biome grid is then resized once and metadata snapshotted, so
+        the branches below touch disjoint outputs:
+
+        - terrain (rasterize): depth/cave rasters, mesh3d, small caves;
+          reads only the snapshot, slots/cave-batches and game terrain.
+        - world catalog (_world_catalog + world_features): overlay sites,
+          tech info, ion cubes, capabilities, identifiers, catalog and
+          world-features; the only branch rewriting metadata/objects.
+        - extras (Subnautica): start mask, Aurora shape/hazards, routes;
+          game bundles in, disjoint data files out, no metadata reads.
+        - materials (textures=True): terrain-colour palette extraction,
+          game inputs only; mesh sampling still waits for the join.
+
+        Shared state is already parallel-safe: stage/log/build are
+        thread-local, emit/script-progress/timing are lock-guarded, the
+        export cache is lock-guarded in-process (tool processes already
+        shared its on-disk root across parallel stages), and env spawns
+        copy under a lock. Branch order within each branch is unchanged,
+        so outputs are deterministic and identical to the serial order.
+        """
+        self._world_decode()
+        width = getattr(self.args, "terrain_resolution", 2048)
+        self.resize_world(width)
+        snapshot = self.build / "work/terrain-metadata.json"
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.build / "data/metadata.json", snapshot)
+
+        def catalog():
+            self._world_catalog()
+            # Needs the augmented metadata/objects, nothing from terrain.
+            self.world_features()
+
+        def extras():
             self.spawn_area()
             self.aurora()
             self.routes()
-        self.world_features()
+
+        branches = [
+            ("map-terrain", lambda: self.rasterize(metadata_snapshot=snapshot)),
+            ("map-world", catalog),
+        ]
+        if getattr(self, "identity", "subnautica") == "subnautica":
+            branches.append(("map-extras", extras))
+        if textures:
+            branches.append(("map-materials", self.terrain_colour_materials))
+        emit(
+            stage=self.stage,
+            message=(
+                "Extracting terrain alongside "
+                + ", ".join(name.removeprefix("map-") for name, _ in branches[1:])
+            ),
+            progress=None,
+        )
+        self.parallel_stages(branches)
+        # Catalog rewrites preserve width/height but reformat metadata;
+        # re-asserting the resize restores the exact serial byte layout
+        # (and final grid size) after the join.
+        self.resize_world(width)
 
     def world_data(self):
+        """Standalone world/catalog rebuild (no terrain): serial, as before."""
+        self._world_decode()
+        self._world_catalog()
+        old = sections.read(self.output, "metadata.json", {})
+        width = old.get("width")
+        terrain = self.output / "depth-surface.bin"
+        if width not in (1024, 2048, 4096) and terrain.is_file():
+            width = math.isqrt(terrain.stat().st_size // 4)
+        if width in (1024, 2048, 4096):
+            self.resize_world(width)
+
+    def _world_decode(self):
+        """Prerequisites shared by terrain and catalog: profile, resources,
+        placements/slots/biomes/metadata, cave batches."""
         self.world_profile()
         self.step("Exporting world definitions")
         self.prepare_resources()
         self.step("Decoding placements and spawn slots")
         self.tool("extract_world.py", self.game)
         self.tool("extract_cave_batches.py", self.game)
+
+    def _world_catalog(self):
+        """Overlay/tech/ion/capabilities/catalog; rewrites metadata/objects."""
         self.step("Reading scanner metadata")
         self.asset(
             self.reference_main(),
@@ -3234,13 +3427,6 @@ class Importer:
         self.step("Generating object names and catalog")
         self.tool("build_entity_identifiers.py")
         self.tool("build_catalog.py")
-        old = sections.read(self.output, "metadata.json", {})
-        width = old.get("width")
-        terrain = self.output / "depth-surface.bin"
-        if width not in (1024, 2048, 4096) and terrain.is_file():
-            width = math.isqrt(terrain.stat().st_size // 4)
-        if width in (1024, 2048, 4096):
-            self.resize_world(width)
 
     def spawn_area(self):
         self.step("Reading starting-position mask")

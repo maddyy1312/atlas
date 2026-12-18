@@ -25,12 +25,17 @@ def digest(path):
 
 
 class TerrainCache:
-    def __init__(self, importer, mesh_only, width):
+    def __init__(self, importer, mesh_only, width, metadata=None):
         self.output = importer.build / "data"
         self.root = importer.build / "work/terrain-cache"
         kind = getattr(importer.args, "terrain_source", "mini2")
+        # A snapshot path lets terrain overlap the world-catalog branch,
+        # which rewrites data/metadata.json; origin/world_size/slot_biomes
+        # are identical in the snapshot, so cache keys are unchanged.
         metadata = json.loads(
-            (self.output / "metadata.json").read_text(encoding="utf-8-sig")
+            (metadata or self.output / "metadata.json").read_text(
+                encoding="utf-8-sig"
+            )
         )
         inputs = dict(
             version=VERSION,

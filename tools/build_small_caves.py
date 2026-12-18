@@ -55,7 +55,18 @@ def group(name):
 
 
 if __name__ == "__main__":
-    metadata = json.loads((BASE / "data/metadata.json").read_text(encoding="utf-8-sig"))
+    # --metadata points at a frozen snapshot when terrain overlaps the
+    # world-catalog branch rewriting data/metadata.json; only game_id and
+    # slot_biomes are read here, and both are stable in the snapshot.
+    import sys
+
+    argv = sys.argv[1:]
+    metadata_path = (
+        Path(argv[argv.index("--metadata") + 1])
+        if "--metadata" in argv
+        else BASE / "data/metadata.json"
+    )
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
     below_zero = metadata.get("game_id") == "below-zero"
     selected_group = bz_small_group if below_zero else group
     selected_names = BZ_SMALL_CAVES if below_zero else NAMES

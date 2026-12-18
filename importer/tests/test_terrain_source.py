@@ -88,6 +88,24 @@ class TerrainSourceTests(unittest.TestCase):
                 obj.tool.call_args_list[-1].args[0], "build_small_caves.py"
             )
 
+    def test_snapshot_metadata_skips_resize_and_feeds_terrain_readers(self):
+        # map_data resizes + snapshots before branching; rasterize must
+        # not resize again or read the live metadata the catalog branch
+        # is rewriting.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            obj = self.instance(root, "full")
+            snapshot = root / "terrain-metadata.json"
+            snapshot.write_text("{}")
+            obj.rasterize(metadata_snapshot=snapshot)
+            obj.resize_world.assert_not_called()
+            args = obj.tool.call_args_list[0].args
+            self.assertEqual(args[args.index("--metadata") + 1], snapshot)
+            self.assertEqual(
+                obj.tool.call_args_list[-1].args,
+                ("build_small_caves.py", "--metadata", snapshot),
+            )
+
     def test_mini2_source_preserves_asset_export_and_both_rasterizers(self):
         with tempfile.TemporaryDirectory() as folder:
             obj = self.instance(Path(folder), "mini2")

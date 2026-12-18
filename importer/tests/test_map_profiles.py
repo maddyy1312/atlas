@@ -112,6 +112,43 @@ class Profiles(unittest.TestCase):
         self.assertEqual(len(set(calls)), 9)
         self.assertEqual(sum(x["mesh_ready"] for x in profiles.status(self.root)), 9)
 
+    def test_materials_overlap_terrain_and_sampling_waits(self):
+        import threading
+        from import_game import Importer
+
+        worker, calls = self.fake_importer()
+        barrier = threading.Barrier(2)
+        seen = []
+        rasterize = worker.rasterize
+
+        def terrain():
+            rasterize()
+            barrier.wait(timeout=30)
+            seen.append("terrain")
+
+        def materials():
+            barrier.wait(timeout=30)
+            seen.append("materials")
+            folder = worker.build / "data/terrain-colours"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "index.json").write_text("{}")
+
+        worker.rasterize = terrain
+        worker.terrain_colour_materials = materials
+        worker.parallel_stages = lambda stages: Importer.parallel_stages(
+            worker, stages
+        )
+        worker.terrain_colours = lambda data, materials_ready=False: seen.append(
+            ("colours", materials_ready)
+        )
+        with patch("import_game.validate_view_mesh"), patch(
+            "import_game.validate_terrain_colours"
+        ), patch("import_game.emit"):
+            profiles.execute(worker, "mini2-4m", "all")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(seen[-1], ("colours", True))
+        self.assertEqual(set(seen[:2]), {"terrain", "materials"})
+
     def test_cancel_before_activation_preserves_previous(self):
         from import_game import ImportCancelled
 

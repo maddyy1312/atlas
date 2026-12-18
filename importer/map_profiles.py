@@ -207,10 +207,23 @@ def execute(importer, identity, part="all", action="import"):
                 importer.args.terrain_resolution = option["raster_resolution"]
                 importer.args.mesh_detail = option["cell_metres"]
                 importer.args.tiled_mesh = True
-                importer.rasterize()
+                if want_textures:
+                    # Palette extraction reads only game inputs, so it
+                    # overlaps terrain; sampling still waits for the mesh.
+                    importer.parallel_stages(
+                        [
+                            ("profile-terrain", importer.rasterize),
+                            (
+                                "profile-materials",
+                                importer.terrain_colour_materials,
+                            ),
+                        ]
+                    )
+                else:
+                    importer.rasterize()
                 validate_view_mesh(data / "mesh3d")
             if want_textures:
-                importer.terrain_colours(data)
+                importer.terrain_colours(data, materials_ready=want_mesh)
                 importer.finalising("Validating terrain textures", 0.1)
                 validate_terrain_colours(data)
                 importer.finalising("Deduplicating terrain textures", 0.25)

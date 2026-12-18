@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from import_game import validate_terrain_colours
+from import_game import Importer, validate_terrain_colours
 from manage_data import delete
 
 
@@ -49,6 +49,60 @@ class TerrainColourTests(unittest.TestCase):
             (root / "terrain-colours/index.json").write_text(json.dumps(doc))
             with self.assertRaisesRegex(ValueError, "texture path"):
                 validate_terrain_colours(root)
+
+    def test_materials_ready_sampling_skips_reextraction(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = root / "TerrainProbe.dll"
+            helper.touch()
+            imp = object.__new__(Importer)
+            imp.build = root / "build"
+            (imp.build / "data").mkdir(parents=True)
+            (imp.build / "work").mkdir()
+            imp.game = root / "game"
+            imp.identity = "subnautica"
+            imp.completed = 0
+            imp._code_fp = "code"
+            imp.args = SimpleNamespace(
+                terrain_probe=helper,
+                dotnet="dotnet",
+                assetstudio=root / "AssetStudio.dll",
+                schema_probe=None,
+                tiled_mesh=False,
+            )
+            tools = []
+            output = imp.build / "data/terrain-colours"
+
+            def tool(name, *args):
+                tools.append(name)
+                output.mkdir(parents=True, exist_ok=True)
+                (output / "index.json").write_text('{"version": 1}')
+
+            def run(command, label=None):
+                (output / "material-sampling.json").write_text(
+                    json.dumps(
+                        dict(
+                            vertex_count=1,
+                            index_count=3,
+                            geometry_signature="g",
+                            source_mesh_sha256="s",
+                        )
+                    )
+                )
+
+            imp.tool = tool
+            imp.run = run
+            imp.terrain_colours(imp.build / "data")
+            self.assertEqual(tools, ["extract_terrain_colours.py"])
+            # Overlapped materials must survive sampling untouched.
+            (output / "marker.txt").write_text("keep")
+            imp.terrain_colours(imp.build / "data", materials_ready=True)
+            self.assertEqual(tools, ["extract_terrain_colours.py"])
+            self.assertEqual((output / "marker.txt").read_text(), "keep")
+            index = json.loads((output / "index.json").read_text())
+            self.assertEqual(index["vertex_count"], 1)
 
     def test_delete_colours_keeps_mesh_and_map(self):
         with tempfile.TemporaryDirectory() as tmp:
