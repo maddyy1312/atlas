@@ -18,6 +18,8 @@ from extract_encyclopedia_prefabs import (
     dependency_index,
     prefab_dependencies,
     index as _index_uncached,
+    json_file,
+    text_file,
     build_model,
     prefab_root,
     read_components,
@@ -406,7 +408,7 @@ def prepare_skin(args, folder, root_override, links=None):
         if kind != "SkinnedMeshRenderer":
             continue
         try:
-            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+            doc = json_file(path)
         except (ValueError, OSError):
             skinned = True  # let the real implementation report it
             break
@@ -654,7 +656,7 @@ def construction_root(folder, tech, numeric, hierarchy):
             and path
             and name in hierarchy.get("Constructable", [])
         ):
-            text = path.read_text(encoding="utf-8-sig")
+            text = text_file(path)
             if scalar(text, "techType") == numeric:
                 m = re.search(
                     r"PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)",
@@ -799,7 +801,7 @@ def generator_roots(folder, name, source):
     roots = []
     for ident, src, path in candidates:
         if path:
-            document = json.loads(path.read_text(encoding="utf-8-sig"))
+            document = json_file(path)
             parent = document.get("m_Transform", {}).get("m_Father")
             if parent is not None and parent.get("m_PathID") == 0:
                 roots.append((ident, src))
@@ -826,7 +828,7 @@ def underwater_models(folder, source, hide_supports=False):
                 overrides[str(ident)] = False
         if src != source or name != "BaseSurfaceModel" or not path:
             continue
-        text = path.read_text(encoding="utf-8-sig")
+        text = text_file(path)
         for field, active in [("aboveWaterModel", False), ("underWaterModel", True)]:
             m = re.search(
                 r"PPtr<GameObject> "
@@ -1430,7 +1432,7 @@ def _extract(args):
                     and name
                     in ("PowerSource", "BaseBioReactor", "BaseNuclearReactor")
                 ):
-                    text = dump.read_text(encoding="utf-8-sig")
+                    text = text_file(dump)
                     components[name] = {
                         m[1]: scalar(text, m[1])
                         for m in re.finditer(r"^\t(?:\w+) (\w+) = ", text, re.M)
@@ -1539,7 +1541,7 @@ def _extract(args):
                 and dump
                 and name == "PowerSource"
             ):
-                text = dump.read_text(encoding="utf-8-sig")
+                text = text_file(dump)
                 components[name] = {
                     m[1]: scalar(text, m[1])
                     for m in re.finditer(r"^\t(?:\w+) (\w+) = ", text, re.M)

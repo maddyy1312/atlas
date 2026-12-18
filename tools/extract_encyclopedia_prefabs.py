@@ -368,6 +368,7 @@ def lod_identity(tid, transforms, names, parents, root):
 
 _cache_lock = threading.Lock()
 _json_cache = {}
+_text_cache = {}
 _assets_maps_cache = {}
 _obj_cache = {}
 
@@ -388,6 +389,20 @@ def json_file(path):
             if len(_json_cache) >= 32768:
                 _json_cache.clear()
             _json_cache[key] = hit
+    return hit
+
+
+def text_file(path):
+    """Dump text for path, cached by inode/size/mtime."""
+    key = _file_key(path)
+    with _cache_lock:
+        hit = _text_cache.get(key)
+    if hit is None:
+        hit = path.read_text(encoding="utf-8-sig")
+        with _cache_lock:
+            if len(_text_cache) >= 32768:
+                _text_cache.clear()
+            _text_cache[key] = hit
     return hit
 
 

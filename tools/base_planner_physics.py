@@ -9,7 +9,7 @@ from __future__ import annotations
 import json, math, re
 from pathlib import Path
 import numpy as np
-from extract_encyclopedia_prefabs import index, matrix
+from extract_encyclopedia_prefabs import index, json_file, matrix, text_file
 
 COLLIDER_TYPES = {"BoxCollider", "SphereCollider", "CapsuleCollider", "MeshCollider"}
 
@@ -135,7 +135,7 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
         if not path:
             continue
         if kind in ("GameObject", "Transform"):
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json_file(path)
             if kind == "GameObject":
                 objects[(source, ident)] = data
             else:
@@ -145,7 +145,7 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
                     ident,
                 )
         elif kind == "MonoBehaviour":
-            text = path.read_text(encoding="utf-8-sig")
+            text = text_file(path)
             found = re.search(
                 r"PPtr<GameObject> m_GameObject\s+int m_FileID = 0\s+SInt64 m_PathID = (-?\d+)",
                 text,
@@ -208,10 +208,12 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
         return poses[tid]
 
     states = (
-        json.loads((folder / "render-state.json").read_text(encoding="utf-8-sig"))
+        json_file(folder / "render-state.json")
         if (folder / "render-state.json").is_file()
         else {}
     )
+    constructable_names = set(hierarchy.get("Constructable", []))
+    obstacle_names = set(hierarchy.get("IObstacle", []))
 
     def context(owner):
         tid = go_transform.get(owner)
@@ -232,12 +234,10 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
             active=active,
             layer=state.get("layer"),
             tag_id=state.get("tag_id"),
-            constructable=any(
-                name in hierarchy.get("Constructable", []) for name in names
-            )
+            constructable=any(name in constructable_names for name in names)
             if "Constructable" in hierarchy
             else None,
-            obstacle=any(name in hierarchy.get("IObstacle", []) for name in names)
+            obstacle=any(name in obstacle_names for name in names)
             if "IObstacle" in hierarchy
             else None,
         )
@@ -264,7 +264,7 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
             result["physics_complete"] = False
             result["physics_unsupported"].append(str(error))
     mesh_index = (
-        json.loads((folder / "mesh-index.json").read_text(encoding="utf-8-sig"))
+        json_file(folder / "mesh-index.json")
         if (folder / "mesh-index.json").is_file()
         else {}
     )
