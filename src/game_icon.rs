@@ -813,7 +813,8 @@ mod tests {
     }
     #[test]
     fn resolved_icon_is_cached_for_later_launches() {
-        let base = std::env::temp_dir().join(format!("atlas-icon-cache-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("atlas-game-icon-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let data = base.join("data");
         let install = base.join("Subnautica");
