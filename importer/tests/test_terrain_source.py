@@ -20,7 +20,7 @@ from import_game import (
 class TerrainSourceTests(unittest.TestCase):
     def test_default_workers_leave_cores_for_consumers(self):
         # Mirrors tools/extract_full_terrain.py default_workers.
-        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 4, 8: 6, 10: 8, 12: 8, 32: 8}
+        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 3, 8: 4, 10: 5, 12: 6, 32: 6}
         for cpu, workers in expected.items():
             self.assertEqual(terrain_worker_default(cpu), workers)
 

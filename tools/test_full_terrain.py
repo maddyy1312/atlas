@@ -19,9 +19,24 @@ from extract_full_terrain import extract
 
 class FullTerrainTests(unittest.TestCase):
     def test_default_workers_leave_cores_for_consumers(self):
-        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 4, 8: 6, 10: 8, 12: 8, 32: 8}
+        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 3, 8: 4, 10: 5, 12: 6, 32: 6}
         for cpu, workers in expected.items():
             self.assertEqual(extract_full_terrain.default_workers(cpu), workers)
+
+    def test_default_view_threads_reserve_consumer_cores(self):
+        # (cpu, meshers) -> tile workers: overview + depth + cave reserved.
+        expected = {
+            (4, 2): 1,
+            (8, 4): 1,
+            (10, 5): 2,
+            (12, 6): 3,
+            (12, 8): 1,
+            (32, 6): 3,
+        }
+        for (cpu, workers), threads in expected.items():
+            self.assertEqual(
+                extract_full_terrain.default_view_threads(cpu, workers), threads
+            )
 
     def options(self, root, bad=False):
         helper = root / "helper.py"
@@ -100,7 +115,7 @@ for line in sys.stdin:
             self.assertEqual(report["triangles"], 16)
             self.assertEqual(report["prefetch_batches"], 3)
             self.assertEqual(report["consumer_pipeline_batches"], 6)
-            self.assertEqual(report["compression_workers"], 4)
+            self.assertEqual(report["compression_workers"], 2)
             self.assertEqual(report["compression_pending"], 16)
             for field in (
                 "startup_seconds",
@@ -234,11 +249,13 @@ for line in sys.stdin:
 
         with tempfile.TemporaryDirectory() as folder:
             args, builder = self.detail_args(Path(folder))
+            args.view_threads = 2
             with patch(
                 "extract_full_terrain.subprocess.Popen",
                 side_effect=self.launch_builder(builder),
             ):
                 report = extract(args)
+            self.assertEqual(report["view_threads"], 2)
             self.assertEqual(report["compression_tiles"], 2)
             index = json.loads((args.output / "mesh3d/index.json").read_text())
             for tile in index["tiles"]:
@@ -414,7 +431,7 @@ for line in sys.stdin:
                 self.assertEqual(compressed, zlib.compress(b"canonical mesh bytes", 1))
             self.assertFalse(list((args.output / "mesh3d/tiles").glob("*.bin")))
 
-    def test_tile_compression_uses_four_workers(self):
+    def test_tile_compression_uses_configured_workers(self):
         import time
 
         with tempfile.TemporaryDirectory() as folder:

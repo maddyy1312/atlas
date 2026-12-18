@@ -51,7 +51,11 @@ CONSUMER_PIPELINE_BATCHES = 6
 # tiles are bounded, and dispatch pauses while that many tiles are already
 # awaiting or undergoing compression, so uncompressed tile disk use stays
 # bounded by the pending limit plus one pipeline of in-flight batches.
-COMPRESSION_WORKERS = 4
+# Two workers are enough: logged compression summed 64s (Mac) / 106s
+# (Windows) across four threads over a 192s / 399s terrain stage, so two
+# threads still finish well inside the stage while leaving cores for the
+# meshers, consumers and the catalog work running beside terrain.
+COMPRESSION_WORKERS = 2
 COMPRESSION_PENDING = 16
 # Progress lines are parsed by the importer to update its UI. Printing one
 # per batch cost a flush and a parse per batch for no visible gain, so count
@@ -74,16 +78,37 @@ def compress_tile(tile):
 
 
 def default_workers(cpu_count=None):
-    """Mesher workers by default, leaving cores for the native consumers.
+    """Mesher workers by default: half the logical CPUs, capped at six.
 
-    The previous cap of four (and cpu//2) left most of a many-core machine
-    idle: four meshers plus three single-threaded consumers cannot saturate
-    more than seven cores. Keep two cores for consumers/coordinator and cap
-    at the eight workers the shard protocol already accepts. Mirrored in
-    importer/import_game.py; keep the two in step.
+    The previous cpu-2 cap of eight oversubscribed both logged machines
+    (8 meshers + 3 consumers + 4 compression threads on 10-12 logical
+    CPUs, beside the catalog branch), while mesher production summed
+    only ~46% of one core per worker because the single-threaded view
+    consumer gated consumption. Now that detail tiles build on worker
+    threads, the budget is split explicitly: half the CPUs mesh, the
+    rest cover the overview/depth/cave consumers, tile workers,
+    compression, the coordinator and parallel catalog work. Six meshers
+    still bound production at ~118s (Mac sum 707s) / ~165s (Windows sum
+    992s), under the catalog branch that gates the map stage. Mirrored
+    in importer/import_game.py; keep the two in step.
     """
     cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    return min(8, max(1, cpu - 2))
+    return min(6, max(1, cpu // 2))
+
+
+def default_view_threads(cpu_count=None, workers=None):
+    """Detail-tile worker threads for the view builder.
+
+    Reserves one core each for the builder's overview thread and the
+    depth/cave rasterizers on top of the mesher budget; compression and
+    the coordinator share the slack from mesher under-utilisation. At
+    least one tile worker always runs beside the overview thread, since
+    tile building was the larger half of view-consumer service.
+    """
+    cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    if workers is None:
+        workers = default_workers(cpu)
+    return min(3, max(1, cpu - workers - 3))
 
 
 def line_reader(process, messages):
@@ -248,9 +273,24 @@ def extract(args):
     )
     try:
         temporary = Path(temporary_context.name).resolve()
+        compression_workers = getattr(
+            args, "compression_workers", COMPRESSION_WORKERS
+        )
         if getattr(args, "mesh_detail", None) is not None:
             compression_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=COMPRESSION_WORKERS
+                max_workers=compression_workers
+            )
+        planned_workers = (
+            min(getattr(args, "workers", 1), len(args.batch.split(";")))
+            if args.batch
+            else getattr(args, "workers", 1)
+        )
+        view_threads = getattr(args, "view_threads", None)
+        if view_threads is None:
+            view_threads = (
+                default_view_threads(workers=planned_workers)
+                if getattr(args, "mesh_detail", None) is not None
+                else 0
             )
         consumers = []
         for name, binary in (
@@ -271,6 +311,8 @@ def extract(args):
                     args.output / "mesh3d" / "tiles",
                     "--detail",
                     args.mesh_detail,
+                    "--threads",
+                    view_threads,
                 ]
             process, messages = start(command)
             consumers.append(("view", process, messages))
@@ -281,11 +323,7 @@ def extract(args):
             )
             forwarder.start()
             forwarders.append(forwarder)
-        workers = (
-            min(getattr(args, "workers", 1), len(args.batch.split(";")))
-            if args.batch
-            else getattr(args, "workers", 1)
-        )
+        workers = planned_workers
         for worker in range(workers):
             folder = temporary if workers == 1 else temporary / f"worker-{worker}"
             folder.mkdir(exist_ok=True)
@@ -677,7 +715,8 @@ def extract(args):
             cpu_count=os.cpu_count(),
             prefetch_batches=PREFETCH_BATCHES,
             consumer_pipeline_batches=CONSUMER_PIPELINE_BATCHES,
-            compression_workers=COMPRESSION_WORKERS,
+            compression_workers=compression_workers,
+            view_threads=view_threads,
             compression_pending=COMPRESSION_PENDING,
             mesher_production_seconds=sum(
                 g["production_seconds"] for g in generators
@@ -787,7 +826,20 @@ def parser():
         type=int,
         choices=range(1, 9),
         default=default_workers(),
-        help="Isolated mesh workers; each retains a bounded prefetch queue (default: CPUs minus two, up to 8)",
+        help="Isolated mesh workers; each retains a bounded prefetch queue (default: half the CPUs, up to 6)",
+    )
+    result.add_argument(
+        "--view-threads",
+        type=int,
+        choices=range(0, 9),
+        help="Detail-tile worker threads in the view builder (default: CPUs minus meshers and the overview/depth/cave consumers, up to 3; 0 builds tiles serially)",
+    )
+    result.add_argument(
+        "--compression-workers",
+        type=int,
+        choices=range(1, 9),
+        default=COMPRESSION_WORKERS,
+        help="Detail-tile compression threads (default: 2)",
     )
     result.add_argument(
         "--batch",
