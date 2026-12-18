@@ -13,44 +13,44 @@ Atlas is a map, encyclopedia, crafting calculator, base planner and a few smalle
 Below Zero works for the 2D map, encyclopedia, crafting, base planning, events and tools. Below Zero saves, the 3D map and map object renders are not enabled yet.
 
 <p align="center">
-  <img src="docs/screenshots/map.jpg" alt="Atlas map coloured by biome, with data box locations shown and one selected" width="100%">
+  <img src="docs/screenshots/Map-Object.png" alt="Atlas map coloured by biome, with data box locations shown and one selected" width="100%">
   <br>
-  <sub>The map, coloured by biome, with data boxes shown and one selected.</sub>
+  <sub>Map - Depth</sub>
 </p>
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <img src="docs/screenshots/map-aurora.jpg" alt="Atlas map with terrain textures and the Aurora wreck">
+      <img src="docs/screenshots/Map-Terrain.png" alt="Atlas map with terrain textures and the Aurora wreck">
       <br>
-      <sub>The same map with terrain textures and the Aurora.</sub>
+      <sub>Map - Textures</sub>
     </td>
     <td width="33%" valign="top">
-      <img src="docs/screenshots/encyclopedia.jpg" alt="Encyclopedia entry for the Reaper Leviathan with its statistics">
+      <img src="docs/screenshots/Encyclopedia.png" alt="Encyclopedia entry for the Reaper Leviathan with its statistics">
       <br>
-      <sub>Encyclopedia entry for the Reaper Leviathan, with its stats.</sub>
+      <sub>Encyclopedia</sub>
     </td>
     <td width="33%" valign="top">
-      <img src="docs/screenshots/crafting.jpg" alt="Crafting plan for the Neptune rocket broken down into raw materials">
+      <img src="docs/screenshots/Crafting.png" alt="Crafting plan for the Neptune rocket broken down into raw materials">
       <br>
-      <sub>Crafting plan for the Neptune rocket, down to raw materials.</sub>
+      <sub>Crafting Calculator</sub>
     </td>
   </tr>
   <tr>
     <td width="33%" valign="top">
-      <img src="docs/screenshots/base-planning.jpg" alt="A base being laid out in the 3D base planner">
+      <img src="docs/screenshots/BasePlanning.png" alt="A base being laid out in the 3D base planner">
       <br>
-      <sub>Planning a base in 3D.</sub>
+      <sub>Base Planning</sub>
     </td>
     <td width="33%" valign="top">
-      <img src="docs/screenshots/tools-progression.jpg" alt="Story progression in Tools, following the Sunbeam radio calls">
+      <img src="docs/screenshots/Progression.png" alt="Story progression in Tools, following the Sunbeam radio calls">
       <br>
-      <sub>Story progression in Tools, following the Sunbeam calls.</sub>
+      <sub>Progression Tool</sub>
     </td>
     <td width="33%" valign="top">
-      <img src="docs/screenshots/events.jpg" alt="Events and radio screen showing a story event, its conditions and audio">
+      <img src="docs/screenshots/Events.png" alt="Events and radio screen showing a story event, its conditions and audio">
       <br>
-      <sub>Events and radio, with conditions and imported audio.</sub>
+      <sub>Events</sub>
     </td>
   </tr>
 </table>
