@@ -12,17 +12,31 @@ import numpy as np
 from extract_encyclopedia_prefabs import index, json_file, matrix, text_file
 
 COLLIDER_TYPES = {"BoxCollider", "SphereCollider", "CapsuleCollider", "MeshCollider"}
-
-
-def _vector(text, name, count=3):
-    fields = "xyzw"[:count]
-    match = re.search(
+_VECTOR_PATTERNS = {
+    (name, count): re.compile(
         r"(?:Vector3|Quaternion) "
         + re.escape(name)
         + r"\s+"
-        + r"\s+".join(r"float " + c + r" = ([-+\d.eE]+)" for c in fields),
-        text,
+        + r"\s+".join(
+            r"float " + c + r" = ([-+\d.eE]+)" for c in "xyzw"[:count]
+        )
     )
+    for name, count in (("position", 3), ("extents", 3), ("rotation", 4))
+}
+
+
+def _vector(text, name, count=3):
+    pattern = _VECTOR_PATTERNS.get((name, count))
+    if pattern is None:
+        pattern = re.compile(
+            r"(?:Vector3|Quaternion) "
+            + re.escape(name)
+            + r"\s+"
+            + r"\s+".join(
+                r"float " + c + r" = ([-+\d.eE]+)" for c in "xyzw"[:count]
+            )
+        )
+    match = pattern.search(text)
     return [float(match[i + 1]) for i in range(count)] if match else None
 
 
@@ -102,7 +116,8 @@ def convex_hull(points):
             for i, j in zip(f, (*f[1:], f[0])):
                 key = tuple(sorted((i, j)))
                 edges[key] = None if key in edges else (i, j)
-        faces = [f for f in faces if f not in visible]
+        visible_set = set(visible)
+        faces = [f for f in faces if f not in visible_set]
         faces.extend(
             face(i, j, n) for edge in edges.values() if edge for i, j in [edge]
         )
@@ -131,8 +146,13 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
     go_transform = {}
     component_names = {}
     components = []
+    # pose() only follows same-source parents, so when the root source is
+    # known, other sources merged into this view can never contribute to
+    # the hierarchy.  (The render-state loop below stays unfiltered: its
+    # unsupported-collider reporting fires before context() is consulted.)
+    root_source = str(root_override[1]) if root_override is not None else primary
     for ident, name, kind, source, path in rows:
-        if not path:
+        if not path or (root_source is not None and source != root_source):
             continue
         if kind in ("GameObject", "Transform"):
             data = json_file(path)
@@ -215,7 +235,18 @@ def physics(folder, root_override=None, links=None, hierarchy=None):
     constructable_names = set(hierarchy.get("Constructable", []))
     obstacle_names = set(hierarchy.get("IObstacle", []))
 
+    contexts = {}
+
     def context(owner):
+        if owner in contexts:
+            transform, ctx = contexts[owner]
+            return transform, dict(ctx) if ctx is not None else None
+        result = _context(owner)
+        contexts[owner] = result
+        transform, ctx = result
+        return transform, dict(ctx) if ctx is not None else None
+
+    def _context(owner):
         tid = go_transform.get(owner)
         transform = pose(tid) if tid else None
         if transform is None:
