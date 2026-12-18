@@ -49,6 +49,19 @@ def compress_tile(tile):
     return time.perf_counter() - started
 
 
+def default_workers(cpu_count=None):
+    """Mesher workers by default, leaving cores for the native consumers.
+
+    The previous cap of four (and cpu//2) left most of a many-core machine
+    idle: four meshers plus three single-threaded consumers cannot saturate
+    more than seven cores. Keep two cores for consumers/coordinator and cap
+    at the eight workers the shard protocol already accepts. Mirrored in
+    importer/import_game.py; keep the two in step.
+    """
+    cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    return min(8, max(1, cpu - 2))
+
+
 def line_reader(process, messages):
     """Drain child output without blocking the other child or the UI's cancellation."""
     try:
@@ -472,8 +485,8 @@ def parser():
         "--workers",
         type=int,
         choices=range(1, 9),
-        default=min(4, max(1, (os.cpu_count() or 2) // 2)),
-        help="Isolated mesh workers; each retains at most one temporary batch (default up to 4)",
+        default=default_workers(),
+        help="Isolated mesh workers; each retains a bounded prefetch queue (default: CPUs minus two, up to 8)",
     )
     result.add_argument(
         "--batch",

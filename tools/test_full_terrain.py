@@ -15,6 +15,11 @@ from extract_full_terrain import extract
 
 
 class FullTerrainTests(unittest.TestCase):
+    def test_default_workers_leave_cores_for_consumers(self):
+        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 4, 8: 6, 10: 8, 12: 8, 32: 8}
+        for cpu, workers in expected.items():
+            self.assertEqual(extract_full_terrain.default_workers(cpu), workers)
+
     def options(self, root, bad=False):
         helper = root / "helper.py"
         helper.write_text("""import json,pathlib,sys

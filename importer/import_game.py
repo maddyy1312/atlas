@@ -50,6 +50,18 @@ REQUIRED_FILES = [
 ]
 
 
+def terrain_worker_default(cpu_count=None):
+    """Default full-terrain mesher workers: CPUs minus two, capped at eight.
+
+    Leaves cores for the three single-threaded native consumers and the
+    coordinator instead of the old four-worker/cpu//2 cap, which could not
+    saturate a many-core machine. Mirrored in
+    tools/extract_full_terrain.py; keep the two in step.
+    """
+    cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    return min(8, max(1, cpu - 2))
+
+
 def required_files(identity="subnautica"):
     original_only = {
         "lifepod-start-mask.bin",
@@ -1457,11 +1469,7 @@ class Importer:
                 str(width),
                 "--workers",
                 str(
-                    getattr(
-                        self.args,
-                        "terrain_workers",
-                        min(4, max(1, (os.cpu_count() or 2) // 2)),
-                    )
+                    getattr(self.args, "terrain_workers", terrain_worker_default())
                 ),
                 *(
                     []
@@ -3537,7 +3545,7 @@ def main(argv=None):
         "--terrain-workers",
         type=int,
         choices=range(1, 9),
-        default=min(4, max(1, (os.cpu_count() or 2) // 2)),
+        default=terrain_worker_default(),
     )
     p.add_argument("--terrain-probe", type=Path)
     p.add_argument(

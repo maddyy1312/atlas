@@ -9,10 +9,16 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from import_game import Importer, validate_view_mesh
+from import_game import Importer, terrain_worker_default, validate_view_mesh
 
 
 class TerrainSourceTests(unittest.TestCase):
+    def test_default_workers_leave_cores_for_consumers(self):
+        # Mirrors tools/extract_full_terrain.py default_workers.
+        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 4, 8: 6, 10: 8, 12: 8, 32: 8}
+        for cpu, workers in expected.items():
+            self.assertEqual(terrain_worker_default(cpu), workers)
+
     def instance(self, root, source):
         obj = Importer.__new__(Importer)
         helper = root / "TerrainProbe.dll"
