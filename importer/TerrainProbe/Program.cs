@@ -345,21 +345,50 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
         {
             if (args.Length != 5) throw new ArgumentException("--materials-folder requires one mesh3d directory.");
             string folder = Path.GetFullPath(args[4]);
-            terrain.SampleMaterials(args[1], Path.Combine(folder, "terrain.bin"));
-            using var index = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "index.json")));
-            var tiles = new List<object>();
-            if (index.RootElement.TryGetProperty("tiles", out var entries)) foreach (var entry in entries.EnumerateArray())
+            // Validate every tile path before sampling any of them.
+            var entriesList = new List<(string key, string mesh, string output)>();
+            var seenKeys = new HashSet<string>();
+            using (var index = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "index.json"))))
             {
-                string key = entry.GetProperty("key").GetString() ?? throw new InvalidDataException("Missing tile key.");
-                if (key != Path.GetFileName(key) || key == "." || key == "..") throw new InvalidDataException("Invalid tile key.");
-                string relative = entry.GetProperty("file").GetString() ?? throw new InvalidDataException("Missing tile path.");
-                string mesh = Path.GetFullPath(Path.Combine(folder, relative));
-                if (!mesh.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new InvalidDataException("Tile escapes mesh directory.");
-                string output = Path.Combine(args[1], "tiles", key);
-                terrain.SampleMaterials(output, mesh);
-                using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "material-sampling.json")));
-                tiles.Add(new { key, file = "tiles/" + key + "/vertex-types.bin", report = report.RootElement.Clone() });
+                if (index.RootElement.TryGetProperty("tiles", out var entries)) foreach (var entry in entries.EnumerateArray())
+                {
+                    string key = entry.GetProperty("key").GetString() ?? throw new InvalidDataException("Missing tile key.");
+                    if (key != Path.GetFileName(key) || key == "." || key == "..") throw new InvalidDataException("Invalid tile key.");
+                    if (!seenKeys.Add(key)) throw new InvalidDataException("Duplicate tile key.");
+                    string relative = entry.GetProperty("file").GetString() ?? throw new InvalidDataException("Missing tile path.");
+                    string mesh = Path.GetFullPath(Path.Combine(folder, relative));
+                    if (!mesh.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new InvalidDataException("Tile escapes mesh directory.");
+                    entriesList.Add((key, mesh, Path.Combine(args[1], "tiles", key)));
+                }
             }
+            // The overview and each tile sample independently: material lookup
+            // only reads the octrees, and each thread owns its Terrain (batch
+            // cache and workspace are not shared), so per-tile outputs are
+            // identical to serial sampling. Results are stored by index to
+            // keep the sampling index in its original order. Sampling every
+            // tile on one thread dominated this stage.
+            var tiles = new object[entriesList.Count];
+            var samplingStarted = System.Diagnostics.Stopwatch.StartNew();
+            using var local = new ThreadLocal<Terrain>(() => new Terrain(args[0], args[2]));
+            try
+            {
+                Parallel.For(0, entriesList.Count + 1,
+                    new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) },
+                    i =>
+                    {
+                        if (i == 0)
+                        {
+                            local.Value!.SampleMaterials(args[1], Path.Combine(folder, "terrain.bin"));
+                            return;
+                        }
+                        var (key, mesh, output) = entriesList[i - 1];
+                        local.Value!.SampleMaterials(output, mesh);
+                        using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "material-sampling.json")));
+                        tiles[i - 1] = new { key, file = "tiles/" + key + "/vertex-types.bin", report = report.RootElement.Clone() };
+                    });
+            }
+            catch (AggregateException error) { throw error.InnerExceptions[0]; }
+            Console.WriteLine(JsonSerializer.Serialize(new { mode = "materials-folder", tiles = entriesList.Count, elapsed_seconds = samplingStarted.Elapsed.TotalSeconds }));
             File.WriteAllText(Path.Combine(args[1], "material-sampling-index.json"), JsonSerializer.Serialize(new { version = 1, overview = "material-sampling.json", tiles }, new JsonSerializerOptions { WriteIndented = true }));
             return 0;
         }

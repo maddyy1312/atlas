@@ -9,7 +9,12 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from import_game import Importer, terrain_worker_default, validate_view_mesh
+from import_game import (
+    Importer,
+    material_sampling_summary,
+    terrain_worker_default,
+    validate_view_mesh,
+)
 
 
 class TerrainSourceTests(unittest.TestCase):
@@ -18,6 +23,27 @@ class TerrainSourceTests(unittest.TestCase):
         expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 4, 8: 6, 10: 8, 12: 8, 32: 8}
         for cpu, workers in expected.items():
             self.assertEqual(terrain_worker_default(cpu), workers)
+
+    def test_material_sampling_summary_totals_tiles_and_stages(self):
+        summary = material_sampling_summary(
+            {
+                "vertex_count": 100,
+                "unmapped_vertices": 2,
+                "probe_stages": {"0": 90, "1": 10},
+            },
+            [
+                {
+                    "vertex_count": 50,
+                    "unmapped_vertices": 1,
+                    "probe_stages": {"0": 40, "33": 10},
+                }
+            ],
+        )
+        self.assertEqual(
+            summary,
+            "Terrain material sampling: 150 vertices in 1 tiles, "
+            "3 unmapped, probe stages 0:130 1:10 33:10",
+        )
 
     def instance(self, root, source):
         obj = Importer.__new__(Importer)

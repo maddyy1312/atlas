@@ -62,6 +62,30 @@ def terrain_worker_default(cpu_count=None):
     return min(8, max(1, cpu - 2))
 
 
+def material_sampling_summary(report, tile_reports=()):
+    """One log line summarising terrain material sampling work.
+
+    Probe stages show how far vertices had to search for a solid voxel
+    (0 = nearest corners, then inward/outward radii, then axis probes), so
+    a slow sampling stage can be attributed without rerunning it.
+    """
+    reports = [report, *tile_reports]
+    vertices = sum(item.get("vertex_count", 0) for item in reports)
+    unmapped = sum(item.get("unmapped_vertices", 0) for item in reports)
+    stages = {}
+    for item in reports:
+        for stage, count in (item.get("probe_stages") or {}).items():
+            stages[str(stage)] = stages.get(str(stage), 0) + count
+    stage_text = " ".join(
+        f"{stage}:{stages[stage]:,}" for stage in sorted(stages, key=int)
+    )
+    return (
+        f"Terrain material sampling: {vertices:,} vertices in "
+        f"{len(tile_reports):,} tiles, {unmapped:,} unmapped, "
+        f"probe stages {stage_text or 'none'}"
+    )
+
+
 def required_files(identity="subnautica"):
     original_only = {
         "lifepod-start-mask.bin",
@@ -1803,6 +1827,23 @@ class Importer:
         report = json.loads(
             (output / "material-sampling.json").read_text(encoding="utf-8-sig")
         )
+        try:
+            tile_reports = []
+            sampling_index = output / "material-sampling-index.json"
+            if sampling_index.is_file():
+                tile_reports = [
+                    tile["report"]
+                    for tile in json.loads(
+                        sampling_index.read_text(encoding="utf-8-sig")
+                    ).get("tiles", [])
+                ]
+            emit(
+                stage=self.stage,
+                message=material_sampling_summary(report, tile_reports),
+                progress=None,
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # Summary only; never fail an import for its log line.
         document = json.loads((output / "index.json").read_text(encoding="utf-8-sig"))
         document.update(
             {
