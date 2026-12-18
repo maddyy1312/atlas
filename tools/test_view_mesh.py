@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import unittest
 
 
@@ -83,6 +85,7 @@ class ViewMeshTests(unittest.TestCase):
                 compiler,
                 "-O2",
                 "-std=c++17",
+                *([] if os.name == "nt" else ["-pthread"]),
                 str(Path(__file__).with_name("build_view_mesh.cpp")),
                 "-o",
                 str(cls.binary),
@@ -342,6 +345,77 @@ class ViewMeshTests(unittest.TestCase):
                     hashlib.sha256((streamed / relative).read_bytes()).hexdigest(),
                     str(relative),
                 )
+
+    def test_streaming_acknowledgements_do_not_wait_for_next_batch(self):
+        # Regression: acknowledgements were only emitted when the main
+        # thread submitted or collected a job, so once it blocked waiting
+        # for the next input line, finished tiles were never acknowledged
+        # and the coordinator deadlocked (the final batches of a real
+        # import stalled indefinitely). Every ack must arrive while stdin
+        # is still open and no further batch is sent.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = []
+            for index in range(12):
+                # Repeat the scene so tile builds lag the overview reads
+                # and jobs are still pending when the input runs dry.
+                tris = _equivalence_triangles(index) * 200
+                path = root / f"batch{index}.atlasmesh"
+                path.write_bytes(
+                    b"ATLASM01"
+                    + struct.pack("<Q", len(tris))
+                    + b"".join(struct.pack("<12f", *t) for t in tris)
+                )
+                paths.append(path)
+            out = root / "streamed"
+            process = subprocess.Popen(
+                [
+                    str(self.binary),
+                    "-",
+                    str(out),
+                    "8",
+                    "--tiles",
+                    str(out / "tiles"),
+                    "--detail",
+                    "1",
+                    "--threads",
+                    "3",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            lines = queue.Queue()
+
+            def drain():
+                for line in process.stdout:
+                    lines.put(line)
+                lines.put(None)
+
+            threading.Thread(target=drain, daemon=True).start()
+            try:
+                for path in paths:
+                    process.stdin.write(str(path) + "\n")
+                process.stdin.flush()
+                acknowledged = []
+                while len(acknowledged) < len(paths):
+                    try:
+                        line = lines.get(timeout=20)
+                    except queue.Empty:
+                        self.fail(
+                            "acknowledgements stalled at "
+                            f"{len(acknowledged)}/{len(paths)} with stdin open"
+                        )
+                    self.assertIsNotNone(line, "builder exited early")
+                    acknowledged.append(json.loads(line)["consumed"])
+                self.assertEqual(acknowledged, [str(p) for p in paths])
+            finally:
+                if process.stdin and not process.stdin.closed:
+                    process.stdin.close()
+            self.assertEqual(process.wait(timeout=20), 0)
+            process.stdout.close()
+            index = json.loads((out / "index.json").read_text())
+            self.assertEqual(len(index["tiles"]), len(paths))
 
     def test_tile_workers_reject_duplicate_tile_key(self):
         with tempfile.TemporaryDirectory() as folder:

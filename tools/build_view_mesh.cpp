@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_set>
 #include <cmath>
@@ -241,6 +243,26 @@ struct TilePool {
  }
  ~TilePool(){stop();}
 };
+// Streaming input lines, fed by a reader thread. The main thread must
+// never block in getline while tile jobs are pending: acknowledgements
+// are emitted from the main thread, and the coordinator only dispatches
+// more batches (and only closes this stream at the end) once earlier
+// batches are acknowledged. Blocking on the next line with completed
+// tiles unacknowledged therefore deadlocks the pipeline, most visibly
+// on the final batches, where no next line ever arrives.
+struct LineQueue {
+ mutex lock;condition_variable ready;deque<optional<string>> lines;
+ void push(optional<string> line){
+  {lock_guard<mutex> guard(lock);lines.push_back(std::move(line));}
+  ready.notify_one();
+ }
+ // False on timeout; on success `line` is the next path, or nullopt at EOF.
+ bool pop(optional<string>& line,chrono::milliseconds timeout){
+  unique_lock<mutex> guard(lock);
+  if(!ready.wait_for(guard,timeout,[this]{return !lines.empty();}))return false;
+  line=std::move(lines.front());lines.pop_front();return true;
+ }
+};
 int main(int argc,char**argv){try{
  if(argc<3)throw runtime_error("build_view_mesh <mesh-list|-> <output directory> [cell metres] [--tiles directory --detail metres] [--threads count]");
  double cell=8,detail=1;string tiles;int threads=-1;int arg=3;if(arg<argc&&string(argv[arg]).rfind("--",0)!=0)cell=stod(argv[arg++]);
@@ -278,8 +300,33 @@ int main(int argc,char**argv){try{
    break;
   }
  };
+ // With a tile pool on a stream, read lines on a side thread so waiting
+ // for the next batch still collects finished tiles and emits their
+ // acknowledgements promptly (see LineQueue). The reader is detached:
+ // on an error path it may still be blocked in getline, and process
+ // exit ends it; on the normal path it has already queued EOF.
+ shared_ptr<LineQueue> lineQueue;
+ if(streaming&&pool){
+  lineQueue=make_shared<LineQueue>();
+  thread([lineQueue]{
+   string line;
+   while(getline(cin,line))lineQueue->push(line);
+   lineQueue->push(nullopt);
+  }).detach();
+ }
+ auto nextPath=[&]() -> bool {
+  if(!lineQueue)return bool(getline(list,path));
+  while(true){
+   collect(false);
+   optional<string> line;
+   if(lineQueue->pop(line,chrono::milliseconds(1))){
+    if(!line)return false;
+    path=*line;return true;
+   }
+  }
+ };
  try{
- while(getline(list,path)){
+ while(nextPath()){
   Mesh tile(detail);
   shared_ptr<TileJob> job;
   if(pool){
@@ -301,7 +348,7 @@ int main(int argc,char**argv){try{
    job->source=tile.source;
    // Bound prepared geometry waiting on workers; waiting for the oldest
    // job also emits its acknowledgement, which is what lets the
-   // coordinator dispatch further batches, so this cannot deadlock.
+   // coordinator dispatch further batches.
    while(pending.size()>=pool->bound)collect(true);
    pending.push_back(job);pool->submit(job);
    collect(false);
