@@ -11,6 +11,7 @@ staging/activation; failures never touch the active data cache.
 
 from __future__ import annotations
 import argparse
+import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,25 @@ import zlib
 # workers sat blocked after their single next batch. Three keeps temporary
 # geometry bounded by three files per worker while hiding that variance.
 PREFETCH_BATCHES = 3
+# Detail-tile compression used to run serially in the coordinator, idling the
+# consumers and delaying the mesher credit for that batch. zlib releases the
+# GIL while deflating, so a small pool overlaps it with the next batches.
+# Pending tiles are bounded, so uncompressed tile disk use stays bounded too.
+COMPRESSION_WORKERS = 2
+COMPRESSION_PENDING = 4
+
+
+def compress_tile(tile):
+    """Compress one detail tile in place; byte-identical to the serial form."""
+    started = time.perf_counter()
+    target = tile.with_suffix(".bin.z")
+    compressor = zlib.compressobj(1)
+    with tile.open("rb") as source, target.open("wb") as compressed:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            compressed.write(compressor.compress(block))
+        compressed.write(compressor.flush())
+    tile.unlink()
+    return time.perf_counter() - started
 
 
 def line_reader(process, messages):
@@ -69,9 +89,36 @@ def extract(args):
         mesher_wait_seconds=0.0,
         consumer_wait_seconds=0.0,
         compression_seconds=0.0,
+        compression_wait_seconds=0.0,
         finalize_seconds=0.0,
     )
     consumer_service = {}
+    compression_pool = (
+        concurrent.futures.ThreadPoolExecutor(max_workers=COMPRESSION_WORKERS)
+        if getattr(args, "mesh_detail", None) is not None
+        else None
+    )
+    compression_slots = threading.Semaphore(COMPRESSION_PENDING)
+    compression_lock = threading.Lock()
+    compression_errors = []
+    compression_tiles = 0
+
+    def compression_done(future):
+        compression_slots.release()
+        try:
+            seconds = future.result()
+        except Exception as error:
+            with compression_lock:
+                compression_errors.append(error)
+        else:
+            with compression_lock:
+                timings["compression_seconds"] += seconds
+
+    def check_compression():
+        if compression_errors:
+            raise RuntimeError(
+                "Terrain detail tile compression failed."
+            ) from compression_errors[0]
 
     def start(command):
         process = subprocess.Popen(
@@ -256,22 +303,21 @@ def extract(args):
                         "Terrain rasterizer did not acknowledge the current batch."
                     )
             timings["consumer_wait_seconds"] += time.perf_counter() - dispatched
-            if getattr(args, "mesh_detail", None) is not None:
-                # Compress before releasing the batch: disk use is bounded by one
-                # uncompressed detail tile plus the retained source worker batches.
+            if compression_pool is not None:
                 tile = args.output / "mesh3d" / "tiles" / (mesh.stem + ".bin")
                 if tile.exists():
-                    compress_started = time.perf_counter()
-                    target = tile.with_suffix(".bin.z")
-                    compressor = zlib.compressobj(1)
-                    with tile.open("rb") as source, target.open("wb") as compressed:
-                        for block in iter(lambda: source.read(1024 * 1024), b""):
-                            compressed.write(compressor.compress(block))
-                        compressed.write(compressor.flush())
-                    tile.unlink()
-                    timings["compression_seconds"] += (
-                        time.perf_counter() - compress_started
+                    # Bounded pending tiles; blocking here is compression
+                    # backpressure and is timed separately from deflate work.
+                    wait_started = time.perf_counter()
+                    compression_slots.acquire()
+                    timings["compression_wait_seconds"] += (
+                        time.perf_counter() - wait_started
                     )
+                    check_compression()
+                    compression_tiles += 1
+                    future = compression_pool.submit(compress_tile, tile)
+                    future.add_done_callback(compression_done)
+            check_compression()
             mesh.unlink()
             with g["condition"]:
                 g["unconsumed"] -= 1
@@ -305,6 +351,14 @@ def extract(args):
         timings["finalize_seconds"] = time.perf_counter() - finalize_started
         if count == 0:
             raise RuntimeError("No full-resolution terrain batches were extracted.")
+        if compression_pool is not None:
+            drain_started = time.perf_counter()
+            compression_pool.shutdown(wait=True)
+            compression_pool = None
+            timings["compression_wait_seconds"] += (
+                time.perf_counter() - drain_started
+            )
+            check_compression()
         if getattr(args, "mesh_detail", None) is not None:
             index_path = args.output / "mesh3d" / "index.json"
             index = json.loads(index_path.read_text(encoding="utf-8-sig"))
@@ -333,6 +387,7 @@ def extract(args):
                 (g["slowest_batch_seconds"] for g in generators), default=0.0
             ),
             consumer_service_seconds=consumer_service,
+            compression_tiles=compression_tiles,
             processing_seconds=time.perf_counter() - started,
             **timings,
         )
@@ -354,6 +409,7 @@ def extract(args):
                         f"consumer-wait={timings['consumer_wait_seconds']:.1f}s "
                         f"({service}) "
                         f"compression={timings['compression_seconds']:.1f}s "
+                        f"compression-wait={timings['compression_wait_seconds']:.1f}s "
                         f"finalize={timings['finalize_seconds']:.1f}s "
                         f"total={report['processing_seconds']:.1f}s"
                     ),

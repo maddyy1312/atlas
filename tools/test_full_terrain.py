@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import extract_full_terrain
 from extract_full_terrain import extract
 
 
@@ -152,49 +153,104 @@ for line in sys.stdin:
                 [f"worker-{w}/batch-{i}.atlasmesh" for i in range(3) for w in range(2)],
             )
 
-    def test_detail_tile_is_compressed_before_next_source_batch(self):
+    def detail_args(self, root, release=None):
+        args = self.options(root)
+        args.mesh_detail = 0.25
+        args.cave_rasterizer = None
+        args.depth_rasterizer = None
+        builder = root / "builder"
+        args.view_builder = builder
+        builder.write_text(
+            "import json,pathlib,sys\n"
+            "out=pathlib.Path(sys.argv[2]);tiles=out/'tiles';tiles.mkdir(parents=True)\n"
+            "records=[]\n"
+            "for line in sys.stdin:\n"
+            + (
+                f" if records:pathlib.Path({str(release)!r}).touch()\n"
+                if release
+                else ""
+            )
+            + " key=pathlib.Path(line.strip()).stem\n"
+            " tile=tiles/(key+'.bin');tile.write_bytes(b'canonical mesh bytes')\n"
+            " records.append(dict(key=key,file='tiles/'+key+'.bin'))\n"
+            " print(json.dumps({'consumed':line.strip()}),flush=True)\n"
+            "(out/'index.json').write_text(json.dumps(dict(tiles=records)))\n"
+        )
+        return args, builder
+
+    def launch_builder(self, builder):
+        real_popen = subprocess.Popen
+
+        def launch(command, **options):
+            if command[0] == str(builder):
+                command = [sys.executable, *command]
+            return real_popen(command, **options)
+
+        return launch
+
+    def test_detail_tiles_are_compressed_with_identical_bytes(self):
         import zlib
 
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            args = self.options(root)
-            args.mesh_detail = 0.25
-            args.cave_rasterizer = None
-            args.depth_rasterizer = None
-            builder = root / "builder"
-            args.view_builder = builder
-            builder.write_text("""import json,pathlib,sys
-out=pathlib.Path(sys.argv[2]);tiles=out/'tiles';tiles.mkdir(parents=True)
-records=[]
-for line in sys.stdin:
- for prior in records:
-  assert (out/(prior['file']+'.z')).is_file(), 'Previous raw tile was retained'
-  assert not (out/prior['file']).exists()
- key=pathlib.Path(line.strip()).stem
- tile=tiles/(key+'.bin');tile.write_bytes(b'canonical mesh bytes')
- records.append(dict(key=key,file='tiles/'+key+'.bin'))
- print(json.dumps({'consumed':line.strip()}),flush=True)
-(out/'index.json').write_text(json.dumps(dict(tiles=records)))
-""")
-            real_popen = subprocess.Popen
-
-            def launch(command, **options):
-                if command[0] == str(builder):
-                    command = [sys.executable, *command]
-                return real_popen(command, **options)
-
-            with patch("extract_full_terrain.subprocess.Popen", side_effect=launch):
-                extract(args)
+            args, builder = self.detail_args(Path(folder))
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_builder(builder),
+            ):
+                report = extract(args)
+            self.assertEqual(report["compression_tiles"], 2)
             index = json.loads((args.output / "mesh3d/index.json").read_text())
             for tile in index["tiles"]:
                 self.assertEqual(tile["compression"], "zlib")
-                self.assertEqual(
-                    zlib.decompress(
-                        (args.output / "mesh3d" / tile["file"]).read_bytes()
-                    ),
-                    b"canonical mesh bytes",
-                )
+                compressed = (args.output / "mesh3d" / tile["file"]).read_bytes()
+                self.assertEqual(compressed, zlib.compress(b"canonical mesh bytes", 1))
             self.assertFalse(list((args.output / "mesh3d/tiles").glob("*.bin")))
+
+    def test_tile_compression_overlaps_next_batch_consumption(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            release = root / "release-compression"
+            args, builder = self.detail_args(root, release=release)
+            real_compress = extract_full_terrain.compress_tile
+            calls = []
+
+            def blocking_compress(tile):
+                calls.append(tile)
+                if len(calls) == 1:
+                    deadline = time.monotonic() + 10
+                    while not release.exists():
+                        if time.monotonic() > deadline:
+                            raise AssertionError(
+                                "Next batch was not consumed while compression ran"
+                            )
+                        time.sleep(0.01)
+                return real_compress(tile)
+
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_builder(builder),
+            ), patch(
+                "extract_full_terrain.compress_tile", side_effect=blocking_compress
+            ):
+                extract(args)
+            self.assertEqual(len(calls), 2)
+            self.assertFalse(list((args.output / "mesh3d/tiles").glob("*.bin")))
+
+    def test_tile_compression_failure_aborts_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args, builder = self.detail_args(Path(folder))
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_builder(builder),
+            ), patch(
+                "extract_full_terrain.compress_tile",
+                side_effect=OSError("disk full"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "compression failed"):
+                    extract(args)
+            self.assertEqual(list(args.work.iterdir()), [])
 
     def test_wrong_acknowledgment_aborts_and_cleans_temporary_geometry(self):
         with tempfile.TemporaryDirectory() as folder:
