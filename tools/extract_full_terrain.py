@@ -5,12 +5,17 @@ A bounded set of isolated mesh workers overlaps generation with consumption.
 Each worker may retain a small bounded number of prefetched batches, so one
 slow batch at the head of the deterministic consumption order does not idle
 every other worker and consumer. Consumption itself stays in the original
-sorted source order. No game assemblies are copied. The caller owns
-staging/activation; failures never touch the active data cache.
+sorted source order: the coordinator dispatches batches in that order, up to
+a bounded pipeline of unacknowledged batches per consumer, and each consumer
+acknowledges in FIFO order. A batch file is unlinked and its mesher credited
+only once every consumer has acknowledged that batch. No game assemblies are
+copied. The caller owns staging/activation; failures never touch the active
+data cache.
 """
 
 from __future__ import annotations
 import argparse
+from collections import deque
 import concurrent.futures
 import json
 import os
@@ -28,12 +33,31 @@ import zlib
 # workers sat blocked after their single next batch. Three keeps temporary
 # geometry bounded by three files per worker while hiding that variance.
 PREFETCH_BATCHES = 3
+# Batches dispatched to each consumer before its oldest acknowledgement is
+# required. Serial dispatch made the coordinator wait for the slowest
+# consumer on every batch, so a consumer that finished early sat idle while
+# the coordinator was still collecting acknowledgements, and every dispatch
+# paid a full round trip. Six in flight hides that latency and the
+# batch-to-batch variance in consumer time, while the lines themselves are
+# tiny next to the pipe buffer. The same batches go to every consumer, so
+# this also bounds batches awaiting full acknowledgement; the mesher
+# prefetch bound above still caps how many can exist at all.
+CONSUMER_PIPELINE_BATCHES = 6
 # Detail-tile compression used to run serially in the coordinator, idling the
 # consumers and delaying the mesher credit for that batch. zlib releases the
 # GIL while deflating, so a small pool overlaps it with the next batches.
-# Pending tiles are bounded, so uncompressed tile disk use stays bounded too.
-COMPRESSION_WORKERS = 2
-COMPRESSION_PENDING = 4
+# Compression is submitted as soon as the view builder acknowledges a batch,
+# without waiting for the other consumers. Pending (submitted, unfinished)
+# tiles are bounded, and dispatch pauses while that many tiles are already
+# awaiting or undergoing compression, so uncompressed tile disk use stays
+# bounded by the pending limit plus one pipeline of in-flight batches.
+COMPRESSION_WORKERS = 4
+COMPRESSION_PENDING = 16
+# Progress lines are parsed by the importer to update its UI. Printing one
+# per batch cost a flush and a parse per batch for no visible gain, so count
+# every completed batch but print at most about four lines a second, plus
+# the first and the final count.
+PROGRESS_INTERVAL_SECONDS = 0.25
 
 
 def compress_tile(tile):
@@ -94,6 +118,7 @@ def extract(args):
     children = []
     receivers = []
     generators = []
+    forwarders = []
     stopping = threading.Event()
     started = time.perf_counter()
     env = dict(os.environ, DOTNET_ROLL_FORWARD="Major")
@@ -106,32 +131,40 @@ def extract(args):
         finalize_seconds=0.0,
     )
     consumer_service = {}
-    compression_pool = (
-        concurrent.futures.ThreadPoolExecutor(max_workers=COMPRESSION_WORKERS)
-        if getattr(args, "mesh_detail", None) is not None
-        else None
-    )
-    compression_slots = threading.Semaphore(COMPRESSION_PENDING)
+    compression_pool = None
     compression_lock = threading.Lock()
     compression_errors = []
+    compression_pending = 0
     compression_tiles = 0
+    # One event queue for the coordinator: mesher batches, consumer
+    # acknowledgements and compression completions all arrive here, so the
+    # coordinator never blocks on one child while another needs service
+    # (an acknowledgement that would credit a mesher, submit compression
+    # or free a pipeline slot). Forwarder threads below feed it; the
+    # coordinator is the only thread that dispatches, unlinks, credits or
+    # counts, which keeps those steps in deterministic order.
+    events = queue.Queue()
+    stop_forwarding = object()
 
     def compression_done(future):
-        compression_slots.release()
-        try:
-            seconds = future.result()
-        except Exception as error:
-            with compression_lock:
+        nonlocal compression_pending
+        with compression_lock:
+            compression_pending -= 1
+            try:
+                seconds = future.result()
+            except Exception as error:
                 compression_errors.append(error)
-        else:
-            with compression_lock:
+            else:
                 timings["compression_seconds"] += seconds
+        events.put(("compression",))
 
     def check_compression():
-        if compression_errors:
+        with compression_lock:
+            error = compression_errors[0] if compression_errors else None
+        if error is not None:
             raise RuntimeError(
                 "Terrain detail tile compression failed."
-            ) from compression_errors[0]
+            ) from error
 
     def start(command):
         process = subprocess.Popen(
@@ -189,11 +222,36 @@ def extract(args):
             if not stopping.is_set():
                 generator["queue"].put(error)
 
+    def forward_batches(index, generator):
+        """Relay one mesher's records to the coordinator, in production order."""
+        while True:
+            item = generator["queue"].get()
+            if item is stop_forwarding:
+                return
+            events.put(("batch", index, item))
+            if item is None or isinstance(item, Exception):
+                return
+
+    def forward_acks(name, process, messages):
+        """Relay one consumer's acknowledgements to the coordinator, FIFO."""
+        try:
+            while True:
+                reply, arrived = receive(process, messages)
+                events.put(("ack", name, reply, arrived))
+                if reply is None:
+                    return
+        except Exception as error:
+            events.put(("consumer-error", name, error))
+
     temporary_context = tempfile.TemporaryDirectory(
         prefix="full-terrain-", dir=args.work
     )
     try:
         temporary = Path(temporary_context.name).resolve()
+        if getattr(args, "mesh_detail", None) is not None:
+            compression_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=COMPRESSION_WORKERS
+            )
         consumers = []
         for name, binary in (
             ("depth", args.depth_rasterizer),
@@ -217,6 +275,12 @@ def extract(args):
             process, messages = start(command)
             consumers.append(("view", process, messages))
             consumer_service["view"] = 0.0
+        for name, process, messages in consumers:
+            forwarder = threading.Thread(
+                target=forward_acks, args=(name, process, messages), daemon=True
+            )
+            forwarder.start()
+            forwarders.append(forwarder)
         workers = (
             min(getattr(args, "workers", 1), len(args.batch.split(";")))
             if args.batch
@@ -256,88 +320,66 @@ def extract(args):
             )
             receiver.start()
             receivers.append(receiver)
-        # First records carry each shard's batch count, needed for progress.
-        # Workers keep producing into their prefetch queues during this wait.
-        heads = []
-        for g in generators:
-            item = g["queue"].get()
-            if isinstance(item, Exception):
-                raise item
-            heads.append(item)
-            if item is not None:
-                timings["startup_seconds"] = max(
-                    timings["startup_seconds"], item[1] - started
-                )
-        total_batches = sum(item[0]["batches"] for item in heads if item)
+            forwarder = threading.Thread(
+                target=forward_batches, args=(worker, entry), daemon=True
+            )
+            forwarder.start()
+            forwarders.append(forwarder)
+
+        # Coordinator state. `ready` holds produced-but-undispatched batches
+        # per mesher; dispatch follows the round-robin cursor exactly as the
+        # serial coordinator did. `in_flight` holds dispatched batches until
+        # every consumer has acknowledged them; `expected` is each
+        # consumer's FIFO of batches it still owes an acknowledgement for,
+        # so an acknowledgement is always matched to that consumer's oldest
+        # outstanding batch.
+        ready = [deque() for _ in generators]
+        finished_workers = set()
+        next_worker = 0
+        in_flight = {}
+        expected = {name: deque() for name, _, _ in consumers}
+        consumers_eof = set()
+        last_ack_at = {}
+        awaiting_tiles = deque()
+        total_batches = None
         count = triangles = 0
-        finished = 0
-        cursor = 0
-        pending = object()  # head not yet refilled from that worker's queue
-        while finished < workers:
-            index = cursor % workers
-            cursor += 1
-            g = generators[index]
-            if heads[index] is False:
-                continue
-            if heads[index] is pending:
-                # Refill only on this worker's turn: blocking here is true
-                # mesher starvation, after every ready batch ahead of it in
-                # the deterministic order has already been consumed.
-                wait_started = time.perf_counter()
-                heads[index] = g["queue"].get()
-                timings["mesher_wait_seconds"] += time.perf_counter() - wait_started
-            item = heads[index]
-            if item is None or isinstance(item, Exception):
-                heads[index] = False
-                finished += 1
-                if isinstance(item, Exception):
-                    raise item
-                continue
-            heads[index] = pending
-            record = item[0]
-            mesh = Path(record["file"]).resolve()
-            if (
-                mesh.parent != g["folder"]
-                or mesh.suffix != ".atlasmesh"
-                or not mesh.is_file()
-            ):
-                raise RuntimeError(
-                    "Terrain mesher returned a file outside its temporary batch folder."
-                )
-            dispatched = time.perf_counter()
-            for _, consumer, _ in consumers:
-                consumer.stdin.write(str(mesh) + "\n")
-                consumer.stdin.flush()
-            for name, consumer, replies in consumers:
-                reply, arrived = receive(consumer, replies)
-                consumer_service[name] += arrived - dispatched
-                if reply != {"consumed": str(mesh)}:
-                    raise RuntimeError(
-                        "Terrain rasterizer did not acknowledge the current batch."
-                    )
-            timings["consumer_wait_seconds"] += time.perf_counter() - dispatched
-            if compression_pool is not None:
-                tile = args.output / "mesh3d" / "tiles" / (mesh.stem + ".bin")
-                if tile.exists():
-                    # Bounded pending tiles; blocking here is compression
-                    # backpressure and is timed separately from deflate work.
-                    wait_started = time.perf_counter()
-                    compression_slots.acquire()
-                    timings["compression_wait_seconds"] += (
-                        time.perf_counter() - wait_started
-                    )
-                    check_compression()
-                    compression_tiles += 1
+        dispatched = 0
+        last_progress_at = None
+        last_progress_count = 0
+
+        def compression_backlog():
+            with compression_lock:
+                pending = compression_pending
+            return pending + len(awaiting_tiles)
+
+        def pump_compression():
+            """Submit awaiting tiles while the pending bound allows."""
+            nonlocal compression_pending
+            while awaiting_tiles:
+                with compression_lock:
+                    if compression_pending >= COMPRESSION_PENDING:
+                        return
+                    compression_pending += 1
+                    tile = awaiting_tiles.popleft()
+                try:
                     future = compression_pool.submit(compress_tile, tile)
-                    future.add_done_callback(compression_done)
-            check_compression()
-            mesh.unlink()
-            with g["condition"]:
-                g["unconsumed"] -= 1
-                g["condition"].notify()
-            count += 1
-            triangles += record["triangles"] - g["triangles"]
-            g["triangles"] = record["triangles"]
+                except Exception:
+                    with compression_lock:
+                        compression_pending -= 1
+                    raise
+                future.add_done_callback(compression_done)
+
+        def print_progress(force=False):
+            nonlocal last_progress_at, last_progress_count
+            now = time.perf_counter()
+            if last_progress_count == count and last_progress_at is not None:
+                return
+            if (
+                not force
+                and last_progress_at is not None
+                and now - last_progress_at < PROGRESS_INTERVAL_SECONDS
+            ):
+                return
             print(
                 json.dumps(
                     dict(
@@ -350,27 +392,268 @@ def extract(args):
                 ),
                 flush=True,
             )
+            last_progress_at = now
+            last_progress_count = count
+
+        def complete_batch(batch):
+            """Unlink and credit a batch every consumer has acknowledged."""
+            nonlocal count, triangles
+            del in_flight[batch["sequence"]]
+            check_compression()
+            batch["mesh"].unlink()
+            generator = generators[batch["worker"]]
+            with generator["condition"]:
+                generator["unconsumed"] -= 1
+                generator["condition"].notify()
+            count += 1
+            triangles += batch["triangles"]
+            print_progress(force=count == total_batches)
+
+        def handle_event(event):
+            nonlocal compression_tiles
+            kind = event[0]
+            if kind == "batch":
+                _, index, item = event
+                if isinstance(item, Exception):
+                    raise item
+                ready[index].append(item)
+            elif kind == "compression":
+                pump_compression()
+                check_compression()
+            elif kind == "consumer-error":
+                raise event[2]
+            elif kind == "ack":
+                _, name, reply, arrived = event
+                if reply is None:
+                    # Clean exit (a nonzero exit raises in the forwarder).
+                    # That is only a failure if batches are still owed or
+                    # still to be dispatched; a consumer that acknowledged
+                    # everything and exited while the last mesher
+                    # end-of-stream records are still in transit has simply
+                    # finalized early.
+                    if (
+                        expected[name]
+                        or total_batches is None
+                        or dispatched < total_batches
+                    ):
+                        raise RuntimeError(
+                            f"Terrain consumer {name} exited before all batches "
+                            "were acknowledged."
+                        )
+                    consumers_eof.add(name)
+                    return
+                if not expected[name]:
+                    raise RuntimeError(
+                        "Terrain rasterizer acknowledged a batch that was "
+                        "not dispatched to it."
+                    )
+                batch = expected[name][0]
+                if reply != {"consumed": str(batch["mesh"])}:
+                    raise RuntimeError(
+                        "Terrain rasterizer did not acknowledge the current batch."
+                    )
+                expected[name].popleft()
+                batch["acknowledged"].add(name)
+                # Service estimate for a single-threaded FIFO consumer: from
+                # dispatch, or from its previous acknowledgement when this
+                # batch was already queued behind that one. Summing plain
+                # dispatch-to-ack latency would count queueing behind up to
+                # a pipeline of earlier batches as service.
+                service_from = max(
+                    batch["dispatched_at"], last_ack_at.get(name, 0.0)
+                )
+                consumer_service[name] += arrived - service_from
+                last_ack_at[name] = arrived
+                if name == "view" and compression_pool is not None:
+                    # The tile is complete once the view builder acks, even
+                    # if the rasterizers are still on this batch; start
+                    # compressing it now rather than at full acknowledgement.
+                    tile = args.output / "mesh3d" / "tiles" / (
+                        batch["mesh"].stem + ".bin"
+                    )
+                    if tile.exists():
+                        compression_tiles += 1
+                        awaiting_tiles.append(tile)
+                        pump_compression()
+                if len(batch["acknowledged"]) == len(consumers):
+                    complete_batch(batch)
+
+        def advance_cursor():
+            nonlocal next_worker
+            while (
+                next_worker is not None and next_worker in finished_workers
+            ):
+                next_worker = (next_worker + 1) % workers
+                if len(finished_workers) == workers:
+                    next_worker = None
+
+        def settle_finished():
+            """Consume end-of-stream heads that have reached the cursor."""
+            nonlocal next_worker
+            advance_cursor()
+            while (
+                next_worker is not None
+                and ready[next_worker]
+                and ready[next_worker][0] is None
+            ):
+                ready[next_worker].popleft()
+                finished_workers.add(next_worker)
+                next_worker = (next_worker + 1) % workers
+                advance_cursor()
+
+        def can_dispatch():
+            settle_finished()
+            return (
+                next_worker is not None
+                and bool(ready[next_worker])
+                and len(in_flight) < CONSUMER_PIPELINE_BATCHES
+                and (
+                    compression_pool is None
+                    or compression_backlog() < COMPRESSION_PENDING
+                )
+            )
+
+        def dispatch_one():
+            nonlocal dispatched, next_worker
+            worker = next_worker
+            record, _arrived = ready[worker].popleft()
+            generator = generators[worker]
+            mesh = Path(record["file"]).resolve()
+            if (
+                mesh.parent != generator["folder"]
+                or mesh.suffix != ".atlasmesh"
+                or not mesh.is_file()
+            ):
+                raise RuntimeError(
+                    "Terrain mesher returned a file outside its temporary batch folder."
+                )
+            dispatched += 1
+            batch = dict(
+                sequence=dispatched,
+                worker=worker,
+                mesh=mesh,
+                triangles=record["triangles"] - generator["triangles"],
+                acknowledged=set(),
+                dispatched_at=time.perf_counter(),
+            )
+            generator["triangles"] = record["triangles"]
+            in_flight[dispatched] = batch
+            for name, consumer, _ in consumers:
+                expected[name].append(batch)
+                try:
+                    consumer.stdin.write(str(mesh) + "\n")
+                    consumer.stdin.flush()
+                except OSError as error:
+                    raise RuntimeError(
+                        f"Terrain consumer {name} stopped accepting batches."
+                    ) from error
+            next_worker = (worker + 1) % workers
+            advance_cursor()
+            if not consumers:
+                complete_batch(batch)
+
+        # First records carry each shard's batch count, needed for progress.
+        # Workers keep producing into their prefetch queues during this wait,
+        # and a consumer that dies meanwhile is reported here rather than
+        # after dispatch has begun.
+        while any(not ready[worker] for worker in range(workers)):
+            handle_event(events.get())
+        total_batches = sum(
+            ready[worker][0][0]["batches"]
+            for worker in range(workers)
+            if ready[worker][0] is not None
+        )
+        for worker in range(workers):
+            if ready[worker][0] is not None:
+                timings["startup_seconds"] = max(
+                    timings["startup_seconds"], ready[worker][0][1] - started
+                )
+
+        while True:
+            check_compression()
+            while can_dispatch():
+                dispatch_one()
+                check_compression()
+            settle_finished()
+            if next_worker is None and not in_flight:
+                break
+            # Blocked on the next event; attribute the wait to whatever is
+            # actually gating dispatch, so the timing summary still names
+            # the bottleneck. A full pipeline means consumers, a full
+            # compression backlog with a batch ready means compression,
+            # anything else means the head batch has not been meshed yet.
+            if len(in_flight) >= CONSUMER_PIPELINE_BATCHES or next_worker is None:
+                wait_field = "consumer_wait_seconds"
+            elif (
+                compression_pool is not None
+                and compression_backlog() >= COMPRESSION_PENDING
+                and ready[next_worker]
+            ):
+                wait_field = "compression_wait_seconds"
+            else:
+                wait_field = "mesher_wait_seconds"
+            wait_started = time.perf_counter()
+            event = events.get()
+            timings[wait_field] += time.perf_counter() - wait_started
+            handle_event(event)
+        if count:
+            print_progress(force=True)
         for receiver in receivers:
             receiver.join(timeout=5)
         for g in generators:
             if g["process"].stdin and not g["process"].stdin.closed:
-                g["process"].stdin.close()
+                try:
+                    g["process"].stdin.close()
+                except OSError:
+                    pass
         finalize_started = time.perf_counter()
-        for _, consumer, replies in consumers:
-            consumer.stdin.close()
-            # EOF asks each consumer to finalize its map arrays.
-            if receive(consumer, replies)[0] is not None:
-                raise RuntimeError("Unexpected terrain rasterizer completion output.")
+        remaining = {name for name, _, _ in consumers} - consumers_eof
+        for _, consumer, _ in consumers:
+            try:
+                consumer.stdin.close()
+            except OSError:
+                # A consumer that already exited is reported through its
+                # acknowledgement stream below, with its exit status.
+                pass
+        # EOF asks each consumer to finalize its map arrays. Compression
+        # completions may still arrive meanwhile; they are drained after.
+        while remaining:
+            event = events.get()
+            if event[0] == "ack":
+                _, name, reply, _arrived = event
+                if reply is not None:
+                    raise RuntimeError(
+                        "Unexpected terrain rasterizer completion output."
+                    )
+                remaining.discard(name)
+            elif event[0] == "consumer-error":
+                raise event[2]
+            elif event[0] == "batch" and isinstance(event[2], Exception):
+                raise event[2]
+            elif event[0] == "compression":
+                pump_compression()
         timings["finalize_seconds"] = time.perf_counter() - finalize_started
         if count == 0:
             raise RuntimeError("No full-resolution terrain batches were extracted.")
         if compression_pool is not None:
             drain_started = time.perf_counter()
-            compression_pool.shutdown(wait=True)
-            compression_pool = None
+            while True:
+                check_compression()
+                pump_compression()
+                with compression_lock:
+                    pending = compression_pending
+                if not awaiting_tiles and pending == 0:
+                    break
+                event = events.get()
+                if event[0] == "batch" and isinstance(event[2], Exception):
+                    raise event[2]
+                if event[0] == "consumer-error":
+                    raise event[2]
             timings["compression_wait_seconds"] += (
                 time.perf_counter() - drain_started
             )
+            compression_pool.shutdown(wait=True)
+            compression_pool = None
             check_compression()
         if getattr(args, "mesh_detail", None) is not None:
             index_path = args.output / "mesh3d" / "index.json"
@@ -393,6 +676,9 @@ def extract(args):
             workers=workers,
             cpu_count=os.cpu_count(),
             prefetch_batches=PREFETCH_BATCHES,
+            consumer_pipeline_batches=CONSUMER_PIPELINE_BATCHES,
+            compression_workers=COMPRESSION_WORKERS,
+            compression_pending=COMPRESSION_PENDING,
             mesher_production_seconds=sum(
                 g["production_seconds"] for g in generators
             ),
@@ -416,6 +702,7 @@ def extract(args):
                     stage="full-terrain-summary",
                     message=(
                         f"Full terrain timing: workers={workers} "
+                        f"pipeline={CONSUMER_PIPELINE_BATCHES} "
                         f"startup={timings['startup_seconds']:.1f}s "
                         f"mesher-wait={timings['mesher_wait_seconds']:.1f}s "
                         f"mesher-production={report['mesher_production_seconds']:.1f}s "
@@ -446,9 +733,23 @@ def extract(args):
             child.wait()
             for stream in (child.stdin, child.stdout):
                 if stream and not stream.closed:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         for receiver in receivers:
             receiver.join(timeout=5)
+        # Receivers that stopped silently never queued an end marker; wake
+        # their forwarders so no thread is left blocked on a dead queue.
+        for g in generators:
+            g["queue"].put(stop_forwarding)
+        for forwarder in forwarders:
+            forwarder.join(timeout=5)
+        if compression_pool is not None:
+            # Queued tiles are dropped; ones already compressing finish so
+            # nothing is still writing into the staging output on return.
+            compression_pool.shutdown(wait=True, cancel_futures=True)
+            compression_pool = None
         # Windows cannot remove a batch while either native reader still has it open.
         temporary_context.cleanup()
 

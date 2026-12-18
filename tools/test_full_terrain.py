@@ -1,6 +1,8 @@
 """Validate the bounded mesher/rasterizer protocol without redistributing game fixtures."""
 
 import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import extract_full_terrain
@@ -56,6 +59,31 @@ for line in sys.stdin:
             cave_rasterizer=consumer,
         )
 
+    def write_helper(self, args, batches):
+        """Mesher stub producing `batches` batches per worker, in order."""
+        args.helper.write_text(
+            "import json,pathlib,sys\n"
+            "folder=pathlib.Path(sys.argv[2])\n"
+            f"for i in range({batches}):\n"
+            " assert len(list(folder.glob('*.atlasmesh')))<=3, 'Prefetch bound was exceeded'\n"
+            " mesh=folder/f'batch-{i}.atlasmesh'\n"
+            " mesh.write_bytes((folder.name+'-'+str(i)).encode())\n"
+            f" print(json.dumps(dict(file=str(mesh),batch=i+1,batches={batches},triangles=(i+1)*8)),flush=True)\n"
+            " assert input()=='next'\n"
+        )
+
+    def launch_scripts(self, *scripts):
+        """Popen stub running the named consumer scripts with this Python."""
+        real_popen = subprocess.Popen
+        names = {str(script) for script in scripts}
+
+        def launch(command, **options):
+            if command[0] in names:
+                command = [sys.executable, *command]
+            return real_popen(command, **options)
+
+        return launch
+
     def test_each_batch_is_consumed_by_both_readers_then_removed(self):
         with tempfile.TemporaryDirectory() as folder:
             args = self.options(Path(folder))
@@ -71,6 +99,9 @@ for line in sys.stdin:
             self.assertEqual(report["batches"], 2)
             self.assertEqual(report["triangles"], 16)
             self.assertEqual(report["prefetch_batches"], 3)
+            self.assertEqual(report["consumer_pipeline_batches"], 6)
+            self.assertEqual(report["compression_workers"], 4)
+            self.assertEqual(report["compression_pending"], 16)
             for field in (
                 "startup_seconds",
                 "mesher_wait_seconds",
@@ -158,7 +189,7 @@ for line in sys.stdin:
                 [f"worker-{w}/batch-{i}.atlasmesh" for i in range(3) for w in range(2)],
             )
 
-    def detail_args(self, root, release=None):
+    def detail_args(self, root, release=None, release_after=None):
         args = self.options(root)
         args.mesh_detail = 0.25
         args.cave_rasterizer = None
@@ -172,13 +203,18 @@ for line in sys.stdin:
             "for line in sys.stdin:\n"
             + (
                 f" if records:pathlib.Path({str(release)!r}).touch()\n"
-                if release
+                if release and not release_after
                 else ""
             )
             + " key=pathlib.Path(line.strip()).stem\n"
             " tile=tiles/(key+'.bin');tile.write_bytes(b'canonical mesh bytes')\n"
             " records.append(dict(key=key,file='tiles/'+key+'.bin'))\n"
-            " print(json.dumps({'consumed':line.strip()}),flush=True)\n"
+            + (
+                f" if len(records)>={release_after}:pathlib.Path({str(release)!r}).touch()\n"
+                if release and release_after
+                else ""
+            )
+            + " print(json.dumps({'consumed':line.strip()}),flush=True)\n"
             "(out/'index.json').write_text(json.dumps(dict(tiles=records)))\n"
         )
         return args, builder
@@ -256,6 +292,253 @@ for line in sys.stdin:
                 with self.assertRaisesRegex(RuntimeError, "compression failed"):
                     extract(args)
             self.assertEqual(list(args.work.iterdir()), [])
+
+    def test_consumer_dispatch_pipelines_six_batches_in_fifo_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = self.options(root)
+            args.workers = 4
+            self.write_helper(args, 4)
+            depth_trace = root / "depth-order.txt"
+            cave_trace = root / "cave-order.txt"
+            groups = root / "groups.txt"
+            # Depth collects a full pipeline of dispatched batches before
+            # acknowledging any of them; cave acknowledges immediately. The
+            # first group must fill the pipeline without exceeding it, cave
+            # must not be held up by depth, and the batch files must still
+            # exist while depth's acknowledgements are outstanding.
+            args.depth_rasterizer.write_text(
+                "import json,os,pathlib,select,sys,time\n"
+                f"trace=pathlib.Path({str(depth_trace)!r})\n"
+                f"cave_trace=pathlib.Path({str(cave_trace)!r})\n"
+                f"groups=pathlib.Path({str(groups)!r})\n"
+                "buffer=b''\n"
+                "def read_line(timeout):\n"
+                " global buffer\n"
+                " deadline=time.monotonic()+timeout\n"
+                " while b'\\n' not in buffer:\n"
+                "  remaining=deadline-time.monotonic()\n"
+                "  if remaining<=0:return None\n"
+                "  if not select.select([0],[],[],remaining)[0]:return None\n"
+                "  chunk=os.read(0,65536)\n"
+                "  if not chunk:return ''\n"
+                "  buffer+=chunk\n"
+                " line,buffer=buffer.split(b'\\n',1)\n"
+                " return line.decode()\n"
+                "remaining=16\n"
+                "while remaining:\n"
+                " group=[]\n"
+                " while len(group)<min(6,remaining):\n"
+                "  line=read_line(10)\n"
+                "  assert line,'Pipeline did not fill'\n"
+                "  group.append(line)\n"
+                " if remaining==16:\n"
+                "  assert read_line(0.5) is None,'Dispatched beyond the pipeline bound'\n"
+                "  deadline=time.monotonic()+10\n"
+                "  while not cave_trace.exists() or len(cave_trace.read_text().splitlines())<6:\n"
+                "   assert time.monotonic()<deadline,'Cave consumer was blocked by depth'\n"
+                "   time.sleep(0.01)\n"
+                "  assert all(pathlib.Path(f).is_file() for f in group),'Batch removed before every consumer acknowledged it'\n"
+                " groups.open('a').write(str(len(group))+'\\n')\n"
+                " for file in group:\n"
+                "  path=pathlib.Path(file)\n"
+                "  trace.open('a').write(path.parent.name+'/'+path.name+':'+path.read_text()+'\\n')\n"
+                "  print(json.dumps({'consumed':file}),flush=True)\n"
+                " remaining-=len(group)\n"
+            )
+            args.cave_rasterizer = root / "cave"
+            args.cave_rasterizer.write_text(
+                "import json,pathlib,sys\n"
+                f"trace=pathlib.Path({str(cave_trace)!r})\n"
+                "for line in sys.stdin:\n"
+                " file=line.rstrip('\\n')\n"
+                " path=pathlib.Path(file)\n"
+                " trace.open('a').write(path.parent.name+'/'+path.name+'\\n')\n"
+                " print(json.dumps({'consumed':file}),flush=True)\n"
+            )
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(
+                    args.depth_rasterizer, args.cave_rasterizer
+                ),
+            ):
+                report = extract(args)
+            self.assertEqual(report["batches"], 16)
+            self.assertEqual(report["triangles"], 128)
+            self.assertEqual(groups.read_text().splitlines(), ["6", "6", "4"])
+            expected = [
+                f"worker-{w}/batch-{i}.atlasmesh" for i in range(4) for w in range(4)
+            ]
+            self.assertEqual(cave_trace.read_text().splitlines(), expected)
+            self.assertEqual(
+                depth_trace.read_text().splitlines(),
+                [
+                    f"worker-{w}/batch-{i}.atlasmesh:worker-{w}-{i}"
+                    for i in range(4)
+                    for w in range(4)
+                ],
+            )
+            self.assertEqual(list(args.work.iterdir()), [])
+
+    def test_tile_compression_starts_on_view_acknowledgment(self):
+        import zlib
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args, builder = self.detail_args(root)
+            # Depth withholds its first acknowledgement until the first
+            # tile's compressed form appears, so compression must be
+            # submitted on the view acknowledgement alone.
+            tile = args.output / "mesh3d" / "tiles" / "batch-0.bin.z"
+            args.depth_rasterizer = root / "depth"
+            args.depth_rasterizer.write_text(
+                "import json,pathlib,sys,time\n"
+                f"tile=pathlib.Path({str(tile)!r})\n"
+                "for line in sys.stdin:\n"
+                " if not tile.exists():\n"
+                "  deadline=time.monotonic()+10\n"
+                "  while not tile.exists():\n"
+                "   assert time.monotonic()<deadline,'Compression waited for every consumer'\n"
+                "   time.sleep(0.01)\n"
+                " print(json.dumps({'consumed':line.strip()}),flush=True)\n"
+            )
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(builder, args.depth_rasterizer),
+            ):
+                report = extract(args)
+            self.assertEqual(report["compression_tiles"], 2)
+            index = json.loads((args.output / "mesh3d/index.json").read_text())
+            for entry in index["tiles"]:
+                compressed = (args.output / "mesh3d" / entry["file"]).read_bytes()
+                self.assertEqual(compressed, zlib.compress(b"canonical mesh bytes", 1))
+            self.assertFalse(list((args.output / "mesh3d/tiles").glob("*.bin")))
+
+    def test_tile_compression_uses_four_workers(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            release = root / "release-compression"
+            args, builder = self.detail_args(root, release=release, release_after=10)
+            self.write_helper(args, 16)
+            real_compress = extract_full_terrain.compress_tile
+            lock = threading.Lock()
+            active = 0
+            widest = 0
+
+            def blocking_compress(tile):
+                nonlocal active, widest
+                with lock:
+                    active += 1
+                    widest = max(widest, active)
+                try:
+                    deadline = time.monotonic() + 10
+                    while not release.exists():
+                        if time.monotonic() > deadline:
+                            raise AssertionError("Compression was never released")
+                        time.sleep(0.01)
+                    return real_compress(tile)
+                finally:
+                    with lock:
+                        active -= 1
+
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_builder(builder),
+            ), patch(
+                "extract_full_terrain.compress_tile", side_effect=blocking_compress
+            ):
+                report = extract(args)
+            self.assertEqual(report["compression_tiles"], 16)
+            self.assertEqual(widest, extract_full_terrain.COMPRESSION_WORKERS)
+            self.assertFalse(list((args.output / "mesh3d/tiles").glob("*.bin")))
+
+    def test_progress_prints_are_throttled_but_every_batch_is_counted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = self.options(Path(folder))
+            self.write_helper(args, 30)
+            args.cave_rasterizer = None
+            output = io.StringIO()
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(args.depth_rasterizer),
+            ), contextlib.redirect_stdout(output):
+                report = extract(args)
+            self.assertEqual(report["batches"], 30)
+            self.assertEqual(report["triangles"], 240)
+            progress = [
+                record
+                for record in map(json.loads, output.getvalue().splitlines())
+                if record["stage"] == "full-terrain"
+            ]
+            self.assertLess(len(progress), 15)
+            self.assertEqual(progress[0]["batch"], 1)
+            self.assertEqual(progress[-1]["batch"], 30)
+            self.assertEqual(progress[-1]["batches"], 30)
+            self.assertEqual(progress[-1]["triangles"], 240)
+            counts = [record["batch"] for record in progress]
+            self.assertEqual(counts, sorted(set(counts)))
+
+    def test_consumer_death_mid_pipeline_aborts_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = self.options(root)
+            self.write_helper(args, 6)
+            args.cave_rasterizer = None
+            args.depth_rasterizer.write_text(
+                "import json,sys\n"
+                "for index,line in enumerate(sys.stdin):\n"
+                " if index:\n"
+                "  sys.exit(3)\n"
+                " print(json.dumps({'consumed':line.strip()}),flush=True)\n"
+            )
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(args.depth_rasterizer),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Terrain helper failed|exited before"
+                ):
+                    extract(args)
+            self.assertEqual(list(args.work.iterdir()), [])
+            self.assertFalse((args.output / "full-terrain-report.json").exists())
+
+    def test_mesher_death_mid_pipeline_aborts_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = self.options(Path(folder))
+            args.cave_rasterizer = None
+            args.helper.write_text(
+                "import json,pathlib,sys\n"
+                "folder=pathlib.Path(sys.argv[2])\n"
+                "for i in range(2):\n"
+                " mesh=folder/f'batch-{i}.atlasmesh';mesh.write_bytes(b'test')\n"
+                " print(json.dumps(dict(file=str(mesh),batch=i+1,batches=6,triangles=(i+1)*8)),flush=True)\n"
+                " assert input()=='next'\n"
+                "sys.exit(4)\n"
+            )
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(args.depth_rasterizer),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Terrain helper failed"):
+                    extract(args)
+            self.assertEqual(list(args.work.iterdir()), [])
+            self.assertFalse((args.output / "full-terrain-report.json").exists())
+
+    def test_cancellation_aborts_and_cleans_temporary_geometry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = self.options(Path(folder))
+            with patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(
+                    args.depth_rasterizer, args.cave_rasterizer
+                ),
+            ), patch("builtins.print", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    extract(args)
+            self.assertEqual(list(args.work.iterdir()), [])
+            self.assertFalse((args.output / "full-terrain-report.json").exists())
 
     def test_wrong_acknowledgment_aborts_and_cleans_temporary_geometry(self):
         with tempfile.TemporaryDirectory() as folder:
