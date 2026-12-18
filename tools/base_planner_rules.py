@@ -98,11 +98,21 @@ def extract_rules(evidence_dir, prefab_data, built_components=None, base_source=
     prefabs = prefab_data.get("by_tech", prefab_data)
     built_components = built_components or {}
 
+    code_cache = {}
+    raw_cache = {}
+
     def code(name):
         if name == "Base" and base_source is not None:
             return base_source
-        file = evidence_dir / (name + ".cs")
-        return file.read_text(encoding="utf-8-sig") if file.is_file() else ""
+        if name not in code_cache:
+            file = evidence_dir / (name + ".cs")
+            if file.is_file():
+                raw = file.read_bytes()
+                raw_cache[file.name] = raw
+                code_cache[name] = raw.decode("utf-8-sig")
+            else:
+                code_cache[name] = ""
+        return code_cache[name]
 
     def scalar(tech, component, field):
         value = prefabs.get(tech, {}).get("scalars", {}).get(component, {}).get(field)
@@ -231,7 +241,9 @@ def extract_rules(evidence_dir, prefab_data, built_components=None, base_source=
         },
         "energy": energy,
         "evidence_sha256": {
-            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            p.name: hashlib.sha256(
+                raw_cache[p.name] if p.name in raw_cache else p.read_bytes()
+            ).hexdigest()
             for p in sorted(evidence_dir.glob("*.cs"))
         },
     }
@@ -295,6 +307,7 @@ def apply_rules(
         "Fabricator": "crafting",
         "Workbench": "crafting",
     }
+    source_code_cache = {}
     for piece in pieces:
         cell = piece.get("cell_type")
         if isinstance(cell, int):
@@ -355,11 +368,13 @@ def apply_rules(
             source_file = (
                 Path(evidence) / (source_type + ".cs") if source_type else None
             )
-            source_code = (
-                source_file.read_text(encoding="utf-8-sig")
-                if source_file and source_file.is_file()
-                else ""
-            )
+            if source_type not in source_code_cache:
+                source_code_cache[source_type] = (
+                    source_file.read_text(encoding="utf-8-sig")
+                    if source_file and source_file.is_file()
+                    else ""
+                )
+            source_code = source_code_cache[source_type]
             piece["power"] = dict(
                 values,
                 kind=kind,
