@@ -403,3 +403,18 @@ class InstalledIndexCacheTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkerCountTests(unittest.TestCase):
+    def test_scheduled_cap(self):
+        import extract_base_planner as bp  # noqa
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertLessEqual(bp._worker_count(scheduled=True), 3)
+            self.assertGreaterEqual(bp._worker_count(scheduled=False), 1)
+
+    def test_env_override_wins(self):
+        import extract_base_planner as bp  # noqa
+
+        with patch.dict(os.environ, {"ATLAS_BASE_PLANNER_WORKERS": "5"}):
+            self.assertEqual(bp._worker_count(scheduled=True), 5)
