@@ -201,8 +201,24 @@ def _parallel(items, work, progress=None, workers=None):
                 progress(index, item)
         return results
     results = [None] * len(items)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    try:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         futures = {pool.submit(work, item): index for index, item in enumerate(items)}
+    except RuntimeError:
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        # Deferred cleanup runs on a daemon thread that can outlive the
+        # interpreter; submitting then raises "cannot schedule new
+        # futures after interpreter shutdown".  Finish serially instead
+        # of failing the cleanup (leftovers are swept next import).
+        for index, item in enumerate(items, 1):
+            results[index - 1] = work(item)
+            if progress:
+                progress(index, item)
+        return results
+    with pool:
         done = 0
         try:
             for future in concurrent.futures.as_completed(futures):
