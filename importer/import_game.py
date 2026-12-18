@@ -1283,10 +1283,10 @@ class Importer:
         with self.__dict__.setdefault("_step_lock", threading.Lock()):
             self.completed += 1
 
-    def tool(self, name, *arguments):
+    def tool(self, name, *arguments, track=True):
         tracker = (
             getattr(self, "script_progress", None)
-            if "--check-library" not in arguments
+            if track and "--check-library" not in arguments
             else None
         )
         if tracker:
@@ -2083,15 +2083,99 @@ class Importer:
             json.dumps(document, indent=2) + "\n", encoding="utf-8"
         )
 
-    def prepare_prefabs(self):
-        self.tool(
-            "prepare_overlay_sites.py",
-            self.game,
-            "--assetstudio",
-            self.args.assetstudio,
+    def _overlay_dump_stems(self):
+        """Stems prepare_overlay_sites.py will dump to poi roots.
+
+        Mirrors that script's root/target predicates over metadata, so
+        prepare_object_capabilities can run beside it without exporting
+        monoBehaviour-only duplicates of the --load-all poi dumps (the
+        serial order skipped those stems because the poi dump already
+        existed). Placeholder-discovered targets are PDA/databox paths,
+        so any such stem that is also a metadata type is already in the
+        target set; the two forced tablet stems are added explicitly.
+        Keep the predicates in step with prepare_overlay_sites.py.
+        """
+        meta = json.loads(
+            (self.build / "data/metadata.json").read_text(encoding="utf-8-sig")
         )
-        # Dedicated orange-tablet target, ion pedestal families and drillable deposit.
-        if getattr(self, "identity", "subnautica") == "subnautica":
+        below_zero = getattr(self, "identity", "subnautica") == "below-zero"
+        stems = {"precursor_dgrabandonedbase_key", "precursorkey_orange"}
+        for entity in meta["types"]:
+            prefab = entity["prefab"]
+            stem = Path(prefab).stem.lower()
+            lower = prefab.lower()
+            if (
+                "/databoxes/" in lower
+                or "/pdas/" in lower
+                or "/abandonedbase pda/" in lower
+                or "_pda" in stem
+            ):
+                stems.add(stem)
+            if below_zero:
+                if re.fullmatch(r"shipwreck[123]", stem) or stem.startswith(
+                    ("base_researchbase_", "precursorsanctuary")
+                ):
+                    stems.add(stem)
+            elif "/Environment/" in prefab and stem.startswith(
+                (
+                    "explorablewreck_",
+                    "escapepod_",
+                    "abandonedbase",
+                    "deepgrandreefabandonedbase",
+                )
+            ):
+                stems.add(stem)
+        return stems
+
+    def prepare_prefabs(self):
+        """Overlay, capability, ion and drillable dumps concurrently.
+
+        The branches write disjoint work roots and read only game files
+        plus the decoded metadata. Capability preparation skips the
+        stems the overlay branch will provide (see _overlay_dump_stems);
+        prepare_stats re-runs it after augment_object_catalog so types
+        augment adds, and any overlay stem that failed to materialise,
+        still get their dump. The dedicated tablet export stays after
+        the overlay branch: both can target the same poi-targets folder.
+        """
+        subnautica = getattr(self, "identity", "subnautica") == "subnautica"
+
+        def overlay():
+            self.tool(
+                "prepare_overlay_sites.py",
+                self.game,
+                "--assetstudio",
+                self.args.assetstudio,
+            )
+
+        def capabilities():
+            self.tool(
+                "prepare_object_capabilities.py",
+                self.game,
+                "--assetstudio",
+                self.args.assetstudio,
+                "--skip-stems",
+                ",".join(sorted(self._overlay_dump_stems())),
+            )
+
+        def ion():
+            self.tool(
+                "prepare_ion_cubes.py",
+                self.game,
+                "--assetstudio",
+                self.args.assetstudio,
+            )
+
+        branches = [
+            ("catalog-overlay", overlay),
+            ("catalog-capabilities", capabilities),
+            ("catalog-drillables", self._tech_drillables),
+        ]
+        if subnautica:
+            branches.append(("catalog-ion", ion))
+        self.parallel_stages(branches)
+        # Dedicated orange-tablet target.
+        if subnautica:
             target = self.bundle("precursor_dgrabandonedbase_key.prefab_")
             self.asset(
                 target,
@@ -2109,42 +2193,27 @@ class Importer:
                 "--export-asset-list",
                 "xml",
             )
-        if getattr(self, "identity", "subnautica") == "subnautica":
-            self.tool(
-                "prepare_ion_cubes.py",
-                self.game,
-                "--assetstudio",
-                self.args.assetstudio,
-            )
 
-    def prepare_stats(self):
-        self.tool(
-            "prepare_object_capabilities.py",
-            self.game,
-            "--assetstudio",
-            self.args.assetstudio,
-        )
-        # Consumers search every dump root themselves (capability, poi,
-        # poi-targets, ion, in that precedence); copying the poi/ion
-        # --load-all dumps into capability-prefabs just so they could be
-        # found there cost a silent 25s Mac / 104s Windows of small-file
-        # copying on the catalog critical path.
-        bundles = {
-            p.name.split(".prefab_")[0]: str(p)
-            for p in self.bundles.glob("*.prefab_*.bundle")
-        }
-        (self.build / "work/tech-bundles.json").write_text(
-            json.dumps(bundles), encoding="utf-8"
-        )
+    def _tech_drillables(self):
+        """Drillable --load-all dumps for tech-info; idempotent per stem.
+
+        Runs early beside the other catalog dumps from the decoded
+        metadata, then again from prepare_stats after augment, where
+        only stems augment added are exported.
+        """
         meta = json.loads(
             (self.build / "data/metadata.json").read_text(encoding="utf-8-sig")
         )
-
+        done = self.__dict__.setdefault("_drillable_stems", set())
         # Batched AssetStudio loads instead of one process per drillable.
         drill_jobs = {}
         for entity in meta["types"]:
             stem = Path(entity["prefab"]).stem.lower()
-            if not stem.startswith("drillable") or stem in drill_jobs:
+            if (
+                not stem.startswith("drillable")
+                or stem in drill_jobs
+                or stem in done
+            ):
                 continue
             bundle = next(self.bundles.glob(stem + ".prefab_*.bundle"), None)
             if bundle:
@@ -2166,6 +2235,32 @@ class Importer:
                 )
         if drill_jobs:
             self.export_cache().export_many(list(drill_jobs.values()))
+            done.update(drill_jobs)
+
+    def prepare_stats(self):
+        # Second capability pass, after augment: exports only stems the
+        # concurrent first pass skipped or augment added (existing dumps
+        # are a stat scan), so it is not tracked as another script.
+        self.tool(
+            "prepare_object_capabilities.py",
+            self.game,
+            "--assetstudio",
+            self.args.assetstudio,
+            track=False,
+        )
+        # Consumers search every dump root themselves (poi, poi-targets,
+        # capability, ion, in that precedence); copying the poi/ion
+        # --load-all dumps into capability-prefabs just so they could be
+        # found there cost a silent 25s Mac / 104s Windows of small-file
+        # copying on the catalog critical path.
+        bundles = {
+            p.name.split(".prefab_")[0]: str(p)
+            for p in self.bundles.glob("*.prefab_*.bundle")
+        }
+        (self.build / "work/tech-bundles.json").write_text(
+            json.dumps(bundles), encoding="utf-8"
+        )
+        self._tech_drillables()
 
     def encyclopedia(self):
         self.step("Reading PDA encyclopedia and images")
@@ -2638,9 +2733,9 @@ class Importer:
             *(
                 argument
                 for family in (
-                    "capability-prefabs",
                     "poi-prefabs",
                     "poi-targets",
+                    "capability-prefabs",
                     "ion-prefabs",
                 )
                 for argument in ("--existing", self.build / "work" / family)
@@ -3766,9 +3861,9 @@ class Importer:
         shutil.copy2(self.build / "data/metadata.json", snapshot)
 
         def catalog():
-            self._world_catalog()
-            # Needs the augmented metadata/objects, nothing from terrain.
-            self.world_features()
+            # World-features needs only augmented metadata/objects, so it
+            # overlaps the capabilities/identifiers tail inside.
+            self._world_catalog(world_features=True)
 
         def extras():
             self.spawn_area()
@@ -3819,31 +3914,49 @@ class Importer:
         self.tool("extract_world.py", self.game)
         self.tool("extract_cave_batches.py", self.game)
 
-    def _world_catalog(self):
-        """Overlay/tech/ion/capabilities/catalog; rewrites metadata/objects."""
-        self.step("Reading scanner metadata")
-        self.asset(
-            self.reference_main(),
-            self.build / "work/main-scene",
-            "-m",
-            "dump",
-            "-t",
-            "monoBehaviour",
-            # Identical to the events/planning main dump, so one
-            # cached export serves every PDAData consumer instead of
-            # a separate PDA-only export of the same bundle.
-            "--filter-by-name",
-            "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
-            "-g",
-            "none",
-            "-f",
-            "assetName_pathID",
-            "--export-asset-list",
-            "xml",
+    def _world_catalog(self, world_features=False):
+        """Overlay/tech/ion/capabilities/catalog; rewrites metadata/objects.
+
+        Dependency audit: the scanner dump, overlay/capability/ion/
+        drillable prefab dumps read only game files and decoded
+        metadata, so they overlap. Overlay extraction needs the poi
+        dumps; augment rewrites metadata/objects from overlay sites, so
+        tech-info (which reads metadata types and every dump root) waits
+        for augment plus the second capability pass. Ion augment
+        rewrites tech-info and may add a metadata type, so capabilities
+        (reads tech-info scanner records), identifiers and
+        world-features (read metadata/objects) wait for it, then run
+        concurrently: disjoint outputs. Catalog reads capabilities.
+        """
+        def scanner():
+            self.step("Reading scanner metadata")
+            self.asset(
+                self.reference_main(),
+                self.build / "work/main-scene",
+                "-m",
+                "dump",
+                "-t",
+                "monoBehaviour",
+                # Identical to the events/planning main dump, so one
+                # cached export serves every PDAData consumer.
+                "--filter-by-name",
+                "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
+                "-g",
+                "none",
+                "-f",
+                "assetName_pathID",
+                "--export-asset-list",
+                "xml",
+            )
+            self.select_pda(self.build / "work/main-scene")
+
+        def prefabs():
+            self.step("Reading nested PDA, databox and tablet prefabs")
+            self.prepare_prefabs()
+
+        self.parallel_stages(
+            [("catalog-scanner", scanner), ("catalog-prefabs", prefabs)]
         )
-        self.select_pda(self.build / "work/main-scene")
-        self.step("Reading nested PDA, databox and tablet prefabs")
-        self.prepare_prefabs()
         self.tool("extract_overlay_sites.py", self.game)
         self.tool("augment_object_catalog.py", self.game)
         self.step("Reading prefab pickup, interaction and item properties")
@@ -3853,10 +3966,22 @@ class Importer:
         if getattr(self, "identity", "subnautica") == "subnautica":
             self.step("Recovering nested ion cubes")
             self.tool("augment_ion_cubes.py", self.game)
-        self.step("Generating shared capability filters")
-        self.tool("extract_object_capabilities.py")
-        self.step("Generating object names and catalog")
-        self.tool("build_entity_identifiers.py")
+
+        def capabilities():
+            self.step("Generating shared capability filters")
+            self.tool("extract_object_capabilities.py")
+
+        def identifiers():
+            self.step("Generating object names and catalog")
+            self.tool("build_entity_identifiers.py")
+
+        tail = [
+            ("catalog-capability-filters", capabilities),
+            ("catalog-identifiers", identifiers),
+        ]
+        if world_features:
+            tail.append(("catalog-world-features", self.world_features))
+        self.parallel_stages(tail)
         self.tool("build_catalog.py")
 
     def spawn_area(self):

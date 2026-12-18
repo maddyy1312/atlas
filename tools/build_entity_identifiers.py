@@ -33,12 +33,13 @@ def build():
             if stem not in cache:
                 components = []
                 for name in [
-                    # Precedence the old prepare_stats copytree produced
-                    # (capability, poi, poi-targets, ion), then the legacy
-                    # tech-prefabs root it never copied from.
-                    "capability-prefabs",
+                    # --load-all poi dumps win over monoBehaviour
+                    # capability dumps (serially a stem had only one;
+                    # concurrent preparation can produce both), then
+                    # ion, then the legacy tech-prefabs root.
                     "poi-prefabs",
                     "poi-targets",
+                    "capability-prefabs",
                     "ion-prefabs",
                     "tech-prefabs",
                 ]:

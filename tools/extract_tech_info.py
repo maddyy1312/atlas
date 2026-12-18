@@ -214,15 +214,16 @@ STATS = {
 }
 for entity in META["types"]:
     stem = Path(entity["prefab"]).stem.lower()
-    # Same precedence the old prepare_stats copytree produced: a dump
-    # already in capability-prefabs wins, then poi roots, then ion.
+    # --load-all poi dumps win over monoBehaviour capability dumps
+    # (in a serial import a stem had only one of them; concurrent
+    # preparation can produce both), then ion.
     folder = next(
         (
             candidate
             for family in (
-                "capability-prefabs",
                 "poi-prefabs",
                 "poi-targets",
+                "capability-prefabs",
                 "ion-prefabs",
             )
             if ((candidate := ROOT / "work" / family / stem) / "assets.xml").exists()

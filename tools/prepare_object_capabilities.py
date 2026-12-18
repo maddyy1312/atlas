@@ -11,7 +11,7 @@ ROOT = BASE
 
 
 # Prepare local component evidence for classification; no game code is executed by this stage.
-def prepare(game, assetstudio):
+def prepare(game, assetstudio, skip_stems=()):
     meta = json.loads((BASE / "data/metadata.json").read_text(encoding="utf-8-sig"))
     bundles = bundle_dir(game)
     stems = {Path(e["prefab"]).stem.lower() for e in meta["types"]}
@@ -24,7 +24,12 @@ def prepare(game, assetstudio):
     counts = Counter()
     jobs = []
     for stem in sorted(stems):
-        if any(
+        if stem in skip_stems:
+            # The overlay branch is dumping this stem --load-all into a
+            # poi root concurrently; a monoBehaviour duplicate here
+            # would be wasted work and a poorer dump.
+            counts["skipped"] += 1
+        elif any(
             (ROOT / "work" / folder / stem / "assets.xml").exists() for folder in roots
         ):
             counts["existing"] += 1
@@ -71,5 +76,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("game", type=Path)
     p.add_argument("--assetstudio", type=Path, required=True)
+    p.add_argument("--skip-stems", default="")
     a = p.parse_args()
-    prepare(a.game, a.assetstudio)
+    prepare(
+        a.game,
+        a.assetstudio,
+        skip_stems={s for s in a.skip_stems.split(",") if s},
+    )

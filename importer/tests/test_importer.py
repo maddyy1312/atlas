@@ -450,7 +450,7 @@ class MapDataTests(unittest.TestCase):
                 events.append(("terrain", snapshot["types"], imp.build))
                 barrier.wait(timeout=30)
 
-            def catalog():
+            def catalog(world_features=False):
                 barrier.wait(timeout=30)
                 # Augment tools rewrite metadata while terrain runs.
                 path = imp.build / "data/metadata.json"
@@ -458,6 +458,8 @@ class MapDataTests(unittest.TestCase):
                 doc["types"].append({"id": "nested"})
                 path.write_text(json.dumps(doc, indent=2) + "\n")
                 events.append("catalog")
+                if world_features:
+                    events.append("features")
 
             imp.rasterize = rasterize
             imp._world_catalog = catalog
@@ -495,7 +497,7 @@ class MapDataTests(unittest.TestCase):
             barrier = threading.Barrier(2)
             imp._world_decode = lambda: None
             imp.rasterize = lambda metadata_snapshot=None: barrier.wait(timeout=30)
-            imp._world_catalog = lambda: barrier.wait(timeout=30)
+            imp._world_catalog = lambda world_features=False: barrier.wait(timeout=30)
             imp.world_features = lambda: None
             imp.spawn_area = imp.aurora = imp.routes = lambda: self.fail(
                 "Subnautica-only extras ran for Below Zero"
@@ -515,7 +517,7 @@ class MapDataTests(unittest.TestCase):
             def rasterize(metadata_snapshot=None):
                 raise RuntimeError("mesher failed")
 
-            def catalog():
+            def catalog(world_features=False):
                 path = imp.build / "data/metadata.json"
                 path.write_text(json.dumps(json.loads(path.read_text()), indent=2))
                 for _ in range(200):
@@ -701,3 +703,122 @@ class CatalogChainTests(unittest.TestCase):
             self.assertEqual(calls[0][0], "prepare_object_capabilities.py")
             self.assertFalse((imp.build / "work/capability-prefabs").exists())
             self.assertTrue((imp.build / "work/tech-bundles.json").is_file())
+
+
+class CatalogConcurrencyTests(unittest.TestCase):
+    def importer(self, root):
+        imp = object.__new__(module.Importer)
+        imp.scratch = root
+        imp.build = root / "build"
+        (imp.build / "data").mkdir(parents=True)
+        (imp.build / "work").mkdir()
+        imp.identity = "subnautica"
+        imp.completed = 0
+        imp.game = root / "game"
+        imp.bundles = root / "bundles"
+        imp.bundles.mkdir()
+        imp.args = argparse.Namespace(
+            cancel_file=None, assetstudio=root / "AssetStudio.dll"
+        )
+        types = [
+            {"prefab": "World/Environment/ExplorableWreck_A.prefab"},
+            {"prefab": "World/Databoxes/databox_1.prefab"},
+            {"prefab": "World/PDAs/pda_1.prefab"},
+            {"prefab": "World/Creatures/peeper.prefab"},
+            {"prefab": "World/drillableTitanium.prefab"},
+        ]
+        (imp.build / "data/metadata.json").write_text(json.dumps({"types": types}))
+        return imp
+
+    def test_overlay_stems_mirror_prepare_overlay_sites(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            self.assertEqual(
+                imp._overlay_dump_stems(),
+                {
+                    "explorablewreck_a",
+                    "databox_1",
+                    "pda_1",
+                    "precursor_dgrabandonedbase_key",
+                    "precursorkey_orange",
+                },
+            )
+
+    def test_prepare_prefabs_overlaps_and_skips_overlay_stems(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            barrier = threading.Barrier(4)
+            calls = []
+            lock = threading.Lock()
+
+            def tool(name, *args, **kwargs):
+                with lock:
+                    calls.append((name, args))
+                barrier.wait(timeout=30)
+
+            imp.tool = tool
+            imp._tech_drillables = lambda: barrier.wait(timeout=30)
+            imp.bundle = lambda prefix: Path(temp) / (prefix + "x.bundle")
+            tablet = []
+            imp.asset = lambda *args: tablet.append(args)
+            imp.prepare_prefabs()
+            names = {name for name, _ in calls}
+            self.assertEqual(
+                names,
+                {
+                    "prepare_overlay_sites.py",
+                    "prepare_object_capabilities.py",
+                    "prepare_ion_cubes.py",
+                },
+            )
+            skip = next(
+                args[args.index("--skip-stems") + 1]
+                for name, args in calls
+                if name == "prepare_object_capabilities.py"
+            )
+            self.assertIn("explorablewreck_a", skip.split(","))
+            self.assertNotIn("peeper", skip.split(","))
+            # Tablet export waits for the overlay branch (shared folder).
+            self.assertEqual(len(tablet), 1)
+
+    def test_world_catalog_ordering_and_tail_overlap(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp))
+            events = []
+            lock = threading.Lock()
+            tail = threading.Barrier(3)
+
+            def record(name):
+                with lock:
+                    events.append(name)
+
+            imp.step = lambda name: None
+            imp.asset = lambda *args: record("scanner")
+            imp.reference_main = lambda: Path(temp) / "main.bundle"
+            imp.select_pda = lambda folder: None
+            imp.prepare_prefabs = lambda: record("prefabs")
+
+            def tool(name, *args, **kwargs):
+                record(name)
+                if name in (
+                    "extract_object_capabilities.py",
+                    "build_entity_identifiers.py",
+                ):
+                    tail.wait(timeout=30)
+
+            imp.tool = tool
+            imp.prepare_stats = lambda: record("prepare_stats")
+            imp.world_features = lambda: (record("world_features"), tail.wait(timeout=30))
+            imp._world_catalog(world_features=True)
+            order = {name: events.index(name) for name in events}
+            self.assertLess(order["extract_overlay_sites.py"], order["augment_object_catalog.py"])
+            self.assertLess(order["augment_object_catalog.py"], order["prepare_stats"])
+            self.assertLess(order["prepare_stats"], order["extract_tech_info.py"])
+            self.assertLess(order["extract_tech_info.py"], order["augment_ion_cubes.py"])
+            for name in (
+                "extract_object_capabilities.py",
+                "build_entity_identifiers.py",
+                "world_features",
+            ):
+                self.assertLess(order["augment_ion_cubes.py"], order[name])
+                self.assertLess(order[name], order["build_catalog.py"])
