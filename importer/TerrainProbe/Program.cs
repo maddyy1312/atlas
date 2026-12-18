@@ -179,29 +179,6 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
             node = child + ((x & bit) != 0 ? 4 : 0) + ((y & bit) != 0 ? 2 : 0) + ((z & bit) != 0 ? 1 : 0);
         }
     }
-    static void ClearGrid(byte[,,] grid, int sizeX, int sizeY, int sizeZ, int strideX, int strideY)
-    {
-        // Tightly packed grids clear as one memset; padded grids clear row
-        // by row so nothing outside raster.size is touched. Flat offsets
-        // work because byte[,,] storage is row-major, last index contiguous.
-        if (strideY == sizeZ && strideX == sizeY * sizeZ) { Array.Clear(grid, 0, sizeX * sizeY * sizeZ); return; }
-        for (int a = 0; a < sizeX; a++) for (int b = 0; b < sizeY; b++)
-                Array.Clear(grid, a * strideX + b * strideY, sizeZ);
-    }
-    // Fill one contiguous grid row from a cached template of the same byte.
-    // A span over the grid is not an option: C# cannot take a ref to a
-    // multi-dimensional array element (CS0206), so rows move with
-    // Buffer.BlockCopy instead, which accepts the flat offset directly.
-    static void FillRow(byte[,,] grid, int offset, int length, byte value, ref byte[]? template, ref byte templateValue)
-    {
-        if (template == null || template.Length < length || templateValue != value)
-        {
-            template = new byte[Math.Max(length, 64)];
-            Array.Fill(template, value);
-            templateValue = value;
-        }
-        Buffer.BlockCopy(template, 0, grid, offset, length);
-    }
     public void RasterizeVoxels(Voxeland.RasterWorkspace raster, int x, int y, int z, int lod)
     {
         if (lod != 0) throw new InvalidOperationException("Full terrain must be meshed at LOD0.");
@@ -217,17 +194,16 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
             return;
         }
         if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0) return;
-        // The grids are byte[,,] in both games, stored row-major with the
-        // last index contiguous, so a clipped leaf row is one flat
-        // BlockCopy. Only the raster.size region is cleared, exactly as
-        // the original triple loop did, so absent and out-of-world roots
-        // remain air in the halo.
-        int typeStrideY = typesGrid.GetLength(2), typeStrideX = typesGrid.GetLength(1) * typeStrideY;
-        int densityStrideY = densityGrid.GetLength(2), densityStrideX = densityGrid.GetLength(1) * densityStrideY;
-        ClearGrid(typesGrid, sizeX, sizeY, sizeZ, typeStrideX, typeStrideY);
-        ClearGrid(densityGrid, sizeX, sizeY, sizeZ, densityStrideX, densityStrideY);
-        byte[]? typeTemplate = null, densityTemplate = null;
-        byte typeTemplateValue = 0, densityTemplateValue = 0;
+        // The grids are the game's Array3<byte>, not byte[,,]: the only
+        // proven API is the three-index indexer, so clearing and filling
+        // go through it (hoisted locals, innermost index last). Only the
+        // raster.size region is cleared, exactly as the original triple
+        // loop did, so absent and out-of-world roots remain air in the
+        // halo.
+        for (int a = 0; a < sizeX; a++) for (int b = 0; b < sizeY; b++) for (int c = 0; c < sizeZ; c++)
+                {
+                    typesGrid[a, b, c] = 0; densityGrid[a, b, c] = 0;
+                }
         int ex = x + sizeX, ey = y + sizeY, ez = z + sizeZ;
         // Explicit octree stack instead of a capturing local function, which
         // allocated a closure for every tree. Depth is at most six levels
@@ -263,20 +239,11 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
                             // the grids were just cleared, so a zero type or
                             // density is already correct and needs no fill.
                             if (type == 0 && density == 0) continue;
-                            int rowLength = bz - az, rowZ = az - z;
-                            int typeRow = (ax - x) * typeStrideX + (ay - y) * typeStrideY + rowZ;
-                            int densityRow = (ax - x) * densityStrideX + (ay - y) * densityStrideY + rowZ;
-                            for (int a = ax; a < bx; a++)
-                            {
-                                int t = typeRow, d = densityRow;
-                                for (int b = ay; b < by; b++)
-                                {
-                                    if (type != 0) FillRow(typesGrid, t, rowLength, type, ref typeTemplate, ref typeTemplateValue);
-                                    if (density != 0) FillRow(densityGrid, d, rowLength, density, ref densityTemplate, ref densityTemplateValue);
-                                    t += typeStrideY; d += densityStrideY;
-                                }
-                                typeRow += typeStrideX; densityRow += densityStrideX;
-                            }
+                            for (int a = ax - x; a < bx - x; a++) for (int b = ay - y; b < by - y; b++) for (int c = az - z; c < bz - z; c++)
+                                    {
+                                        if (type != 0) typesGrid[a, b, c] = type;
+                                        if (density != 0) densityGrid[a, b, c] = density;
+                                    }
                         }
                         else
                         {
