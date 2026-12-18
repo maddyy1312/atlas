@@ -626,13 +626,13 @@ impl Setup {
         if !done.is_empty() {
             ui.collapsing(
                 format!(
-                    "✓ {} step{} complete",
+                    "{} step{} complete",
                     done.len(),
                     if done.len() == 1 { "" } else { "s" }
                 ),
                 |ui| {
                     for (label, _, _) in &done {
-                        ui.weak(format!("✓ {label}"));
+                        ui.weak(label.as_str());
                     }
                 },
             );
@@ -650,7 +650,7 @@ impl Setup {
             let names: Vec<_> = pending.iter().map(|(label, _, _)| label.as_str()).collect();
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(format!("Next: {}", names.join(" · "))).weak(),
+                    egui::RichText::new(format!("Next: {}", names.join(", "))).weak(),
                 )
                 .truncate(),
             );
