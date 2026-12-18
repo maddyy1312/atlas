@@ -565,21 +565,38 @@ def remove_tree(path, ignore_errors=False, stats=None):
     import os, stat
 
     path = Path(path)
-    if path.is_symlink() or is_link_dir(path):
+    errors = []
+
+    def record(error):
+        if ignore_errors:
+            errors.append(error)
+        else:
+            raise error
+
+    try:
+        linked = path.is_symlink() or is_link_dir(path)
+    except OSError as error:
+        record(error)
+        return 0
+    if linked:
         try:
             if path.is_symlink():
                 path.unlink()
             else:
                 os.rmdir(path)
-        except OSError:
-            if not ignore_errors:
-                raise
+        except OSError as error:
+            record(error)
+            return 0
         return 1
-    if not path.exists():
+    try:
+        if not path.exists():
+            return 0
+        if path.is_file():
+            path.unlink()
+            return 1
+    except OSError as error:
+        record(error)
         return 0
-    if path.is_file():
-        path.unlink()
-        return 1
     files = []
     dirs = []
     stack = [path]
@@ -588,18 +605,30 @@ def remove_tree(path, ignore_errors=False, stats=None):
         dirs.append(current)
         try:
             entries = os.scandir(current)
+            with entries:
+                for entry in entries:
+                    child = Path(entry.path)
+                    try:
+                        if entry.is_symlink() or is_link_dir(child):
+                            files.append(child)
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(child)
+                        else:
+                            files.append(child)
+                    except OSError as error:
+                        # Concurrent deferred cleanup can remove an
+                        # entry between scandir and classification.
+                        if ignore_errors:
+                            errors.append(error)
+                        else:
+                            raise
         except FileNotFoundError:
             continue  # concurrent deferred cleanup already removed it
-        with entries:
-            for entry in entries:
-                child = Path(entry.path)
-                if entry.is_symlink() or is_link_dir(child):
-                    files.append(child)
-                elif entry.is_dir(follow_symlinks=False):
-                    stack.append(child)
-                else:
-                    files.append(child)
-    errors = []
+        except OSError as error:
+            if ignore_errors:
+                errors.append(error)
+                continue
+            raise
 
     def unlink(child):
         try:
@@ -652,24 +681,44 @@ def defer_remove(path, logger=None, background=True, trash_root=None):
         trash = trash_root / (path.name + "-" + uuid.uuid4().hex[:8])
     else:
         trash = path.parent / (".atlas-trash-" + path.name + "-" + uuid.uuid4().hex[:8])
+    def log(message):
+        # Cleanup is best-effort and must never mask the import result.
+        # In particular the logger writes progress JSON to stdout; a
+        # daemon cleanup thread can outlive the importer and hit a
+        # closed pipe after the real outcome has been reported.
+        if logger is None:
+            return
+        try:
+            logger(message)
+        except Exception:
+            pass
+
     try:
         path.replace(trash)
     except OSError as error:
-        if logger:
-            logger(f"Deferred removal rename failed for {path.name} ({error}); deleting in place")
+        log(
+            f"Deferred removal rename failed for {path.name} ({error}); "
+            "deleting in place"
+        )
         trash = path
     if not background:
-        remove_tree(trash, ignore_errors=True)
+        try:
+            remove_tree(trash, ignore_errors=True)
+        except Exception as error:
+            log(f"Deferred cleanup failed for {trash.name} ({error})")
         return trash
 
     def delete():
         started = time.monotonic()
-        count = remove_tree(trash, ignore_errors=True)
-        if logger:
-            logger(
-                f"Deferred cleanup removed {count:,} file(s) from {trash.name} "
-                f"in {time.monotonic() - started:.1f}s"
-            )
+        try:
+            count = remove_tree(trash, ignore_errors=True)
+        except Exception as error:
+            log(f"Deferred cleanup failed for {trash.name} ({error})")
+            return
+        log(
+            f"Deferred cleanup removed {count:,} file(s) from {trash.name} "
+            f"in {time.monotonic() - started:.1f}s"
+        )
 
     threading.Thread(target=delete, name="atlas-deferred-cleanup", daemon=True).start()
     return trash

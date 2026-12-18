@@ -199,6 +199,76 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(commands[0][4], str(destination))
             self.assertEqual(commands[0][5], str(source))
 
+    def test_remove_tree_ignore_errors_covers_scan_and_file_failures(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "folder"
+            folder.mkdir()
+            with mock.patch.object(
+                os, "scandir", side_effect=PermissionError("denied")
+            ):
+                self.assertEqual(
+                    sections.remove_tree(folder, ignore_errors=True), 0
+                )
+            file = root / "file.bin"
+            file.write_bytes(b"data")
+            with mock.patch.object(
+                Path, "unlink", side_effect=PermissionError("locked")
+            ):
+                self.assertEqual(
+                    sections.remove_tree(file, ignore_errors=True), 0
+                )
+
+    def test_deferred_cleanup_thread_never_raises(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            trash = root / "build-addon"
+            trash.mkdir()
+            (trash / "a.bin").write_bytes(b"a")
+            messages = []
+
+            class ImmediateThread:
+                def __init__(self, target, name=None, daemon=None):
+                    self.target = target
+                    self.name = name
+
+                def start(self):
+                    self.target()
+
+            with mock.patch("threading.Thread", ImmediateThread):
+                with mock.patch.object(
+                    sections,
+                    "remove_tree",
+                    side_effect=RuntimeError("cleanup boom"),
+                ):
+                    sections.defer_remove(trash, logger=messages.append)
+            self.assertTrue(
+                any("Deferred cleanup failed" in m for m in messages)
+            )
+
+    def test_deferred_cleanup_logger_failure_is_suppressed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            trash = root / "build-addon"
+            trash.mkdir()
+            (trash / "a.bin").write_bytes(b"a")
+
+            class ImmediateThread:
+                def __init__(self, target, name=None, daemon=None):
+                    self.target = target
+
+                def start(self):
+                    self.target()
+
+            def broken_logger(message):
+                raise BrokenPipeError("stdout closed")
+
+            with mock.patch("threading.Thread", ImmediateThread):
+                result = sections.defer_remove(trash, logger=broken_logger)
+            self.assertIsNotNone(result)
+            self.assertFalse(trash.exists())
+            self.assertFalse(result.exists())
+
     def test_remove_tree_unlinks_linked_dir_without_touching_target(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
