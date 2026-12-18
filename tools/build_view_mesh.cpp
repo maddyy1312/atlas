@@ -244,7 +244,7 @@ struct TilePool {
 int main(int argc,char**argv){try{
  if(argc<3)throw runtime_error("build_view_mesh <mesh-list|-> <output directory> [cell metres] [--tiles directory --detail metres] [--threads count]");
  double cell=8,detail=1;string tiles;int threads=-1;int arg=3;if(arg<argc&&string(argv[arg]).rfind("--",0)!=0)cell=stod(argv[arg++]);
- while(arg<argc){string flag=argv[arg++];if(arg>=argc)throw runtime_error("Missing mesh option value");if(flag=="--tiles")tiles=argv[arg++];else if(flag=="--detail")detail=stod(argv[arg++]);else if(flag=="--threads")threads=stoi(argv[arg++]);else throw runtime_error("Unknown mesh option");}
+ while(arg<argc){string flag=argv[arg++];if(arg>=argc)throw runtime_error("Missing mesh option value");if(flag=="--tiles")tiles=argv[arg++];else if(flag=="--detail")detail=stod(argv[arg++]);else if(flag=="--threads")threads=stoi(argv[arg++]);else throw runtime_error("Unknown mesh option: "+flag+" (build_view_mesh helper is out of date; rebuild it from tools/build_view_mesh.cpp)");}
  if(!isfinite(cell)||cell<1||cell>32||!isfinite(detail)||detail<.25||detail>32)throw runtime_error("Invalid view mesh detail");
  if(threads<-1||threads>16)throw runtime_error("Invalid view mesh thread count");
  ifstream filelist;if(string(argv[1])!="-"){filelist.open(argv[1]);if(!filelist)throw runtime_error("Cannot read mesh list");}istream& list=string(argv[1])=="-"?cin:filelist;

@@ -49,6 +49,22 @@ def format_duration(seconds):
     return f"{int(seconds // 3600)}h {int(seconds % 3600 // 60):02d}m"
 
 
+def helper_needs_build(helper, source):
+    """True when a terrain helper is missing or older than its source.
+
+    Source checkouts keep compiled helpers in bin/ across pulls; a
+    helper that merely exists can predate the options the importer
+    passes it (build_view_mesh rejected --threads with "Unknown mesh
+    option" mid-import). Packaged releases ship helpers without the
+    C++ sources, so a present helper with no source is trusted.
+    """
+    if not helper.is_file():
+        return True
+    if not source.is_file():
+        return False
+    return source.stat().st_mtime > helper.stat().st_mtime
+
+
 class Reporter:
     def __init__(self, json_output=False, cancel_file=None):
         self.json_output = json_output
@@ -926,22 +942,32 @@ def _prepare_locked(args, reporter, cache):
         "build_view_mesh",
     ]:
         helper = rasterizers / (name + suffix)
-        if helper.is_file():
-            continue
         # Source builds (cargo build) have no packaged bin/ helpers; compile
         # them from the checked-in C++ sources when running from a checkout.
+        # A helper older than its source is rebuilt too: bin/ survives
+        # pulls, and a stale helper rejects newer importer options.
         source = resource_root / "tools" / (name + ".cpp")
+        if not helper_needs_build(helper, source):
+            continue
+        stale = helper.is_file()
         if compiler is None:
             compiler, compiler_env = find_cpp_compiler()
         if not source.is_file() or not compiler:
             raise SetupError(
-                "Missing packaged terrain helper: "
+                ("Terrain helper is out of date: " if stale
+                 else "Missing packaged terrain helper: ")
                 + str(helper)
                 + ". "
                 + compiler_hint()
             )
         helper_started = time.monotonic()
-        reporter.emit("tools", "Building terrain helper " + name + " from source")
+        reporter.emit(
+            "tools",
+            ("Rebuilding out-of-date terrain helper " if stale
+             else "Building terrain helper ")
+            + name
+            + " from source",
+        )
         rasterizers.mkdir(parents=True, exist_ok=True)
         if Path(compiler).stem.lower() == "cl":
             # Keep the .obj beside the helper; the working directory may

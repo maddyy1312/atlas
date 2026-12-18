@@ -398,3 +398,36 @@ class TimingTests(unittest.TestCase):
                 result = b.download(entry, cache, b.Reporter())
             self.assertEqual(result, cache / "tool.zip")
             self.assertIn("Reusing cached download tool.zip", output.getvalue())
+
+
+class HelperStalenessTests(unittest.TestCase):
+    def test_missing_helper_needs_build(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            self.assertTrue(
+                b.helper_needs_build(root / "bin/helper", root / "tools/helper.cpp")
+            )
+
+    def test_packaged_helper_without_source_is_trusted(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            helper = root / "helper"
+            helper.write_bytes(b"prebuilt")
+            self.assertFalse(
+                b.helper_needs_build(helper, root / "tools/helper.cpp")
+            )
+
+    def test_helper_older_than_source_is_rebuilt(self):
+        # Regression: bin/build_view_mesh survived a pull that added
+        # --threads and rejected it mid-import ("Unknown mesh option").
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            helper = root / "build_view_mesh"
+            source = root / "build_view_mesh.cpp"
+            helper.write_bytes(b"old")
+            source.write_text("// new option", encoding="utf-8")
+            os.utime(helper, (1000, 1000))
+            os.utime(source, (2000, 2000))
+            self.assertTrue(b.helper_needs_build(helper, source))
+            os.utime(helper, (3000, 3000))
+            self.assertFalse(b.helper_needs_build(helper, source))
