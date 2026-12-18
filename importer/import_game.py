@@ -1334,6 +1334,12 @@ class Importer:
         self.env["ATLAS_WORLD_PROFILE"] = str(profile.resolve())
 
     def prepare_resources(self):
+        # Not merged with the other resources.assets consumers (TechData
+        # textAsset in recipes/field-guide/encyclopedia-reference and
+        # EntTechData monoBehaviour in encyclopedia-reference): those use
+        # single-name filters, so widening these lists to a union would
+        # not produce a cache hit, and splitting these into single-name
+        # exports would keep the same number of distinct exports.
         resources = self.build / "work/resources"
         self.asset(
             self.game / "resources.assets",
@@ -2040,6 +2046,10 @@ class Importer:
             if audio:
                 self.event_audio()
             return
+        # Identical options to planning()'s main dump (union of both name
+        # lists, assetName_pathID naming), so the export cache serves one
+        # main-bundle dump to both stages instead of loading main twice.
+        # extract_events resolves its files in either naming scheme.
         self.asset(
             self.bundle("main.unity_"),
             folder,
@@ -2048,9 +2058,11 @@ class Importer:
             "-t",
             "monoBehaviour",
             "--filter-by-name",
-            "GoalData,StoryGoal,OnGoalUnlockData,PDAData",
+            "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
             "-g",
             "none",
+            "-f",
+            "assetName_pathID",
             "--export-asset-list",
             "xml",
         )
@@ -2195,8 +2207,10 @@ class Importer:
                 "dump",
                 "-t",
                 "monoBehaviour",
+                # Union with events()' main dump; see there. The extra
+                # goal names are absent or ignored in essentials/planning.
                 "--filter-by-name",
-                "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle",
+                "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
                 "-g",
                 "none",
                 "-f",
@@ -3263,6 +3277,21 @@ class Importer:
     def aurora(self):
         self.step("Reading Aurora scene geometry")
         aurora = self.bundle("aurora.unity_")
+        # Only the types the two consumers read: extract_aurora_shape uses
+        # Transform/MeshFilter scene records; extract_aurora_hazards adds
+        # GameObject (Aurora/RadiationOffset/RadiationDamage) and the named
+        # MonoBehaviours (LeakingRadiation, DamagePlayerInRadius,
+        # PlayerDistanceTracker, PrefabSpawn*). A name filter cannot be
+        # combined here: it would also drop the Transform/MeshFilter
+        # records, whose names are GameObject names. "-t all" dumped
+        # ~14.8k assets (meshes, textures, materials, ...) for these.
+        # Deliberately not merged with event_audio's aurora dump: that one
+        # uses assetName_pathID naming without MeshFilter or assets.xml,
+        # runs in a parallel stage (so a cold cache would still export
+        # twice), and its consumer scans every text file, where extra
+        # MeshFilter dumps named after GameObjects could be mistaken for
+        # components. --load-all stays: hazards needs the sharedAssets
+        # RadiationDamage GameObject.
         self.asset(
             aurora,
             self.build / "work/aurora-dump",
@@ -3270,7 +3299,7 @@ class Importer:
             "dump",
             "--load-all",
             "-t",
-            "all",
+            "monoBehaviour,gameObject,transform,meshFilter",
             "--export-asset-list",
             "xml",
             "-g",

@@ -171,6 +171,91 @@ class EventsTests(unittest.TestCase):
                 events["FarDestruction"]["routes"][0]["guard"],
             )
 
+    def test_shared_planning_dump_layout_is_resolved(self):
+        # The main dump shared with planning uses assetName_pathID naming
+        # and contains extra planning components; the PDA path handed in
+        # by the importer (PDAData.txt) does not exist in that layout.
+        def array(kind):
+            return (
+                "\t"
+                + kind
+                + "[] goals\n\t\tint size = 0\n"
+                if kind != "OnGoalUnlock"
+                else "\tOnGoalUnlock[] unlocks\n\t\tint size = 0\n"
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dump = root / "dump"
+            dump.mkdir()
+            code = root / "code"
+            code.mkdir()
+            for index, (name, kind) in enumerate(
+                [
+                    ("BiomeGoalData", "BiomeGoal"),
+                    ("ItemGoalData", "ItemGoal"),
+                    ("LocationGoalData", "LocationGoal"),
+                    ("CompoundGoalData", "CompoundGoal"),
+                    ("OnGoalUnlockData", "OnGoalUnlock"),
+                ]
+            ):
+                (dump / f"{name} @{100 + index}.txt").write_text(
+                    array(kind), encoding="utf-8"
+                )
+            custom = "".join(
+                f"\tfloat {field} = 1\n"
+                for field in ("x", "y", "z", "landingSiteRadius")
+            )
+            for field in (
+                "sunbeamDestroyEventInRange",
+                "sunbeamDestroyEventOutOfRange",
+                "sunbeamCancel",
+            ):
+                custom += (
+                    "\tStoryGoal "
+                    + field
+                    + '\n\t\t\tstring key = "'
+                    + field
+                    + '"\n\t\t\tSInt32 goalType = 0\n\t\t\tfloat delay = 0\n'
+                )
+            custom += "\tSunbeamGoal[] goals\n\t\tint size = 0\n"
+            (dump / "StoryGoalCustomEventHandler @200.txt").write_text(
+                custom, encoding="utf-8"
+            )
+            # Planning-only components sharing the dump must be ignored.
+            (dump / "Player @300.txt").write_text("ignored", encoding="utf-8")
+            (dump / "PDAData @400.txt").write_text(
+                "List`1 log\n\t\tint size = 0\n", encoding="utf-8"
+            )
+            language = root / "english.json"
+            language.write_text("{}", encoding="utf-8")
+            enum = root / "TechType.cs"
+            enum.write_text("", encoding="utf-8")
+            for name in [
+                "CrashedShipExploder",
+                "LeakingRadiation",
+                "SeaEmperor",
+                "Story.StoryGoalManager",
+                "StoryGoalCustomEventHandler",
+            ]:
+                (code / (name + ".cs")).write_text("", encoding="utf-8")
+            result = m.extract(
+                dump,
+                dump / "PDAData.txt",
+                language,
+                enum,
+                code,
+                root / "out",
+            )
+            ids = {e["id"] for e in result["events"]}
+            self.assertTrue(
+                {
+                    "sunbeamDestroyEventInRange",
+                    "sunbeamDestroyEventOutOfRange",
+                }
+                <= ids
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

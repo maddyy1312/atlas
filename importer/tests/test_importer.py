@@ -338,3 +338,52 @@ class ParallelStageTests(unittest.TestCase):
 
             with self.assertRaisesRegex(RuntimeError, "boom"):
                 imp.parallel_stages([("bad", fail), ("slow", wait)])
+
+
+class SharedDumpOptionTests(unittest.TestCase):
+    """Pin the export-cache sharing between stages (perf fix 3)."""
+
+    def asset_options(self, method):
+        import ast
+
+        tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == method:
+                calls = [
+                    call
+                    for call in ast.walk(node)
+                    if isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "asset"
+                ]
+                return [
+                    [arg.value for arg in call.args[2:] if isinstance(arg, ast.Constant)]
+                    for call in sorted(calls, key=lambda call: call.lineno)
+                ]
+        raise AssertionError(method)
+
+    def test_events_and_planning_share_one_main_dump(self):
+        events = self.asset_options("events")
+        planning = self.asset_options("planning")
+        # The Subnautica events dump and planning's main/essentials dump
+        # must stay byte-identical so the export cache serves both.
+        self.assertIn(planning[0], events)
+        names = planning[0][planning[0].index("--filter-by-name") + 1]
+        for required in (
+            "GoalData",
+            "StoryGoal",
+            "OnGoalUnlockData",
+            "PDAData",
+            "Player",
+            "WaterBiomeManager",
+            "DayNightCycle",
+        ):
+            self.assertIn(required, names.split(","))
+
+    def test_aurora_dump_is_narrowed_to_consumed_types(self):
+        aurora = self.asset_options("aurora")[0]
+        types = aurora[aurora.index("-t") + 1]
+        self.assertEqual(
+            set(types.split(",")),
+            {"monoBehaviour", "gameObject", "transform", "meshFilter"},
+        )

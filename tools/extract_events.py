@@ -153,6 +153,21 @@ def extract(dump, pda, language, tech_enum, code, output):
         if effect not in r["effects"]:
             r["effects"].append(effect)
 
+    def dump_file(name):
+        # The main dump is shared with planning and uses assetName_pathID
+        # naming ("BiomeGoalData @123.txt"); older dumps used "Name.txt".
+        direct = dump / (name + ".txt")
+        if direct.is_file():
+            return direct
+        candidates = sorted(dump.glob(name + " @*.txt"))
+        if len(candidates) != 1:
+            raise ValueError(
+                f"Expected one {name} dump in {dump}; found {len(candidates)}"
+            )
+        return candidates[0]
+
+    if not pda.is_file():
+        pda = dump_file("PDAData")
     ptext = pda.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
     logsection = ptext.split("List`1 log", 1)[1].split("\n\tList`1 ", 1)[0]
     keys = re.findall(r'^\t{4}string key = ("(?:\\.|[^"\\])*")', logsection, re.M)
@@ -166,7 +181,7 @@ def extract(dump, pda, language, tech_enum, code, output):
         ("LocationGoalData", "LocationGoal"),
         ("CompoundGoalData", "CompoundGoal"),
     ]:
-        path = dump / (name + ".txt")
+        path = dump_file(name)
         for block in blocks(path.read_text(encoding="utf-8-sig"), kind):
             key = field(block, "key")
             goaltype = field(block, "goalType", "SInt32")
@@ -196,7 +211,7 @@ def extract(dump, pda, language, tech_enum, code, output):
                         "Can satisfy a prerequisite for " + key + "."
                     )
             add(key, goaltype, condition, delay, name + ".txt", required)
-    custom = (dump / "StoryGoalCustomEventHandler.txt").read_text(encoding="utf-8-sig")
+    custom = dump_file("StoryGoalCustomEventHandler").read_text(encoding="utf-8-sig")
     for name, condition in [
         ("sunbeamDestroyEventInRange", "sunbeamDestroyEventInRange"),
         ("sunbeamDestroyEventOutOfRange", "sunbeamDestroyEventOutOfRange"),
@@ -231,7 +246,7 @@ def extract(dump, pda, language, tech_enum, code, output):
             "Alien weapon is active",
         )
     for block in blocks(
-        (dump / "OnGoalUnlockData.txt").read_text(encoding="utf-8-sig"), "OnGoalUnlock"
+        dump_file("OnGoalUnlockData").read_text(encoding="utf-8-sig"), "OnGoalUnlock"
     ):
         key = field(block, "goal")
         r = record(key)
