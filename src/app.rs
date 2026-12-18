@@ -185,7 +185,7 @@ impl DistributionApp {
     }
     pub(crate) fn from_context(ctx: &egui::Context) -> Self {
         game_profile::activate(game_profile::active());
-        ctx.set_visuals(egui::Visuals::dark());
+        apply_atlas_theme(ctx);
         let preferences = std::fs::read(game_profile::state_dir().join("preferences.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -753,6 +753,13 @@ impl DistributionApp {
 }
 impl eframe::App for DistributionApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Atlas has one colour scheme. Never follow the OS light/dark
+        // setting: in macOS Light mode egui would otherwise swap to its
+        // light style, leaving bright panels and black text mixed with
+        // Atlas's dark blue panels.
+        if ctx.theme() != egui::Theme::Dark {
+            apply_atlas_theme(ctx);
+        }
         #[cfg(all(debug_assertions, feature = "game-data-tests"))]
         if let Some(path) = std::env::var_os("ATLAS_REVIEW_STATE") {
             if let Ok(bytes) = std::fs::read(path) {
@@ -1094,8 +1101,29 @@ impl eframe::App for DistributionApp {
         persistence::report_errors();
     }
 }
+/// The one Atlas colour scheme: egui's dark visuals with the deep-blue
+/// panel fill and pale text used across every screen.
+pub(crate) fn atlas_visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(9, 28, 43);
+    visuals.override_text_color = None;
+    visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
+    visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
+    visuals.weak_text_alpha = 0.8;
+    // No indent guide lines under collapsing headers, anywhere.
+    visuals.indent_has_left_vline = false;
+    visuals
+}
+/// Pin the Atlas scheme regardless of the OS appearance. The theme
+/// preference is forced to dark (not `System`), and both style slots get
+/// the Atlas visuals so no path can surface egui's light palette.
+pub(crate) fn apply_atlas_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| style.visuals = atlas_visuals());
+}
 // Centralize font sizes and secondary text contrast so tabs share the same preferences.
 pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
+    ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut(|style| {
         style.visuals.override_text_color = None;
         style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
@@ -1120,6 +1148,35 @@ pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
 #[cfg(test)]
 mod game_parity_tests {
     use super::*;
+    #[test]
+    fn atlas_theme_stays_dark_when_the_system_prefers_light() {
+        let ctx = egui::Context::default();
+        // Simulate macOS Light mode: system theme light, preference System.
+        let light_input = || egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        ctx.set_theme(egui::ThemePreference::System);
+        let _ = ctx.run(light_input(), |_| {});
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        apply_atlas_theme(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        // Even if something flips the preference back, both style slots
+        // carry the Atlas palette, never egui's light one.
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let visuals = &ctx.style_of(theme).visuals;
+            assert!(visuals.dark_mode);
+            assert_eq!(visuals.panel_fill, Color32::from_rgb(9, 28, 43));
+            assert_eq!(
+                visuals.widgets.noninteractive.fg_stroke.color,
+                Color32::from_rgb(220, 232, 239)
+            );
+        }
+        // A later system appearance change cannot resurface light mode.
+        let _ = ctx.run(light_input(), |_| {});
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(ctx.style().visuals.panel_fill, Color32::from_rgb(9, 28, 43));
+    }
     #[test]
     fn collapsing_headers_have_no_indent_guide_line() {
         let ctx = egui::Context::default();

@@ -332,15 +332,8 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
 
 impl Atlas {
     pub(crate) fn from_context(ctx: &egui::Context) -> Self {
-        let mut style = (*ctx.style()).clone();
-        style.visuals = egui::Visuals::dark();
-        style.visuals.panel_fill = Color32::from_rgb(9, 28, 43);
-        style.visuals.override_text_color = None;
-        style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
-        style.visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
-        style.visuals.weak_text_alpha = 0.8;
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        ctx.set_style(style);
+        crate::app::apply_atlas_theme(ctx);
+        ctx.style_mut(|style| style.spacing.item_spacing = Vec2::new(8.0, 6.0));
         let meta: Metadata =
             serde_json::from_str(assets::text("metadata.json")).expect("Validated game metadata");
         let objects = placements(assets::bytes("objects.bin")).unwrap();
