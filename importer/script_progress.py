@@ -139,6 +139,8 @@ def plan(args):
             result += addon("planning")
         if "field-guide" in extra:
             result += addon("field-guide")
+        if "base-planner" in extra:
+            result += addon("base-planner")
         return result
     if getattr(args, "map_profile", None):
         from map_profiles import BY_ID

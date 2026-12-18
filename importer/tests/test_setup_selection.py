@@ -23,20 +23,27 @@ class SetupSelection(unittest.TestCase):
         worker.scratch.mkdir()
         (worker.scratch / "source-fingerprint.json").write_text("{}")
         worker.build = worker.scratch / "build"
+        (worker.build / "data").mkdir(parents=True)
+        (worker.build / "work").mkdir()
+        (worker.build / "tools").mkdir()
+        (worker.build / "evidence").mkdir()
         worker.game = root / "game"
         worker.check_cancel = lambda: None
         calls = []
 
-        def addon(key, skip_textures=False):
+        def addon(key, skip_textures=False, **kwargs):
             calls.append((key, skip_textures))
             if key == "map":
-                (worker.output / "metadata.json").write_text("{}")
-                (worker.output / "biomes.bin").write_bytes(b"grid")
-                (worker.output / "mesh3d").mkdir()
-                (worker.output / "mesh3d/index.json").write_text("{}")
-                if not skip_textures:
-                    (worker.output / "terrain-colours").mkdir()
-                    (worker.output / "terrain-colours/index.json").write_text("{}")
+                # Map generation writes its build tree; publication (not
+                # modelled here) would also land these in the output.
+                for root in (worker.output, worker.build / "data"):
+                    (root / "metadata.json").write_text("{}")
+                    (root / "biomes.bin").write_bytes(b"grid")
+                    (root / "mesh3d").mkdir(exist_ok=True)
+                    (root / "mesh3d/index.json").write_text("{}")
+                    if not skip_textures:
+                        (root / "terrain-colours").mkdir(exist_ok=True)
+                        (root / "terrain-colours/index.json").write_text("{}")
 
         worker.execute_addon = addon
         worker.tool = lambda *args: calls.append(args)
@@ -51,15 +58,11 @@ class SetupSelection(unittest.TestCase):
                     "mini2-2m,full-quarter", "event-entries", "full-quarter"
                 )
             self.assertEqual(
-                calls,
-                [
-                    (
-                        "schema",
-                        {"events": True, "reference": False, "types": None},
-                    ),
-                    ("map", True),
-                    ("event-entries", False),
-                ],
+                calls[0],
+                ("schema", {"events": True, "reference": False, "types": None}),
+            )
+            self.assertEqual(
+                sorted(calls[1:]), [("event-entries", False), ("map", True)]
             )
             profiles.assert_called_once_with(worker, "full-quarter", "all", "import")
             saved = json.loads(
@@ -138,7 +141,7 @@ class SetupAddonParallelism(unittest.TestCase):
             builds = {}
             real_addon = worker.execute_addon
 
-            def addon(key, skip_textures=False):
+            def addon(key, skip_textures=False, **kwargs):
                 if key == "map":
                     return real_addon(key, skip_textures)
                 builds[key] = worker.build
@@ -156,8 +159,77 @@ class SetupAddonParallelism(unittest.TestCase):
             isolated = [builds[k] for k in ("encyclopedia", "crafting", "events")]
             self.assertEqual(len({str(b) for b in isolated}), 3)
             self.assertNotIn(worker.build, isolated)
-            # base-planner waits for the first group and runs in main build.
-            self.assertEqual(builds["base-planner"], worker.build)
+            # base-planner waits for encyclopedia/events/crafting and
+            # also runs isolated (the map owns the main build tree).
+            self.assertNotEqual(builds["base-planner"], worker.build)
             # Isolated trees are cleaned up afterwards.
             for build in isolated:
                 self.assertFalse(build.exists())
+
+
+class SetupDagDependencies(unittest.TestCase):
+    def test_free_sections_overlap_map_and_joins_respect_inputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = SetupSelection().worker(Path(temp))
+            events = []
+            lock = threading.Lock()
+            # Map, crafting, events and encyclopedia generation must all
+            # be live at once: free sections start alongside the map.
+            barrier = threading.Barrier(4, timeout=10)
+
+            def record(name):
+                with lock:
+                    events.append(name)
+
+            def addon(key, skip_textures=False, **kwargs):
+                record("start:" + key)
+                if key in ("map", "crafting", "events", "encyclopedia"):
+                    barrier.wait()
+                wait = kwargs.get("wait_for")
+                if key == "encyclopedia" and wait:
+                    wait("encyclopedia-details")
+                    record("join:encyclopedia-details")
+                if key == "planning" and wait:
+                    wait("planning")
+                    record("join:planning")
+                if key == "field-guide" and wait:
+                    wait("field-guide")
+                    record("join:field-guide")
+                record("end:" + key)
+
+            worker.execute_addon = addon
+            with patch("map_profiles.execute"), patch("import_game.emit"):
+                worker.execute_setup(
+                    "mini2-2m",
+                    "encyclopedia,crafting,events,planning,field-guide,base-planner",
+                    "mini2-2m",
+                )
+            order = {name: events.index(name) for name in events}
+            # Details join only after map/recipes/events published.
+            for dep in ("map", "crafting", "events"):
+                self.assertLess(order["end:" + dep], order["join:encyclopedia-details"])
+            self.assertLess(order["end:map"], order["join:planning"])
+            self.assertLess(order["end:events"], order["join:planning"])
+            for dep in ("encyclopedia", "planning", "crafting", "map"):
+                self.assertLess(order["end:" + dep], order["join:field-guide"])
+            # Base-planner starts only after encyclopedia/events/recipes.
+            for dep in ("encyclopedia", "events", "crafting"):
+                self.assertLess(order["end:" + dep], order["start:base-planner"])
+
+    def test_dag_failure_aborts_and_dependents_never_start(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = SetupSelection().worker(Path(temp))
+            started = []
+
+            def addon(key, skip_textures=False, **kwargs):
+                started.append(key)
+                if key == "crafting":
+                    raise ValueError("recipes boom")
+
+            worker.execute_addon = addon
+            with patch("map_profiles.execute"), patch("import_game.emit"):
+                with self.assertRaisesRegex(ValueError, "recipes boom"):
+                    worker.execute_setup(
+                        "mini2-2m", "crafting,base-planner", "mini2-2m"
+                    )
+            self.assertNotIn("base-planner", started)

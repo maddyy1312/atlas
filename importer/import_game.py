@@ -2624,6 +2624,9 @@ class Importer:
             "-f",
             "assetName_pathID",
         )
+        # extract_planning reads overlay-sites (map) and events from its
+        # context; the dumps above are game-only and start early.
+        self._await_dependencies("planning")
         self.tool(
             "extract_planning.py",
             "--evidence",
@@ -2655,7 +2658,10 @@ class Importer:
             "-g",
             "none",
         )
-        # Dependencies are staged before this join, preserving the previous published cache.
+        # Field-guide reads encyclopedia prefab data, planning, recipes
+        # and metadata types from its context; only the TechData export
+        # above is game-only.
+        self._await_dependencies("field-guide")
         self.tool(
             "extract_field_guide.py",
             "--context",
@@ -2744,6 +2750,9 @@ class Importer:
                 for argument in ("--existing", self.build / "work" / family)
             ),
         )
+        # Prefab statistics above are game-only; the details join reads
+        # metadata/tech-info (map), recipes and events.
+        self._await_dependencies("encyclopedia-details")
         self.tool(
             "extract_encyclopedia_details.py",
             "--encyclopedia",
@@ -2787,15 +2796,58 @@ class Importer:
             self.args.dotnet,
         )
 
+    # Files re-seeded from the published dataset at each dependency
+    # join, once the sections producing them have published. Generated
+    # files of the waiting section itself are never overwritten.
+    _JOIN_SEEDS = {
+        "encyclopedia-details": (
+            "metadata.json",
+            "tech-info.json",
+            "recipes.json",
+            "events.json",
+        ),
+        "planning": ("overlay-sites.json", "events.json"),
+        "field-guide": (
+            "encyclopedia-prefab-data.json",
+            "planning.json",
+            "recipes.json",
+            "metadata.json",
+        ),
+    }
+
+    def _await_dependencies(self, join):
+        """Block at a generation join until scheduled dependencies publish.
+
+        Standalone section imports have no scheduler callback and keep
+        the seed-at-start behaviour. Scheduled setup sections start
+        their game-only work alongside the map, then wait here and
+        re-seed the true inputs from the freshly published dataset, so
+        a stale or missing seed from before the map cannot leak in.
+        """
+        local = self.__dict__.setdefault("_local", threading.local())
+        wait = getattr(local, "wait_for", None)
+        if wait is None:
+            return
+        wait(join)
+        for name in self._JOIN_SEEDS.get(join, ()):
+            source = self.output / name
+            if source.is_file():
+                sections.copy_file(source, self.build / "data" / name)
+
     def execute_encyclopedia(self):
         self.execute_addon("encyclopedia")
 
-    def execute_addon(self, key, skip_textures=False):
+    def execute_addon(self, key, skip_textures=False, wait_for=None, scheduled=False):
         emit(stage=key, message=f"Starting {key} section", progress=None)
         started = time.monotonic()
         outcome = "Finished"
         try:
-            return self._execute_addon(key, skip_textures=skip_textures)
+            return self._execute_addon(
+                key,
+                skip_textures=skip_textures,
+                wait_for=wait_for,
+                scheduled=scheduled,
+            )
         except BaseException:
             # A failed section must not read as finished in the log; the
             # encyclopedia failure hid behind four "Finished" lines.
@@ -2810,9 +2862,14 @@ class Importer:
                 progress=None,
             )
 
-    def _execute_addon(self, key, skip_textures=False):
+    def _execute_addon(self, key, skip_textures=False, wait_for=None, scheduled=False):
+        local = self.__dict__.setdefault("_local", threading.local())
+        local.wait_for = wait_for
+        # Scheduled setup sections have their dependencies in the DAG;
+        # the recursive preparation below is for standalone imports.
         if (
-            getattr(self, "identity", "subnautica") == "below-zero"
+            not scheduled
+            and getattr(self, "identity", "subnautica") == "below-zero"
             and key in {"base-planner", "planning", "field-guide"}
             and not (self.output / "events.json").is_file()
         ):
@@ -2822,7 +2879,7 @@ class Importer:
                 self.execute_addon("event-entries")
             finally:
                 self.args.keep_work = keep
-        if key == "field-guide":
+        if key == "field-guide" and not scheduled:
             # Prepare missing reference inputs once; never rerun expensive prefab reads
             # when an already imported reference dataset can supply the food tables.
             keep = self.args.keep_work
@@ -3308,7 +3365,7 @@ class Importer:
         "capability-prefabs",
     )
 
-    def _addon_in_isolation(self, key, keep=False):
+    def _addon_in_isolation(self, key, keep=False, wait_for=None, scheduled=False):
         """Run one setup addon in its own build tree (parallel-safe).
 
         Tools and schema evidence are copied (small); reusable work
@@ -3374,7 +3431,7 @@ class Importer:
         )
         self.build = isolated
         try:
-            self.execute_addon(key)
+            self.execute_addon(key, wait_for=wait_for, scheduled=scheduled)
         finally:
             self.build = main
             if not keep:
@@ -3393,99 +3450,211 @@ class Importer:
             "tool", "Isolation teardown: " + key, time.monotonic() - started
         )
 
-    def _setup_addons(self, extra):
-        """Selected setup addons in dependency groups, parallel within a group.
+    def _parallel_dag(self, nodes):
+        """Run named nodes concurrently respecting start/join dependencies.
 
-        Encyclopedia/crafting/models/events/planning read only the map
-        dataset and game files. Base-planner reads encyclopedia, recipe
-        and event outputs; field-guide reads encyclopedia and planning,
-        so those two wait for the first group. Planning runs in the
-        first group even when field-guide will consume it.
-
-        Each multi-addon group publishes once, after every section in
-        it has generated: one retained clone, one checksum pass over
-        owned files, one validation round and one activation swap
-        instead of one serial publish tail per addon. If generation
-        or publication fails, no section from the group is published
-        and the previous dataset stays live.
+        Each node is (name, start_deps, joins, run): it starts once its
+        start_deps have published, and run(wait_for) may block at named
+        joins (see _await_dependencies) until those nodes publish.
+        That lets a section do its game-only generation alongside the
+        map and only wait where it truly reads another section's
+        output. First failure aborts siblings through the shared abort
+        event, as in parallel_stages; dependents of a failed node never
+        start. Node order is submission priority when slots are scarce:
+        join targets are always submitted before the nodes waiting on
+        them, so a bounded pool cannot deadlock on a blocked join.
         """
-        first = [
-            key
-            for key in (
-                "encyclopedia",
-                "crafting",
-                "aurora-models",
-                "base-models",
-                "object-models",
-            )
-            if key in extra
-        ]
-        if "events" in extra or {"event-entries", "audio"} <= extra:
-            first.append("events")
-        elif "event-entries" in extra:
-            first.append("event-entries")
-        elif "audio" in extra:
-            first.append("audio")
-        if "planning" in extra or "field-guide" in extra:
-            first.append("planning")
-        second = [
-            key for key in ("base-planner", "field-guide") if key in extra
-        ]
-        for group in (first, second):
-            if not group:
-                continue
-            if len(group) == 1:
-                self.execute_addon(group[0])
-                continue
-            jobs = []
-            isolated = {}
-            self._deferred_publish_jobs = jobs
+        names = [name for name, _, _, _ in nodes]
+        done = {name: threading.Event() for name in names}
+        errors = {}
+        abort = threading.Event()
+        previous = self.__dict__.get("_abort")
+        if previous is not None and previous.is_set():
+            abort.set()
+        self._abort = abort
+        build = self.build
+
+        def wait_for(joins):
+            def wait(join):
+                for dep in joins.get(join, ()):
+                    while not done[dep].wait(timeout=0.5):
+                        self.check_cancel()
+                    if dep in errors:
+                        raise ImportCancelled(
+                            "Import cancelled; last complete dataset retained."
+                        )
+                self.check_cancel()
+
+            return wait
+
+        def worker(name, joins, run):
+            self.log = self.scratch / ("import-" + name + ".log")
+            self.stage = name
+            self.build = build
             try:
-                try:
-                    self.parallel_stages(
-                        [
-                            (
-                                key,
-                                lambda key=key: isolated.__setitem__(
-                                    key, self._addon_in_isolation(key, keep=True)
-                                ),
-                            )
-                            for key in group
-                        ]
-                    )
-                except BaseException:
-                    emit(
-                        stage="Finalising import",
-                        message=(
-                            "Setup group "
-                            + ", ".join(group)
-                            + " did not finish generating; no section from "
-                            "this group was published and the previous "
-                            "dataset was retained"
-                        ),
-                        progress=None,
-                    )
-                    raise
-                order = {key: index for index, key in enumerate(group)}
-                jobs.sort(key=lambda job: order.get(job["key"], -1))
-                if jobs:
-                    with self.__dict__.setdefault("_publish_lock", threading.Lock()):
-                        self._publish_jobs(jobs)
-                else:
-                    emit(
-                        stage="Finalising import",
-                        message=(
-                            "Setup group "
-                            + ", ".join(group)
-                            + " generated no publishable sections; "
-                            "nothing was published for this group"
-                        ),
-                        progress=None,
-                    )
+                self.check_cancel()
+                run(wait_for(joins))
+            except BaseException as error:  # noqa: BLE001 - re-raised below
+                errors[name] = error
+                abort.set()
             finally:
-                self._deferred_publish_jobs = None
-                for key, tree in isolated.items():
-                    self._teardown_isolation(key, tree)
+                done[name].set()
+
+        pending = list(nodes)
+        running = {}
+        try:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(6, len(nodes))
+            ) as pool:
+                while pending or running:
+                    for node in list(pending):
+                        name, deps, joins, run = node
+                        if any(dep in errors for dep in deps):
+                            pending.remove(node)
+                            errors[name] = ImportCancelled(
+                                "Import cancelled; last complete dataset retained."
+                            )
+                            done[name].set()
+                        elif all(done[dep].is_set() for dep in deps):
+                            pending.remove(node)
+                            running[pool.submit(worker, name, joins, run)] = name
+                    if not running:
+                        break
+                    finished, _ = concurrent.futures.wait(
+                        running, return_when=concurrent.futures.FIRST_COMPLETED
+                    )
+                    for future in finished:
+                        del running[future]
+        finally:
+            self._abort = threading.Event()
+        if errors:
+            cancel_file = getattr(getattr(self, "args", None), "cancel_file", None)
+            if cancel_file and cancel_file.exists():
+                cancelled = [
+                    e for e in errors.values() if isinstance(e, ImportCancelled)
+                ]
+                if cancelled:
+                    raise cancelled[0]
+            real = [
+                e for e in errors.values() if not isinstance(e, ImportCancelled)
+            ]
+            if real:
+                raise real[0]
+            raise next(iter(errors.values()))
+
+    def _setup_nodes(self, extra, map_run):
+        """Setup sections as a dependency DAG alongside the map.
+
+        True-input audit (generation, before the serialised publish):
+        crafting (recipes from game TechData; icons from the game's
+        aa/catalog.json atlas, not the map catalog), events/audio,
+        aurora-models and the encyclopedia entries/images/prefab
+        statistics read only game files and schema evidence, so they
+        start with the map. Encyclopedia details join on metadata/
+        tech-info (map), recipes and events. Planning dumps are
+        game-only; its extract joins on overlay-sites (map) and
+        events. Field-guide joins on encyclopedia prefab data,
+        planning, recipes and metadata. Base-planner reads published
+        encyclopedia prefab data and crafting icons (and Below Zero
+        events), so it starts after those publish. Base/object models
+        read published metadata/objects/catalog, so they start after
+        the map. Unselected dependencies fall back to the previously
+        published dataset, exactly as the serial order did.
+        """
+        events_key = None
+        if "events" in extra or {"event-entries", "audio"} <= extra:
+            events_key = "events"
+        elif "event-entries" in extra:
+            events_key = "event-entries"
+        elif "audio" in extra:
+            events_key = "audio"
+        elif (
+            getattr(self, "identity", "subnautica") == "below-zero"
+            and extra & {"base-planner", "planning", "field-guide"}
+            and not (self.output / "events.json").is_file()
+        ):
+            # Standalone Below Zero sections prepare event entries first;
+            # keep that as an explicit node instead of a recursive call.
+            events_key = "event-entries"
+        present = {"map"}
+        for key in (
+            "crafting",
+            "encyclopedia",
+            "aurora-models",
+            "base-models",
+            "object-models",
+            "planning",
+            "field-guide",
+            "base-planner",
+        ):
+            if key in extra:
+                present.add(key)
+        if events_key:
+            present.add(events_key)
+
+        def deps(*keys):
+            return [key for key in keys if key in present]
+
+        def addon(key):
+            return lambda wait: self._addon_in_isolation(
+                key, wait_for=wait, scheduled=True
+            )
+
+        nodes = [("map", [], {}, lambda wait: map_run())]
+        if "crafting" in present:
+            nodes.append(("crafting", [], {}, addon("crafting")))
+        if events_key:
+            nodes.append((events_key, [], {}, addon(events_key)))
+        if "encyclopedia" in present:
+            nodes.append(
+                (
+                    "encyclopedia",
+                    [],
+                    {
+                        "encyclopedia-details": deps(
+                            "map", "crafting", events_key
+                        )
+                    },
+                    addon("encyclopedia"),
+                )
+            )
+        if "aurora-models" in present:
+            nodes.append(("aurora-models", [], {}, addon("aurora-models")))
+        if "planning" in present:
+            nodes.append(
+                (
+                    "planning",
+                    [],
+                    {"planning": deps("map", events_key)},
+                    addon("planning"),
+                )
+            )
+        if "field-guide" in present:
+            nodes.append(
+                (
+                    "field-guide",
+                    [],
+                    {
+                        "field-guide": deps(
+                            "encyclopedia", "planning", "crafting", "map"
+                        )
+                    },
+                    addon("field-guide"),
+                )
+            )
+        for key in ("base-models", "object-models"):
+            if key in present:
+                nodes.append((key, ["map"], {}, addon(key)))
+        if "base-planner" in present:
+            nodes.append(
+                (
+                    "base-planner",
+                    deps("encyclopedia", events_key, "crafting"),
+                    {},
+                    addon("base-planner"),
+                )
+            )
+        return nodes
 
     def execute_setup(self, identities, addons, textures=None):
         """Build core data once, then retain only the explicitly selected map variants.
@@ -3556,39 +3725,49 @@ class Importer:
         # Individual activation normally prunes evidence needed by subsequent setup steps.
         keep_work = self.args.keep_work
         self.args.keep_work = True
-        self.execute_addon("map", skip_textures=first["id"] not in textured)
-        # Core and saved profiles are immutable after publication; activation replaces trees.
-        target = self.output / "map-imports" / first["id"]
-        map_profiles.safe_tree(target)
-        stage = self.output.parent / ("map-profile.ready-" + uuid.uuid4().hex)
+
+        def map_run():
+            self.execute_addon("map", skip_textures=first["id"] not in textured)
+            # Stage the first saved profile from the map build tree, not
+            # the published dataset: addon sections publish (and swap
+            # the dataset) concurrently, while build/data is this
+            # node's alone. Activation into map-imports is serialised
+            # with addon publication so a swap cannot lose it.
+            target = self.output / "map-imports" / first["id"]
+            stage = self.output.parent / ("map-profile.ready-" + uuid.uuid4().hex)
+            try:
+                stage.mkdir()
+                for name in (*map_profiles.MAP_FILES, "mesh3d", "terrain-colours"):
+                    if name == "terrain-colours" and first["id"] not in textured:
+                        continue
+                    source = self.build / "data" / name
+                    if source.is_dir():
+                        shutil.copytree(source, stage / name, copy_function=os.link)
+                    elif source.is_file():
+                        shutil.copy2(source, stage / name)
+                fingerprint = hashlib.sha256(
+                    (self.scratch / "source-fingerprint.json").read_bytes()
+                ).hexdigest()
+                map_profiles.describe(stage, first, fingerprint)
+                self.check_cancel()
+                with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+                    map_profiles.safe_tree(target)
+                    map_profiles.activate(stage, target)
+            finally:
+                if stage.exists():
+                    shutil.rmtree(stage)
+
         try:
-            stage.mkdir()
-            for name in (*map_profiles.MAP_FILES, "mesh3d", "terrain-colours"):
-                if name == "terrain-colours" and first["id"] not in textured:
-                    continue
-                source = self.output / name
-                if source.is_dir():
-                    shutil.copytree(source, stage / name, copy_function=os.link)
-                elif source.is_file():
-                    shutil.copy2(source, stage / name)
-            fingerprint = hashlib.sha256(
-                (self.scratch / "source-fingerprint.json").read_bytes()
-            ).hexdigest()
-            map_profiles.describe(stage, first, fingerprint)
-            self.check_cancel()
-            map_profiles.activate(stage, target)
+            self._parallel_dag(self._setup_nodes(extra, map_run))
+            for option in choices[1:]:
+                map_profiles.execute(
+                    self,
+                    option["id"],
+                    "all" if option["id"] in textured else "mesh",
+                    "import",
+                )
         finally:
-            if stage.exists():
-                shutil.rmtree(stage)
-        for option in choices[1:]:
-            map_profiles.execute(
-                self,
-                option["id"],
-                "all" if option["id"] in textured else "mesh",
-                "import",
-            )
-        self._setup_addons(extra)
-        self.args.keep_work = keep_work
+            self.args.keep_work = keep_work
         if not keep_work:
             started = time.monotonic()
             sections.cleanup_import_work(
