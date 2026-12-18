@@ -29,6 +29,41 @@ template<class Consumer> void read_terrain_triangles(const std::string& path, Co
   count-=records;
  }
 }
+// Raster-space vertex: x/z in pixels, y in world metres.
+struct terrain_vertex { double x, y, z; };
+// Visit each pixel centre inside the triangle's bounding box whose barycentric
+// weights pass the historical tolerance: u weights a, v weights b, 1-u-v weights c.
+// One reciprocal per triangle replaces two divisions per pixel, and u/v then step
+// incrementally across each row (row starts are recomputed directly, so rounding
+// drift is bounded by one row). Double precision is kept throughout; the weights
+// can still differ from direct division by about an ulp, which only matters for a
+// pixel centre within ~1e-12 of the tolerance boundary or a height whose last
+// float bit flips.
+template<class Hit> void scan_terrain_triangle(terrain_vertex a, terrain_vertex b, terrain_vertex c, int width, Hit hit) {
+ double det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+ if (std::abs(det) < 1e-12) return;
+ int loX = std::max(0, int(std::ceil(std::min({a.x, b.x, c.x}) - .5)));
+ int hiX = std::min(width - 1, int(std::floor(std::max({a.x, b.x, c.x}) - .5)));
+ int loZ = std::max(0, int(std::ceil(std::min({a.z, b.z, c.z}) - .5)));
+ int hiZ = std::min(width - 1, int(std::floor(std::max({a.z, b.z, c.z}) - .5)));
+ if (loX > hiX || loZ > hiZ) return;
+ double invDet = 1.0 / det;
+ double duDx = (b.z - c.z) * invDet, duDz = (c.x - b.x) * invDet;
+ double dvDx = (c.z - a.z) * invDet, dvDz = (a.x - c.x) * invDet;
+ double startX = loX + .5 - c.x;
+ for (int iz = loZ; iz <= hiZ; iz++) {
+  double u = duDx * startX + duDz * (iz + .5 - c.z);
+  double v = dvDx * startX + dvDz * (iz + .5 - c.z);
+  for (int ix = loX; ix <= hiX; ix++) {
+   double hitU = u, hitV = v; u += duDx; v += dvDx;
+   if (hitU < -.000001 || hitV < -.000001 || hitU + hitV > 1.000001) continue;
+   hit(ix, iz, hitU, hitV);
+  }
+ }
+}
+inline float terrain_height(terrain_vertex a, terrain_vertex b, terrain_vertex c, double u, double v) {
+ return float(u * a.y + v * b.y + (1 - u - v) * c.y);
+}
 // OBJ numeric fields are ASCII and need neither per-line streams nor token strings.
 // strtod preserves the previous double-precision parsing and accepts exponents.
 inline double terrain_number(const char*& p){char* end=nullptr;double value=std::strtod(p,&end);if(end==p||!std::isfinite(value))throw std::runtime_error("Invalid OBJ number");p=end;return value;}
