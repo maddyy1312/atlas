@@ -97,6 +97,31 @@ cargo test --locked
 
 </details>
 
+<details>
+<summary>Republishing TerrainProbe</summary>
+
+Full-terrain import uses TerrainProbe, a small helper built against the game's assemblies. Source builds normally download the pinned helper automatically on first import, so you only need this after changing TerrainProbe's source (or if that download is stale). An existing `importer/TerrainProbe/published/` is used as-is and never refreshed automatically, so republish after pulling TerrainProbe changes.
+
+You need the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) and the game installed. `GameManaged` points at the game's `Managed` folder; on macOS with Steam that is:
+
+- Subnautica: `~/Library/Application Support/Steam/steamapps/common/Subnautica/Subnautica.app/Contents/Resources/Data/Managed`
+- Below Zero: `~/Library/Application Support/Steam/steamapps/common/SubnauticaZero/SubnauticaZero.app/Contents/Resources/Data/Managed`
+
+```sh
+dotnet publish importer/TerrainProbe -c Release \
+  -p:GameManaged="$HOME/Library/Application Support/Steam/steamapps/common/Subnautica/Subnautica.app/Contents/Resources/Data/Managed" \
+  -o importer/TerrainProbe/published
+dotnet publish importer/TerrainProbe -c Release -p:GameProfile=BelowZero \
+  -p:GameManaged="$HOME/Library/Application Support/Steam/steamapps/common/SubnauticaZero/SubnauticaZero.app/Contents/Resources/Data/Managed" \
+  -o importer/TerrainProbe/published/below-zero
+```
+
+Each output folder should contain only `TerrainProbe.dll`, `TerrainProbe.deps.json` and `TerrainProbe.runtimeconfig.json`. The game assemblies are compile-time references only; never copy them into `published/`, a package or a release.
+
+For a release, maintainers also publish those six files as a new `Atlas-TerrainProbe.zip` in a build-tools prerelease and update the tag and hashes in `distribution/build-tools.json`; see [docs/RELEASING.md](docs/RELEASING.md).
+
+</details>
+
 Packaging and releases: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Credits and license
