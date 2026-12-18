@@ -690,21 +690,6 @@ impl Crafting {
             };
             self.checklist.refresh(&self.catalog,&calculation,&self.plan.gathered);
             let nodes=&calculation.nodes;
-            if use_stock{
-                ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
-                crate::ui_polish::resizable_section_state(
-                    ui, "crafting-supplies", "Available supplies and storage locations",
-                    crate::ui_polish::SECTION_HEIGHT_MD, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui|{
-                    for (id,locations) in &self.stock_locations{if let Some(item)=self.catalog.items.get(id){ui.collapsing(format!("{} × {}",item.name,self.stock[id]),|ui|{
-                        for (owner,count) in locations{
-                            let marker=self.snapshot.as_ref().and_then(|s|s["map_objects"].as_array()).and_then(|v|v.iter().find(|v|v["id"]==owner.as_str()));
-                            let location=marker.map(|v|format!("{}, {}",v["name"].as_str().unwrap_or(owner),v["position"])).unwrap_or_else(||owner.clone());
-                            ui.label(format!("{location} × {count}"));
-                        }
-                    });}}
-                    },
-                );
-            }
             let complete = self.checklist.checklist.total.keys().filter(|id| self.checklist.checklist.is_complete(id)).count();
             let summary = if self.checklist.checklist.total.is_empty() {
                 format!("{} selected items, {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())
@@ -715,6 +700,24 @@ impl Crafting {
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });
             ui.label(RichText::new("Checking an item deducts only the ingredients it needs; shared ingredients keep the count other items still need.").color(MUTED));
             crate::ui_polish::central_scroll(ui, "crafting-plan", |ui| {
+                // Inside the central scroll: an auto-fitted supplies
+                // section taller than the panel must push the plan
+                // down within the scroll, not off the panel.
+                if use_stock{
+                    ui.label("Remaining to gather / craft after allocating owned items once across the whole plan.");
+                    crate::ui_polish::resizable_section_state(
+                        ui, "crafting-supplies", "Available supplies and storage locations",
+                        crate::ui_polish::SECTION_HEIGHT_MD, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui|{
+                        for (id,locations) in &self.stock_locations{if let Some(item)=self.catalog.items.get(id){ui.collapsing(format!("{} × {}",item.name,self.stock[id]),|ui|{
+                            for (owner,count) in locations{
+                                let marker=self.snapshot.as_ref().and_then(|s|s["map_objects"].as_array()).and_then(|v|v.iter().find(|v|v["id"]==owner.as_str()));
+                                let location=marker.map(|v|format!("{}, {}",v["name"].as_str().unwrap_or(owner),v["position"])).unwrap_or_else(||owner.clone());
+                                ui.label(format!("{location} × {count}"));
+                            }
+                        });}}
+                        },
+                    );
+                }
                 if nodes.is_empty() { crate::ui_polish::empty_detail_state(ui, if use_stock&&!self.plan.selected.is_empty(){"Selected items are already available in the selected inventories."}else{"Choose items on the left to see their ingredients and raw materials."}); }
                 else if self.totals {
                     let levels = &calculation.levels;
