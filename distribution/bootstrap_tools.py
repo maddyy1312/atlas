@@ -37,10 +37,26 @@ class Cancelled(SetupError):
     pass
 
 
+def format_duration(seconds):
+    """Human duration, mirroring importer/timing.py (bootstrap is standalone)."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 10:
+        return f"{seconds:.1f}s"
+    if seconds < 60:
+        return f"{seconds:.0f}s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m {int(seconds % 60):02d}s"
+    return f"{int(seconds // 3600)}h {int(seconds % 3600 // 60):02d}m"
+
+
 class Reporter:
     def __init__(self, json_output=False, cancel_file=None):
         self.json_output = json_output
         self.cancel_file = Path(cancel_file) if cancel_file else None
+        self.started = time.monotonic()
+
+    def elapsed(self):
+        return time.monotonic() - self.started
 
     def check(self):
         if self.cancel_file and self.cancel_file.exists():
@@ -48,6 +64,7 @@ class Reporter:
 
     def emit(self, stage, message, **extra):
         self.check()
+        extra.setdefault("elapsed_seconds", round(self.elapsed(), 3))
         record = dict(event="progress", stage=stage, message=message, **extra)
         print(json.dumps(record) if self.json_output else message, flush=True)
 
@@ -87,7 +104,9 @@ def download(entry, cache, reporter):
     cache.mkdir(parents=True, exist_ok=True)
     file = cache / entry["filename"]
     if file.is_file() and hash_matches(file, entry):
+        reporter.emit("download", "Reusing cached download " + entry["filename"])
         return file
+    download_started = time.monotonic()
     temporary = file.with_suffix(file.suffix + ".part")
     reporter.emit("download", "Downloading " + entry["filename"])
     last_error = None
@@ -140,6 +159,13 @@ def download(entry, cache, reporter):
                     "Checksum verification failed for " + entry["filename"]
                 )
             temporary.replace(file)
+            reporter.emit(
+                "download",
+                "Finished downloading "
+                + entry["filename"]
+                + " in "
+                + format_duration(time.monotonic() - download_started),
+            )
             return file
         except Cancelled:
             raise
@@ -264,6 +290,7 @@ def unpack(archive, destination, reporter):
 
 
 def install_archive(entry, cache, target, reporter, marker):
+    started = time.monotonic()
     archive = download(entry, cache / "downloads", reporter)
     temporary = target.with_name(target.name + ".installing")
     if temporary.exists():
@@ -279,6 +306,13 @@ def install_archive(entry, cache, target, reporter, marker):
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
+    reporter.emit(
+        "tools",
+        "Finished installing "
+        + marker
+        + " in "
+        + format_duration(time.monotonic() - started),
+    )
     return next(target.rglob(marker))
 
 
@@ -621,6 +655,7 @@ def prepare_python(value, cache, permit_downloads, reporter):
         raise SetupError(
             "Python needs numpy, Shapely 2 and Pillow. Enable tool downloads to create an app-private environment, or provide a Python 3.10–3.13 environment containing these packages."
         )
+    python_started = time.monotonic()
     reporter.emit("python", "Preparing the app-private Python environment")
     # Build beside the existing environment and swap only after pip and the
     # import check succeed, so a failed setup keeps any working environment.
@@ -661,6 +696,11 @@ def prepare_python(value, cache, permit_downloads, reporter):
     if venv.exists():
         shutil.rmtree(venv)
     staging.replace(venv)
+    reporter.emit(
+        "python",
+        "Finished preparing the Python environment in "
+        + format_duration(time.monotonic() - python_started),
+    )
     return str(executable.absolute())
 
 
@@ -720,6 +760,7 @@ def ensure_terrain_probe(resource_root, cache, download_tools, reporter, explici
         filename=manifest["asset"],
         sha256=manifest["sha256"],
     )
+    terrain_started = time.monotonic()
     reporter.emit("tools", "Downloading TerrainProbe helper")
     try:
         archive = download(entry, Path(cache) / "downloads", reporter)
@@ -752,6 +793,11 @@ def ensure_terrain_probe(resource_root, cache, download_tools, reporter, explici
         published.parent / "below-zero/TerrainProbe.dll"
     ).is_file():
         raise SetupError("Installing the TerrainProbe helper failed.")
+    reporter.emit(
+        "tools",
+        "Finished installing TerrainProbe helper in "
+        + format_duration(time.monotonic() - terrain_started),
+    )
     return published
 
 
@@ -774,7 +820,12 @@ def prepare(args, reporter):
                 )
             time.sleep(0.5)
     try:
-        return _prepare_locked(args, reporter, cache)
+        result = _prepare_locked(args, reporter, cache)
+        reporter.emit(
+            "tools",
+            "Finished tool setup in " + format_duration(reporter.elapsed()),
+        )
+        return result
     finally:
         shutil.rmtree(lock, ignore_errors=True)
 
@@ -889,6 +940,7 @@ def _prepare_locked(args, reporter, cache):
                 + ". "
                 + compiler_hint()
             )
+        helper_started = time.monotonic()
         reporter.emit("tools", "Building terrain helper " + name + " from source")
         rasterizers.mkdir(parents=True, exist_ok=True)
         if Path(compiler).stem.lower() == "cl":
@@ -906,6 +958,13 @@ def _prepare_locked(args, reporter, cache):
             env={**os.environ, **compiler_env} if compiler_env else None,
         )
         helper.with_suffix(".obj").unlink(missing_ok=True)
+        reporter.emit(
+            "tools",
+            "Finished building terrain helper "
+            + name
+            + " in "
+            + format_duration(time.monotonic() - helper_started),
+        )
         if not helper.is_file():
             raise SetupError("Building terrain helper failed: " + str(helper))
     schema = (
@@ -949,6 +1008,7 @@ def _prepare_locked(args, reporter, cache):
                     "so Atlas can publish importer/SchemaProbe; packaged "
                     "releases include it prebuilt."
                 )
+            schema_started = time.monotonic()
             reporter.emit("tools", "Building SchemaProbe from source")
             run(
                 [
@@ -964,6 +1024,11 @@ def _prepare_locked(args, reporter, cache):
                 reporter,
                 cache / "logs/build-schema-probe.log",
                 environment(sdk),
+            )
+            reporter.emit(
+                "tools",
+                "Finished building SchemaProbe in "
+                + format_duration(time.monotonic() - schema_started),
             )
             if not fallback.is_file():
                 raise SetupError("Building SchemaProbe failed: " + str(fallback))

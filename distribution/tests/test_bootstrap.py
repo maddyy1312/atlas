@@ -362,3 +362,39 @@ class TerrainProbeTests(unittest.TestCase):
             with mock.patch.object(b, "download", side_effect=AssertionError):
                 terrain = b.ensure_terrain_probe(root, Path(t), False, b.Reporter())
             self.assertTrue(terrain.is_file())
+
+
+class TimingTests(unittest.TestCase):
+    def test_format_duration(self):
+        self.assertEqual(b.format_duration(0.42), "0.4s")
+        self.assertEqual(b.format_duration(192), "3m 12s")
+        self.assertEqual(b.format_duration(3840), "1h 04m")
+
+    def test_reporter_events_carry_elapsed_and_stay_json(self):
+        import contextlib, json
+
+        reporter = b.Reporter(json_output=True)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            reporter.emit("tools", "Checking local extraction tools")
+        event = json.loads(output.getvalue())
+        self.assertEqual(event["message"], "Checking local extraction tools")
+        self.assertIn("elapsed_seconds", event)
+
+    def test_cached_download_is_marked(self):
+        import contextlib, hashlib
+
+        with tempfile.TemporaryDirectory() as t:
+            cache = Path(t)
+            payload = b"tool-bytes"
+            (cache / "tool.zip").write_bytes(payload)
+            entry = {
+                "url": "https://github.com/example/tool.zip",
+                "filename": "tool.zip",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = b.download(entry, cache, b.Reporter())
+            self.assertEqual(result, cache / "tool.zip")
+            self.assertIn("Reusing cached download tool.zip", output.getvalue())
