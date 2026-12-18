@@ -12,6 +12,49 @@ Atlas is a map, encyclopedia, crafting calculator, base planner and a few smalle
 
 Below Zero works for the 2D map, encyclopedia, crafting, base planning, events and tools. Below Zero saves, the 3D map and map object renders are not enabled yet.
 
+<p align="center">
+  <img src="docs/screenshots/map.jpg" alt="Atlas map coloured by biome, with data box locations shown and one selected" width="100%">
+  <br>
+  <sub>The map, coloured by biome, with data boxes shown and one selected.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/map-aurora.jpg" alt="Atlas map with terrain textures and the Aurora wreck">
+      <br>
+      <sub>The same map with terrain textures and the Aurora.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/encyclopedia.jpg" alt="Encyclopedia entry for the Reaper Leviathan with its statistics">
+      <br>
+      <sub>Encyclopedia entry for the Reaper Leviathan, with its stats.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/crafting.jpg" alt="Crafting plan for the Neptune rocket broken down into raw materials">
+      <br>
+      <sub>Crafting plan for the Neptune rocket, down to raw materials.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/base-planning.jpg" alt="A base being laid out in the 3D base planner">
+      <br>
+      <sub>Planning a base in 3D.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/tools-progression.jpg" alt="Story progression in Tools, following the Sunbeam radio calls">
+      <br>
+      <sub>Story progression in Tools, following the Sunbeam calls.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/events.jpg" alt="Events and radio screen showing a story event, its conditions and audio">
+      <br>
+      <sub>Events and radio, with conditions and imported audio.</sub>
+    </td>
+  </tr>
+</table>
+
 - **Map** — surface and cave layers, object search and overlays, your own markers, PNG export. Spawn markers show possible spawn slots, not guaranteed locations.
 - **Encyclopedia** — PDA entries and images, item stats, unlock requirements.
 - **Crafting** — pick items and quantities, get the raw materials and steps. Can subtract what a loaded save already has.
