@@ -13,11 +13,17 @@ the orchestrator re-exported the same large bundles (main scene,
   batched AssetStudio processes (staged hard links, ``-g fileName``), split
   back into the exact per-bundle directory layout consumers already expect.
 
-Correctness rules: a batched result is only used when every job maps to
+Correctness rules: a batched result is only used for a job when it maps to
 exactly one serialized source (identified by the prefab container recorded in
-``assets.xml``) and every listed asset file is present.  Anything ambiguous
-falls back to the previous one-process-per-bundle export for that chunk, and
-batching is disabled for the rest of the process.  Cache entries are written
+``assets.xml``) and that source's export folder is present and non-empty.
+Jobs that cannot be split that way fall back to the previous
+one-process-per-bundle export, without discarding the jobs that did split;
+batching is disabled for the rest of the process only when a batch salvages
+nothing.  Listed assets with no exported file are kept as-is: AssetStudio
+lists some assets it then fails to read (seen in drillable prefab dumps),
+and a single-bundle export of the same bundle has exactly the same gap, so
+requiring every file made every such batch fall back and pay twice.
+Cache entries are written
 to a temporary directory, validated against a file manifest, then atomically
 renamed; a corrupt or partial entry is discarded and re-exported.
 Materialisation copies (never hard-links) into the destination because some
@@ -139,6 +145,10 @@ class ExportCache:
     passes its progress/cancel-aware runner); it receives the full command
     list and must raise on failure.  ``extra_fingerprint`` values (for
     example the managed assembly stat) are mixed into every cache key.
+    ``logger`` receives one-line cache diagnostics (hit/miss summaries and
+    batch split failures); it defaults to printing, which the importer
+    captures into the import log for tool processes.  The orchestrator
+    passes its emit() instead, since its own stdout is a JSON protocol.
     """
 
     def __init__(
@@ -150,6 +160,7 @@ class ExportCache:
         runner=None,
         extra_fingerprint=(),
         workers=None,
+        logger=None,
     ):
         self.root = Path(root)
         self.dotnet = str(dotnet)
@@ -163,6 +174,13 @@ class ExportCache:
         self.workers = workers or min(4, os.cpu_count() or 2)
         self._batching = True
         self._lock = threading.Lock()
+        self._logger = logger
+
+    def _log(self, message):
+        if self._logger is not None:
+            self._logger(message)
+        else:
+            print("[asset-export-cache] " + message, flush=True)
 
     # -- single export ----------------------------------------------------
     def _command(self, source, destination, options):
@@ -291,25 +309,45 @@ class ExportCache:
         return identified
 
     def _export_chunk(self, chunk, options):
+        identified = {}
+        failed = list(chunk)
         if self._batching and len(chunk) > 1:
             try:
-                return self._export_batched(chunk, options)
-            except _BatchSplitError:
-                # Layout assumptions did not hold for this AssetStudio/game
-                # combination; never pay for a wasted batch again.
+                identified, failures = self._export_batched(chunk, options)
+            except _BatchSplitError as error:
+                # The whole batch layout is unusable; never pay for a
+                # wasted batch again in this process.
                 self._batching = False
-        for job in chunk:
+                self._log(
+                    f"batched export of {len(chunk)} bundles could not be "
+                    f"split ({error}); falling back to per-bundle exports "
+                    "and disabling batching"
+                )
+            else:
+                failed = [job for job, _ in failures]
+                for job, reason in failures:
+                    self._log(
+                        "batched export could not be split for "
+                        + job["source"].name
+                        + f" ({reason}); falling back to a per-bundle export"
+                    )
+                if failures and not identified:
+                    self._batching = False
+                    self._log(
+                        "batched export salvaged no bundles; "
+                        "disabling batching for this process"
+                    )
+        for job in failed:
             self.export(
                 job["source"],
                 job["destination"],
                 job["options"],
                 log=job.get("log"),
             )
-        return {
-            job["destination"]: source
-            for job in chunk
-            if (source := _single_source(job["destination"]))
-        }
+            source = _single_source(job["destination"])
+            if source:
+                identified[job["destination"]] = source
+        return identified
 
     def _export_batched(self, chunk, options):
         staging = self.root / (".stage-" + uuid.uuid4().hex)
@@ -336,17 +374,24 @@ class ExportCache:
                 ),
                 log=chunk[0].get("log"),
             )
-            splits = _split_batch(produced, chunk)
+            splits, failures = _split_batch(produced, chunk)
             identified = {}
             try:
-                for job, source, folder in splits:
+                for job, source, folder, missing in splits:
                     entry = self._store(job["key"], folder)
                     _materialise(entry, job["destination"])
                     identified[job["destination"]] = source
+                    if missing:
+                        self._log(
+                            f"{job['source'].name}: {missing} listed "
+                            "asset(s) had no exported file in the batched "
+                            "export (AssetStudio failed to read them; a "
+                            "single-bundle export has the same gap)"
+                        )
             finally:
-                for _, _, folder in splits:
+                for _, _, folder, _ in splits:
                     shutil.rmtree(folder, ignore_errors=True)
-            return identified
+            return identified, failures
         finally:
             shutil.rmtree(staging, ignore_errors=True)
             shutil.rmtree(produced, ignore_errors=True)
@@ -373,9 +418,16 @@ def _single_source(folder):
 def _split_batch(produced, chunk):
     """Split one batched export into per-bundle folders.
 
-    Raises _BatchSplitError unless every job maps to exactly one serialized
-    source via its prefab container and every listed asset file exists in
-    that source's export folder.
+    Returns ``(splits, failures)``: splits are ``(job, source, folder,
+    missing)`` for jobs that map to exactly one serialized source via
+    their prefab container (or a known ``source_name``) with a present,
+    non-empty export folder; failures are ``(job, reason)`` for the rest,
+    which the caller re-exports per bundle.  ``missing`` counts listed
+    assets with no exported file, which a single-bundle export would
+    also lack (AssetStudio lists assets it then fails to read), so they
+    do not fail the split.  Raises _BatchSplitError only when nothing
+    can be trusted: no/unparseable assets.xml, an asset without a
+    source, or duplicate prefab stems in the chunk.
     """
     assets = produced / "assets.xml"
     if not assets.is_file():
@@ -397,6 +449,8 @@ def _split_batch(produced, chunk):
             raise _BatchSplitError("duplicate prefab stem in batch: " + stem)
         stems[stem] = job
     claimed = {}
+    ambiguous = {}
+    unmapped = []
     known = {
         job["source_name"]: job
         for job in chunk
@@ -404,61 +458,79 @@ def _split_batch(produced, chunk):
     }
     for source, entries in by_source.items():
         if source in known:
-            stem = next(s for s, j in stems.items() if j is known[source])
-            if stem in claimed:
-                raise _BatchSplitError("two sources claim prefab " + stem)
-            claimed[stem] = source
-            continue
-        owners = set()
-        for entry in entries:
-            container = (entry.findtext("Container") or "").replace("\\", "/")
-            stem = Path(container).stem.lower()
-            if stem in stems:
-                owners.add(stem)
+            owners = {
+                next(s for s, j in stems.items() if j is known[source])
+            }
+        else:
+            owners = set()
+            for entry in entries:
+                container = (entry.findtext("Container") or "").replace(
+                    "\\", "/"
+                )
+                stem = Path(container).stem.lower()
+                if stem in stems:
+                    owners.add(stem)
         if len(owners) != 1:
-            raise _BatchSplitError(
+            unmapped.append(
                 f"source {source} maps to {len(owners)} batch jobs"
             )
+            continue
         stem = owners.pop()
-        if stem in claimed:
-            raise _BatchSplitError("two sources claim prefab " + stem)
+        if stem in claimed or stem in ambiguous:
+            ambiguous[stem] = "two sources claim prefab " + stem
+            claimed.pop(stem, None)
+            continue
         claimed[stem] = source
-    if set(claimed) != set(stems):
-        raise _BatchSplitError("batch is missing prefab sources")
-    result = []
+    splits = []
+    failures = []
     for stem, job in stems.items():
+        if stem in ambiguous:
+            failures.append((job, ambiguous[stem]))
+            continue
+        if stem not in claimed:
+            reason = "batch is missing this prefab source"
+            if unmapped:
+                reason += "; unmapped: " + "; ".join(unmapped)
+            failures.append((job, reason))
+            continue
         source = claimed[stem]
-        folder = produced.parent / (".split-" + uuid.uuid4().hex)
-        folder.mkdir(parents=True)
         exported = produced / source
-        if exported.is_dir():
-            for path in sorted(exported.rglob("*")):
-                if path.is_file():
-                    target = folder / path.relative_to(exported)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, target)
-        # Every asset the list promises must have been exported; dump mode
-        # writes <PathID>.txt.  Other modes are checked by file presence of
-        # any file carrying the PathID stem.
         entries = by_source[source]
         if job.get("filter_ids"):
             wanted = set(job["filter_ids"])
             entries = [e for e in entries if e.findtext("PathID") in wanted]
-            # The union filter may have exported same-PathID assets from this
-            # source for another job; keep only this job's subset.
-            for path in list(folder.rglob("*")):
-                if path.is_file() and path.stem not in wanted:
-                    path.unlink()
+        if not exported.is_dir():
+            failures.append(
+                (job, f"export folder for source {source} is missing")
+            )
+            continue
+        folder = produced.parent / (".split-" + uuid.uuid4().hex)
+        folder.mkdir(parents=True)
+        for path in sorted(exported.rglob("*")):
+            if path.is_file():
+                if job.get("filter_ids") and path.stem not in wanted:
+                    # The union filter may have exported same-PathID
+                    # assets from this source for another job; keep
+                    # only this job's subset.
+                    continue
+                target = folder / path.relative_to(exported)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
         present = {p.stem for p in folder.rglob("*") if p.is_file()}
-        for entry in entries:
-            if entry.findtext("PathID") not in present:
-                shutil.rmtree(folder, ignore_errors=True)
-                raise _BatchSplitError("missing exported asset file")
+        if entries and not present:
+            shutil.rmtree(folder, ignore_errors=True)
+            failures.append(
+                (job, f"export folder for source {source} is empty")
+            )
+            continue
+        missing = sum(
+            1 for entry in entries if entry.findtext("PathID") not in present
+        )
         document = ET.Element(root.tag, root.attrib)
         for entry in entries:
             document.append(entry)
         ET.ElementTree(document).write(
             folder / "assets.xml", encoding="utf-8", xml_declaration=True
         )
-        result.append((job, source, folder))
-    return result
+        splits.append((job, source, folder, missing))
+    return splits, failures

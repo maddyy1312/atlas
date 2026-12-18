@@ -10,8 +10,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from asset_export_cache import ExportCache
 
 
-def fake_assetstudio(calls, ambiguous=False):
-    """Simulate AssetStudio dump output for single and staged-folder loads."""
+def fake_assetstudio(calls, ambiguous=False, layout=None):
+    """Simulate AssetStudio dump output for single and staged-folder loads.
+
+    ``layout`` reproduces batched-export shapes seen from real
+    AssetStudio: "missing-file" (a listed asset AssetStudio failed to
+    read, so no file is exported for it, in batch and single alike),
+    "unmapped" (one source whose container names no batch job),
+    "shared-source" (a second serialized source claiming the same
+    prefab), and "no-list" (no assets.xml at all in the batch).
+    """
 
     def runner(command):
         calls.append(command)
@@ -19,6 +27,8 @@ def fake_assetstudio(calls, ambiguous=False):
         destination = Path(command[command.index("-o") + 1])
         destination.mkdir(parents=True, exist_ok=True)
         bundles = sorted(source.glob("*.bundle")) if source.is_dir() else [source]
+        if layout == "no-list" and source.is_dir():
+            return
         root = ET.Element("Assets")
         for bundle in bundles:
             stem = bundle.name.split(".prefab_")[0]
@@ -26,22 +36,50 @@ def fake_assetstudio(calls, ambiguous=False):
             folder = destination / source_name if source.is_dir() else destination
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "1.txt").write_text("dump of " + stem, encoding="utf-8")
+            container = "" if ambiguous else f"assets/{stem}.prefab"
+            if layout == "unmapped" and source.is_dir() and stem == "gamma":
+                container = "assets/shared.prefab"
             entry = ET.SubElement(root, "Asset")
             for tag, value in [
                 ("Name", stem),
-                ("Container", "" if ambiguous else f"assets/{stem}.prefab"),
+                ("Container", container),
                 ("Type", "MonoBehaviour"),
                 ("PathID", "1"),
                 ("Source", source_name),
             ]:
                 ET.SubElement(entry, tag).text = value
+            if layout == "missing-file" and stem == "beta":
+                # Listed but never exported: AssetStudio failed to read
+                # this asset's type (drillable prefab dumps do this).
+                entry = ET.SubElement(root, "Asset")
+                for tag, value in [
+                    ("Name", "Unreadable"),
+                    ("Container", container),
+                    ("Type", "MonoBehaviour"),
+                    ("PathID", "2"),
+                    ("Source", source_name),
+                ]:
+                    ET.SubElement(entry, tag).text = value
+            if layout == "shared-source" and source.is_dir() and stem == "alpha":
+                shared = destination / (source_name + ".sharedAssets")
+                shared.mkdir(parents=True, exist_ok=True)
+                (shared / "9.txt").write_text("shared", encoding="utf-8")
+                entry = ET.SubElement(root, "Asset")
+                for tag, value in [
+                    ("Name", "SharedTexture"),
+                    ("Container", container),
+                    ("Type", "Texture2D"),
+                    ("PathID", "9"),
+                    ("Source", source_name + ".sharedAssets"),
+                ]:
+                    ET.SubElement(entry, tag).text = value
         ET.ElementTree(root).write(destination / "assets.xml", encoding="utf-8")
 
     return runner
 
 
 class ExportCacheTests(unittest.TestCase):
-    def make(self, root, calls, ambiguous=False):
+    def make(self, root, calls, ambiguous=False, layout=None, messages=None):
         game = root / "game"
         (game / "Managed").mkdir(parents=True)
         bundles = root / "bundles"
@@ -53,7 +91,8 @@ class ExportCacheTests(unittest.TestCase):
             "dotnet",
             root / "AssetStudioModCLI.dll",
             game / "Managed",
-            runner=fake_assetstudio(calls, ambiguous),
+            runner=fake_assetstudio(calls, ambiguous, layout),
+            logger=messages.append if messages is not None else lambda m: None,
         )
         return bundles, cache
 
@@ -131,6 +170,60 @@ class ExportCacheTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual((root / "two/1.txt").read_text(), "dump of alpha")
 
+
+
+
+class BatchSplitSalvageTests(unittest.TestCase):
+    def run_layout(self, layout):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        calls, messages = [], []
+        bundles, cache = ExportCacheTests().make(
+            root, calls, layout=layout, messages=messages
+        )
+        jobs = ExportCacheTests().jobs(root, bundles)
+        cache.export_many(jobs)
+        return root, calls, messages, cache
+
+    def test_listed_but_unexported_asset_does_not_fail_the_batch(self):
+        # Regression: drillable batches listed assets AssetStudio failed
+        # to read, so the split rejected the whole batch and every bundle
+        # was exported a second time, one process each.
+        root, calls, messages, cache = self.run_layout("missing-file")
+        self.assertEqual(len(calls), 1)
+        beta = root / "work/beta"
+        self.assertEqual((beta / "1.txt").read_text(), "dump of beta")
+        entries = list(ET.parse(beta / "assets.xml").getroot())
+        self.assertEqual([e.findtext("PathID") for e in entries], ["1", "2"])
+        self.assertTrue(any("no exported file" in m for m in messages))
+
+    def test_unmapped_source_falls_back_for_that_bundle_only(self):
+        root, calls, messages, cache = self.run_layout("unmapped")
+        # One batch (alpha+beta salvaged) plus one single export (gamma).
+        self.assertEqual(len(calls), 2)
+        for stem in ["alpha", "beta", "gamma"]:
+            self.assertEqual(
+                (root / "work" / stem / "1.txt").read_text(), "dump of " + stem
+            )
+        self.assertTrue(
+            any("gamma" in m and "maps to 0" in m for m in messages), messages
+        )
+        self.assertTrue(cache._batching)
+
+    def test_second_source_claiming_prefab_falls_back_for_that_bundle(self):
+        root, calls, messages, cache = self.run_layout("shared-source")
+        self.assertEqual(len(calls), 2)
+        for stem in ["alpha", "beta", "gamma"]:
+            self.assertEqual(
+                (root / "work" / stem / "1.txt").read_text(), "dump of " + stem
+            )
+        self.assertTrue(any("two sources claim" in m for m in messages), messages)
+
+    def test_missing_asset_list_falls_back_and_disables_batching(self):
+        root, calls, messages, cache = self.run_layout("no-list")
+        self.assertEqual(len(calls), 4)
+        self.assertFalse(cache._batching)
+        self.assertTrue(any("no assets.xml" in m for m in messages), messages)
 
 if __name__ == "__main__":
     unittest.main()

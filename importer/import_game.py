@@ -1147,6 +1147,11 @@ class Importer:
                 # The progress/cancel runner shares one log and stage;
                 # batched chunks still collapse dozens of processes into one.
                 workers=1,
+                # Cache diagnostics (split failures, hit/miss summaries)
+                # go through emit: importer stdout is a JSON protocol.
+                logger=lambda message: emit(
+                    stage=self.stage, message=message, progress=None
+                ),
             )
             self._export_cache = cache
         return cache
