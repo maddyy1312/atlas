@@ -243,18 +243,152 @@ class ViewMeshTests(unittest.TestCase):
                 ("8", None),
             ]
             for cell, detail in configs:
-                out = root / f"out-{cell}-{detail}"
-                args = [str(self.binary), str(root / "list"), str(out), cell]
-                if detail is not None:
-                    args += ["--tiles", str(out / "tiles"), "--detail", detail]
-                subprocess.run(args, check=True)
-                digests = {
-                    path.relative_to(out).as_posix(): hashlib.sha256(
-                        path.read_bytes()
-                    ).hexdigest()
-                    for path in sorted(p for p in out.rglob("*") if p.is_file())
-                }
-                self.assertEqual(digests, _EQUIVALENCE_GOLDEN[f"{cell}/{detail}"])
+                # The tiled 1m config also runs serially and with tile
+                # workers; every thread count must hit the same golden.
+                thread_counts = [None, "0", "3"] if detail == "1" else [None]
+                for threads in thread_counts:
+                    out = root / f"out-{cell}-{detail}-{threads}"
+                    args = [str(self.binary), str(root / "list"), str(out), cell]
+                    if detail is not None:
+                        args += ["--tiles", str(out / "tiles"), "--detail", detail]
+                    if threads is not None:
+                        args += ["--threads", threads]
+                    subprocess.run(args, check=True)
+                    digests = {
+                        path.relative_to(out).as_posix(): hashlib.sha256(
+                            path.read_bytes()
+                        ).hexdigest()
+                        for path in sorted(p for p in out.rglob("*") if p.is_file())
+                    }
+                    self.assertEqual(
+                        digests, _EQUIVALENCE_GOLDEN[f"{cell}/{detail}"]
+                    )
+
+
+    def _write_batches(self, root, count):
+        paths = []
+        for index in range(count):
+            tris = _equivalence_triangles(index)
+            path = root / f"batch{index}.atlasmesh"
+            path.write_bytes(
+                b"ATLASM01"
+                + struct.pack("<Q", len(tris))
+                + b"".join(struct.pack("<12f", *t) for t in tris)
+            )
+            paths.append(path)
+        return paths
+
+    def test_tile_workers_match_serial_and_acknowledge_in_order(self):
+        # Streaming mode: each acknowledgement must arrive in batch order
+        # and only once that batch's tile file is complete, because the
+        # coordinator compresses the tile and unlinks the batch on ack.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = self._write_batches(root, 12)
+            serial = root / "serial"
+            (root / "list").write_text(
+                "\n".join(str(p) for p in paths) + "\n"
+            )
+            subprocess.run(
+                [
+                    str(self.binary),
+                    str(root / "list"),
+                    str(serial),
+                    "8",
+                    "--tiles",
+                    str(serial / "tiles"),
+                    "--detail",
+                    "1",
+                    "--threads",
+                    "0",
+                ],
+                check=True,
+            )
+            streamed = root / "streamed"
+            process = subprocess.Popen(
+                [
+                    str(self.binary),
+                    "-",
+                    str(streamed),
+                    "8",
+                    "--tiles",
+                    str(streamed / "tiles"),
+                    "--detail",
+                    "1",
+                    "--threads",
+                    "3",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            acknowledged = []
+            for path in paths:
+                process.stdin.write(str(path) + "\n")
+                process.stdin.flush()
+            process.stdin.close()
+            for line in process.stdout:
+                record = json.loads(line)
+                acknowledged.append(record["consumed"])
+                tile = streamed / "tiles" / (Path(record["consumed"]).stem + ".bin")
+                self.assertTrue(tile.is_file(), "ack before tile was written")
+            process.stdout.close()
+            self.assertEqual(process.wait(), 0)
+            self.assertEqual(acknowledged, [str(p) for p in paths])
+            for path in sorted(p for p in serial.rglob("*") if p.is_file()):
+                relative = path.relative_to(serial)
+                self.assertEqual(
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    hashlib.sha256((streamed / relative).read_bytes()).hexdigest(),
+                    str(relative),
+                )
+
+    def test_tile_workers_reject_duplicate_tile_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = []
+            for folder_name in ("a", "b"):
+                (root / folder_name).mkdir()
+                path = root / folder_name / "same.atlasmesh"
+                tris = _equivalence_triangles(0)
+                path.write_bytes(
+                    b"ATLASM01"
+                    + struct.pack("<Q", len(tris))
+                    + b"".join(struct.pack("<12f", *t) for t in tris)
+                )
+                paths.append(path)
+            (root / "list").write_text("\n".join(str(p) for p in paths) + "\n")
+            result = subprocess.run(
+                [
+                    str(self.binary),
+                    str(root / "list"),
+                    str(root / "out"),
+                    "8",
+                    "--tiles",
+                    str(root / "out/tiles"),
+                    "--detail",
+                    "1",
+                    "--threads",
+                    "3",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Duplicate tile key", result.stderr)
+            self.assertFalse((root / "out/terrain.bin").exists())
+            self.assertFalse((root / "out/index.json").exists())
+
+    def test_invalid_thread_count_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = subprocess.run(
+                [str(self.binary), str(root / "list"), str(root / "out"), "8",
+                 "--threads", "99"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":
