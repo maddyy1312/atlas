@@ -212,7 +212,7 @@ pub fn event_title(title: &str) -> String {
             }
         }
     }
-    title.to_owned()
+    track_label(title)
 }
 
 /// Title-case a label that arrived entirely lowercase (music track names

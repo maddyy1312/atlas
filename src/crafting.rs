@@ -273,7 +273,7 @@ impl Crafting {
                             ui.set_width((ui.available_width() - stepper).max(90.0));
                             ui.add(
                                 egui::Label::new(RichText::new(&item.name).strong())
-                                    .truncate()
+                                    .wrap()
                                     .halign(egui::Align::Min),
                             )
                             .on_hover_text(&item.name);

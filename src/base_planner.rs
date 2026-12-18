@@ -15,10 +15,10 @@ use tracked::Tracked;
 fn remove_button(ui: &mut egui::Ui) -> bool {
     // Single-item removal stays instant but red (danger_small_button),
     // sized from measured text so it never wraps at large text sizes.
-    let width = crate::ui_polish::small_button_width(ui, "Remove");
+    let width = crate::ui_polish::small_button_width(ui, "Remove") + 6.0;
     ui.add_sized(
         [width, crate::ui_polish::row_height(ui)],
-        crate::ui_polish::danger_small_button("Remove"),
+        crate::ui_polish::danger_small_button("Remove").wrap_mode(egui::TextWrapMode::Extend),
     )
     .clicked()
 }

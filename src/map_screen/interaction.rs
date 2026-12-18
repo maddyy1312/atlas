@@ -1128,18 +1128,20 @@ impl Atlas {
                     })
                     .unwrap_or_default();
                 self.status = format!(
-                    "{} placed, {} slots, {} drawn, {} save markers{}",
+                    "{} placed, {} slots, {} drawn{}{}",
                     crate::format::grouped(self.visible_objects.len()),
                     crate::format::grouped(self.visible_slots.len()),
                     crate::format::grouped(drawn),
-                    crate::format::grouped(saved_drawn),
+                    if saved_drawn > 0 {
+                        format!(", {} save markers", crate::format::grouped(saved_drawn))
+                    } else {
+                        String::new()
+                    },
                     coords
                         .map(|p| format!(", X {:.0}, Z {:.0}", p[0], p[1]))
                         .unwrap_or_default()
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Keep the button clear of the floating switcher pill.
-                    ui.add_space(crate::game_profile::switcher_horizontal_clearance());
                     if let Some((viewer, _)) = terrain_view.as_mut()
                         && ui.button("Export map PNG").clicked()
                     {
@@ -1153,7 +1155,8 @@ impl Atlas {
                                     .small()
                                     .color(crate::ui_polish::MUTED),
                             )
-                            .truncate(),
+                            .truncate()
+                            .halign(egui::Align::Min),
                         )
                         .on_hover_text(status);
                     });

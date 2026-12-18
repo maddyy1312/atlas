@@ -236,7 +236,28 @@ impl Events {
                                         badge_text_width,
                                         ui.spacing().item_spacing.x,
                                     );
-                                    let title = crate::format::event_title(&event.title);
+                                    let base_title = crate::format::event_title(&event.title);
+                                    let duplicates = indices
+                                        .iter()
+                                        .filter(|&&i| {
+                                            crate::format::event_title(&document.events[i].title)
+                                                == base_title
+                                        })
+                                        .count();
+                                    let occurrence = indices
+                                        .iter()
+                                        .take_while(|&&i| i != index)
+                                        .filter(|&&i| {
+                                            crate::format::event_title(&document.events[i].title)
+                                                == base_title
+                                        })
+                                        .count()
+                                        + 1;
+                                    let title = if duplicates > 1 {
+                                        format!("{base_title} ({occurrence})")
+                                    } else {
+                                        base_title
+                                    };
                                     let response = event_row(
                                         ui,
                                         width,
@@ -244,7 +265,10 @@ impl Events {
                                         &title,
                                         color,
                                     );
-                                    if response.on_hover_text(&title).clicked() {
+                                    if response
+                                        .on_hover_text(format!("{title}\n{}", event.id))
+                                        .clicked()
+                                    {
                                         self.selected = Some(index);
                                     }
                                     if let Some((badge, color)) = badge {

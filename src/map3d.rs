@@ -1256,7 +1256,6 @@ impl Viewer {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(crate::game_profile::switcher_horizontal_clearance());
                     if let Some(a) = atlas.as_deref()
                         && ui.button("Export map PNG").clicked()
                     {

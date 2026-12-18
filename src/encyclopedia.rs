@@ -437,6 +437,7 @@ impl Encyclopedia {
                                                 .add(
                                                     egui::Image::new(texture)
                                                         .fit_to_exact_size(size)
+                                                        .corner_radius(8.0)
                                                         .sense(egui::Sense::click()),
                                                 )
                                                 .on_hover_text("Click to enlarge")
