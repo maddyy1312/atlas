@@ -926,108 +926,128 @@ def _extract(args):
     extra_types = (
         ["BaseRechargePlatform", "BaseControlRoom", "Dockable"] if below_zero else []
     )
-    # One SchemaProbe process decompiles every type; previously each type
-    # spawned its own process and rebuilt the decompiler from scratch.
-    run(
-        [
-            args.dotnet,
-            args.schema_probe,
-            "--decompile-types",
-            game / "Managed/Assembly-CSharp.dll",
-            ",".join(
-                [
-                    "uGUI_BuilderMenu",
-                    "KnownTech",
-                    "BaseSpotLight",
-                    "TechLight",
-                    "GhostCrafter",
-                    "CoffeeVendingMachine",
-                    "VendingMachine",
-                    "MedicalCabinet",
-                    "Radio",
-                    "Base",
-                    "CraftData",
-                    "BaseHullStrength",
-                    "SolarPanel",
-                    "ThermalPlant",
-                    "BaseBioReactor",
-                    "BaseNuclearReactor",
-                    "FiltrationMachine",
-                    "Charger",
-                    "Vehicle",
-                    "MapRoomFunctionality",
-                ]
-                + extra_types
-            ),
-            evidence,
-        ]
-    )
-    enum = evidence / "TechType.cs"
-    run(
-        [args.dotnet, args.schema_probe, game / "Managed/Assembly-CSharp.dll", evidence]
-    )
-    craft = (evidence / "CraftData.cs").read_text(encoding="utf-8-sig")
-    base = (evidence / "Base.cs").read_text(encoding="utf-8-sig")
-    order = catalog_order(craft)
-    # The menu displays KnownTech Available/Locked entries, not every legacy
-    # entry still listed in CraftData. Retain every normal unlock route (without
-    # applying any particular player's progress), excluding unreachable leftovers.
-    pda = work / "pda"
-    if (
-        (below_zero and not (pda / "selected-pda.json").is_file())
-        or not (pda / "PDAData.txt").is_file()
-        or "defaultTech" not in (pda / "PDAData.txt").read_text(encoding="utf-8-sig")
-    ):
-        if below_zero:
-            from below_zero_reference import stage_main
+    decompile_types = [
+        "uGUI_BuilderMenu",
+        "KnownTech",
+        "BaseSpotLight",
+        "TechLight",
+        "GhostCrafter",
+        "CoffeeVendingMachine",
+        "VendingMachine",
+        "MedicalCabinet",
+        "Radio",
+        "Base",
+        "CraftData",
+        "BaseHullStrength",
+        "SolarPanel",
+        "ThermalPlant",
+        "BaseBioReactor",
+        "BaseNuclearReactor",
+        "FiltrationMachine",
+        "Charger",
+        "Vehicle",
+        "MapRoomFunctionality",
+    ] + extra_types
+    source_hash = hashlib.sha256(
+        (game / "Managed/Assembly-CSharp.dll").read_bytes()
+    ).hexdigest()
 
-            bundle = stage_main(game, work / "pda-bundles")
-        else:
-            bundle = next(bundle_dir(game).glob("main.unity_*.bundle"))
+    def evidence_task():
+        # One SchemaProbe process decompiles every type.  Evidence lives
+        # in shared work, so a marker keyed by assembly + probe build
+        # lets reimports skip both spawns entirely.
+        marker = evidence / ".complete.json"
+        try:
+            probe_stat = Path(args.schema_probe).stat()
+            probe_key = [probe_stat.st_size, probe_stat.st_mtime_ns]
+        except OSError:
+            probe_key = None
+        wanted = {
+            "assembly_sha256": source_hash,
+            "probe": probe_key,
+            "types": decompile_types,
+        }
+        required = (
+            "TechType.cs",
+            "CraftData.cs",
+            "Base.cs",
+            "object-component-hierarchy.json",
+        )
+        if (
+            marker.is_file()
+            and all((evidence / name).is_file() for name in required)
+            and json.loads(marker.read_text(encoding="utf-8-sig")) == wanted
+        ):
+            return
         run(
             [
                 args.dotnet,
-                args.assetstudio,
-                bundle,
-                "-m",
-                "dump",
-                "-t",
-                "monoBehaviour",
-                "--filter-by-name",
-                "Player,GameData,PDAData" if below_zero else "PDAData",
-                "--assembly-folder",
-                game / "Managed",
-                "-g",
-                "none",
-                "-o",
-                pda,
-                "-r",
+                args.schema_probe,
+                "--decompile-types",
+                game / "Managed/Assembly-CSharp.dll",
+                ",".join(decompile_types),
+                evidence,
             ]
-            + (
-                ["--export-asset-list", "xml", "-f", "assetName_pathID"]
-                if below_zero
-                else []
+        )
+        run(
+            [
+                args.dotnet,
+                args.schema_probe,
+                game / "Managed/Assembly-CSharp.dll",
+                evidence,
+            ]
+        )
+        marker.write_text(json.dumps(wanted) + "\n", encoding="utf-8")
+
+    pda = work / "pda"
+
+    def pda_task():
+        if (
+            (below_zero and not (pda / "selected-pda.json").is_file())
+            or not (pda / "PDAData.txt").is_file()
+            or "defaultTech"
+            not in (pda / "PDAData.txt").read_text(encoding="utf-8-sig")
+        ):
+            if below_zero:
+                from below_zero_reference import stage_main
+
+                bundle = stage_main(game, work / "pda-bundles")
+            else:
+                bundle = next(bundle_dir(game).glob("main.unity_*.bundle"))
+            run(
+                [
+                    args.dotnet,
+                    args.assetstudio,
+                    bundle,
+                    "-m",
+                    "dump",
+                    "-t",
+                    "monoBehaviour",
+                    "--filter-by-name",
+                    "Player,GameData,PDAData" if below_zero else "PDAData",
+                    "--assembly-folder",
+                    game / "Managed",
+                    "-g",
+                    "none",
+                    "-o",
+                    pda,
+                    "-r",
+                ]
+                + (
+                    ["--export-asset-list", "xml", "-f", "assetName_pathID"]
+                    if below_zero
+                    else []
+                )
             )
-        )
-    if below_zero:
-        from below_zero_reference import select_current_pda
+        if below_zero:
+            from below_zero_reference import select_current_pda
 
-        select_current_pda(pda)
-    from extract_encyclopedia_details import acquisition_routes
+            select_current_pda(pda)
 
-    numeric_names = {
-        int(n): name
-        for name, n in re.findall(
-            r"^\s*(\w+)\s*=\s*(\d+)", enum.read_text(encoding="utf-8-sig"), re.M
-        )
-    }
-    unlocks = acquisition_routes(
-        (pda / "PDAData.txt").read_text(encoding="utf-8-sig"), numeric_names
-    )
     resources = work / "resources"
     resources.mkdir(exist_ok=True)
 
-    def asset(mode, kind, names):
+    def asset(mode, kind, names, destination):
         run(
             [
                 args.dotnet,
@@ -1044,17 +1064,54 @@ def _extract(args):
                 "-g",
                 "none",
                 "-o",
-                resources,
+                destination,
                 "-r",
             ]
         )
 
-    if not (resources / "TechData.txt").is_file():
-        asset("export", "textAsset", "TechData")
-    if not (resources / "EntTechData.txt").is_file() or "prefabName" not in (
-        resources / "EntTechData.txt"
-    ).read_text(encoding="utf-8-sig"):
-        asset("dump", "monoBehaviour", "EntTechData")
+    def tech_data_task():
+        if not (resources / "TechData.txt").is_file():
+            destination = resources / "tech-export"
+            asset("export", "textAsset", "TechData", destination)
+            shutil.copy2(
+                destination / "TechData.txt", resources / "TechData.txt"
+            )
+
+    def ent_tech_task():
+        if not (resources / "EntTechData.txt").is_file() or "prefabName" not in (
+            resources / "EntTechData.txt"
+        ).read_text(encoding="utf-8-sig"):
+            destination = resources / "ent-export"
+            asset("dump", "monoBehaviour", "EntTechData", destination)
+            shutil.copy2(
+                destination / "EntTechData.txt", resources / "EntTechData.txt"
+            )
+
+    # Evidence, PDA and resource exports are independent game reads;
+    # run them concurrently instead of five serial dotnet spawns.
+    _parallel_map(
+        lambda task: task(),
+        [evidence_task, pda_task, tech_data_task, ent_tech_task],
+        4,
+    )
+    enum = evidence / "TechType.cs"
+    craft = (evidence / "CraftData.cs").read_text(encoding="utf-8-sig")
+    base = (evidence / "Base.cs").read_text(encoding="utf-8-sig")
+    order = catalog_order(craft)
+    # The menu displays KnownTech Available/Locked entries, not every legacy
+    # entry still listed in CraftData. Retain every normal unlock route (without
+    # applying any particular player's progress), excluding unreachable leftovers.
+    from extract_encyclopedia_details import acquisition_routes
+
+    numeric_names = {
+        int(n): name
+        for name, n in re.findall(
+            r"^\s*(\w+)\s*=\s*(\d+)", enum.read_text(encoding="utf-8-sig"), re.M
+        )
+    }
+    unlocks = acquisition_routes(
+        (pda / "PDAData.txt").read_text(encoding="utf-8-sig"), numeric_names
+    )
     language = game / "StreamingAssets/SNUnmanagedData/LanguageFiles/English.json"
     lang = jsonc(language)
     recipes = recipes_from_game(
@@ -1577,9 +1634,6 @@ def _extract(args):
     if not order:
         raise ValueError("No normally obtainable Habitat Builder entries were found")
     existing = args.data
-    source_hash = hashlib.sha256(
-        (game / "Managed/Assembly-CSharp.dll").read_bytes()
-    ).hexdigest()
     reusable = (
         existing
         and (existing / "manifest.json").is_file()
