@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atlas — a companion app for Subnautica and Below Zero</title>
+<meta name="description" content="Atlas is an unofficial companion app for Subnautica and Below Zero: map, encyclopedia, crafting calculator and base planner, built from data imported out of your own game installation.">
+<link rel="icon" href="atlas-icon.png">
+<style>
+  :root {
+    --bg: #06202f;
+    --panel: #0a2a3a;
+    --panel-edge: #16405a;
+    --text: #dcebf2;
+    --muted: #93b4c4;
+    --accent: #35c4e8;
+    --accent-dark: #0e4a63;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 48px 20px 64px; }
+  header { text-align: center; margin-bottom: 32px; }
+  header img { width: 96px; height: 96px; }
+  h1 { margin: 12px 0 4px; font-size: 2.4rem; font-weight: 650; letter-spacing: .01em; }
+  .tagline { margin: 0; color: var(--muted); font-size: 1.1rem; }
+  h2 { margin: 44px 0 14px; font-size: 1.35rem; font-weight: 620; }
+  p { margin: 0 0 14px; }
+  a { color: var(--accent); }
+  figure { margin: 0; }
+  figure img {
+    display: block; width: 100%; height: auto;
+    border: 1px solid var(--panel-edge); border-radius: 8px;
+  }
+  figcaption { color: var(--muted); font-size: .88rem; margin-top: 7px; }
+  .grid {
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    gap: 18px; margin-top: 22px;
+  }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .downloads {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px; margin: 18px 0 12px;
+  }
+  .downloads a {
+    display: block; text-align: center; text-decoration: none;
+    background: var(--accent-dark); color: var(--text);
+    border: 1px solid var(--panel-edge); border-radius: 8px;
+    padding: 14px 10px; font-weight: 600;
+  }
+  .downloads a:hover { background: #125a78; border-color: var(--accent); }
+  .downloads small { display: block; color: var(--muted); font-weight: 400; margin-top: 2px; }
+  ul.features { margin: 0; padding-left: 20px; }
+  ul.features li { margin-bottom: 7px; }
+  .note { color: var(--muted); font-size: .94rem; }
+  code {
+    background: var(--panel); border: 1px solid var(--panel-edge);
+    border-radius: 4px; padding: 1px 5px; font-size: .9em;
+  }
+  footer {
+    margin-top: 52px; padding-top: 18px;
+    border-top: 1px solid var(--panel-edge);
+    color: var(--muted); font-size: .92rem;
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="atlas-icon.png" alt="Atlas icon">
+    <h1>Atlas</h1>
+    <p class="tagline">An unofficial companion app for Subnautica and Below Zero.</p>
+  </header>
+
+  <p>Atlas is a map, encyclopedia, crafting calculator, base planner and a few
+  smaller tools, all built from data imported out of your own game installation.
+  No game content is included: you need to own and install the game, then let
+  Atlas import from it. Atlas reads your game and save files; it does not change
+  them.</p>
+
+  <p>Below Zero works for the 2D map, encyclopedia, crafting, base planning,
+  events and tools. Below Zero saves, the 3D map and map object renders are not
+  enabled yet.</p>
+
+  <div class="downloads">
+    <a href="https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-osx-arm64.zip">Download for macOS<small>Apple Silicon</small></a>
+    <a href="https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-osx-x64.zip">Download for macOS<small>Intel</small></a>
+    <a href="https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-win-x64.zip">Download for Windows<small>x64</small></a>
+    <a href="https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-linux-x64.zip">Download for Linux<small>x64</small></a>
+  </div>
+  <p class="note">Latest release. <a href="https://github.com/maddyy1312/atlas/releases">All releases, including betas and checksums</a>.</p>
+
+  <figure>
+    <img src="screenshots/map.jpg" alt="Atlas map coloured by biome, with data box locations shown and one selected">
+    <figcaption>The map, coloured by biome, with data boxes shown and one selected.</figcaption>
+  </figure>
+
+  <div class="grid">
+    <figure>
+      <img src="screenshots/map-aurora.jpg" alt="Atlas map with terrain textures and the Aurora wreck">
+      <figcaption>The same map with terrain textures and the Aurora.</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshots/encyclopedia.jpg" alt="Encyclopedia entry for the Reaper Leviathan with its statistics">
+      <figcaption>Encyclopedia entry for the Reaper Leviathan, with its stats.</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshots/crafting.jpg" alt="Crafting plan for the Neptune rocket broken down into raw materials">
+      <figcaption>Crafting plan for the Neptune rocket, down to raw materials.</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshots/base-planning.jpg" alt="A base being laid out in the 3D base planner">
+      <figcaption>Planning a base in 3D.</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshots/tools-progression.jpg" alt="Story progression in Tools, following the Sunbeam radio calls">
+      <figcaption>Story progression in Tools, following the Sunbeam calls.</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshots/events.jpg" alt="Events and radio screen showing a story event, its conditions and audio">
+      <figcaption>Events and radio, with conditions and imported audio.</figcaption>
+    </figure>
+  </div>
+
+  <h2>What's in it</h2>
+  <ul class="features">
+    <li><strong>Map</strong> — surface and cave layers, object search and overlays, your own markers, PNG export. Spawn markers show possible spawn slots, not guaranteed locations.</li>
+    <li><strong>Encyclopedia</strong> — PDA entries and images, item stats, unlock requirements.</li>
+    <li><strong>Crafting</strong> — pick items and quantities, get the raw materials and steps. Can subtract what a loaded save already has.</li>
+    <li><strong>Base Planning</strong> — lay out a base in 3D and check materials, structural integrity and power.</li>
+    <li><strong>Events</strong> — radio messages and story events, with imported audio. Spoilers.</li>
+    <li><strong>Tools</strong> — food and garden planning, completion tracking, base site comparison, story progression, renewables, reactor fuel.</li>
+    <li><strong>Saves</strong> — load a save to see progress, inventories and objects, or bring a saved base into the planner. Read-only.</li>
+  </ul>
+
+  <h2>Getting started</h2>
+  <p>Extract the whole ZIP and keep the files together. Open <strong>Atlas.app</strong>
+  (macOS), <strong>Atlas.exe</strong> (Windows) or <strong>Atlas</strong> (Linux), then point
+  Atlas at your installed game folder and choose what to import. A lower-detail
+  map imports much faster; you can add detail later. First setup needs internet,
+  disk space and time. After that, Atlas works offline.</p>
+  <p class="note">Atlas is not notarized by Apple, so macOS may refuse to open it.
+  If you downloaded it from here, move it to Applications and run
+  <code>xattr -dr com.apple.quarantine "/Applications/Atlas.app"</code>.
+  That only removes the quarantine flag from your copy; it does not sign the app.</p>
+
+  <footer>
+    <p>Source code, build instructions and documentation are on
+    <a href="https://github.com/maddyy1312/atlas">GitHub</a>.
+    Atlas is an unofficial fan-made tool and is not affiliated with Unknown Worlds.</p>
+  </footer>
+</main>
+</body>
+</html>
