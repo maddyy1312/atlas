@@ -1024,27 +1024,6 @@ def _extract(args):
     unlocks = acquisition_routes(
         (pda / "PDAData.txt").read_text(encoding="utf-8-sig"), numeric_names
     )
-    event_path = getattr(args, "events", None)
-    if event_path is None and args.data:
-        event_path = args.data / "events.json"
-    if below_zero and event_path and event_path.is_file():
-        events = json.loads(event_path.read_text(encoding="utf-8-sig"))
-        if events.get("game_id") != "below-zero" or events.get("story_version") != 2:
-            raise ValueError(
-                "Base Planning needs the selected Below Zero story dataset"
-            )
-        for event in events.get("events", []):
-            for grant in event.get("blueprint_unlocks", []):
-                unlocks.setdefault(grant["tech"], []).append(
-                    dict(
-                        method="Story blueprint unlock",
-                        description=event.get("id", ""),
-                        source=event.get("source", ""),
-                    )
-                )
-    order = [row for row in order if row[0] in unlocks]
-    if not order:
-        raise ValueError("No normally obtainable Habitat Builder entries were found")
     resources = work / "resources"
     resources.mkdir(exist_ok=True)
 
@@ -1082,71 +1061,6 @@ def _extract(args):
         resources / "TechData.txt", enum, evidence / "CraftData.cs", language
     )
     by_tech = {i["tech_type"]: i for i in recipes}
-    existing = args.data
-    source_hash = hashlib.sha256(
-        (game / "Managed/Assembly-CSharp.dll").read_bytes()
-    ).hexdigest()
-    reusable = (
-        existing
-        and (existing / "manifest.json").is_file()
-        and json.loads(
-            (existing / "manifest.json").read_text(encoding="utf-8-sig")
-        ).get("source_assembly_sha256")
-        == source_hash
-    )
-    prefabs = (
-        json.loads(
-            (existing / "encyclopedia-prefab-data.json").read_text(encoding="utf-8-sig")
-        )["by_tech"]
-        if reusable and (existing / "encyclopedia-prefab-data.json").is_file()
-        else {}
-    )
-    wanted = {t for t, _, _ in order}
-    # Import independently-owned icons: no dependency on the crafting tab's media.
-    icon_index = {}
-    if reusable and (existing / "crafting-icons.json").is_file():
-        icon_index = json.loads(
-            (existing / "crafting-icons.json").read_text(encoding="utf-8-sig")
-        )
-    icons = output / "base-planner-models/icons"
-    icons.mkdir(parents=True, exist_ok=True)
-    if not icon_index:
-        recipes_file = work / "builder-recipes.json"
-        recipes_file.write_text(
-            json.dumps([i for i in recipes if i["tech_type"] in wanted]),
-            encoding="utf-8",
-        )
-        config = work / "tools.json"
-        config.write_text(
-            json.dumps(
-                dict(assetstudio=str(args.assetstudio), dotnet=str(args.dotnet))
-            ),
-            encoding="utf-8",
-        )
-        run(
-            [
-                __import__("sys").executable,
-                Path(__file__).with_name("extract_crafting_icons.py"),
-                "--game",
-                game,
-                "--tool-config",
-                config,
-                "--recipes",
-                recipes_file,
-                "--output",
-                work / "icons",
-                "--work",
-                work / "icon-work",
-            ]
-        )
-        icon_index = {
-            i["tech_type"]: i["icon"]
-            for i in json.loads(recipes_file.read_text(encoding="utf-8-sig"))
-            if i.get("icon")
-        }
-        icon_root = work / "icons"
-    else:
-        icon_root = existing
     dimensions = cell_dimensions(base)
     size = [
         number(v)
@@ -1385,10 +1299,14 @@ def _extract(args):
             enum,
             database(game / "StreamingAssets/SNUnmanagedData/prefabs.db"),
         )
+        # Prepare bundles for the whole authored catalog: the unlock
+        # filter (and Below Zero story grants) is a published-input
+        # join below, and a superset universe keeps batch grouping
+        # stable whether or not this run waits.
         constructors = {
             tech: records
             for tech, records in mapping.items()
-            if tech in wanted | {"Battery", "PowerCell"}
+            if tech in {t for t, _, _ in order} | {"Battery", "PowerCell"}
         }
         construction_names = {
             record["prefab"]: prefab_dependencies(catalog, record["prefab"], deps)
@@ -1571,11 +1489,10 @@ def _extract(args):
                 }
         return components
 
-    jobs = (
-        [("model", key, path) for key, path in paths.items()]
-        + [("prefab", tech, records) for tech, records in constructors.items()]
-        + [("module", tech, path) for tech, path in module_paths.items()]
-    )
+    early_jobs = [("model", key, path) for key, path in paths.items()] + [
+        ("module", tech, path) for tech, path in module_paths.items()
+    ]
+    prefabs = {}
     job_counts = {"model": 0, "prefab": 0}
 
     def run_job(job):
@@ -1608,23 +1525,133 @@ def _extract(args):
             )
         print(json.dumps(event), flush=True)
 
-    results = _parallel_map(run_job, jobs, workers, job_progress)
-    for (kind, key, _payload), result in zip(jobs, results):
-        if kind == "model":
-            available, target, model_physics, reactor, components = result
-            if reactor is not None:
-                built_components[reactor] = components
-            if available:
-                model_paths[key] = target
-            if model_physics is not None:
-                generator_physics[str(target)] = model_physics
-        elif kind == "prefab":
-            doc, model_physics = result
-            if doc is not None:
-                prefabs[key] = doc
-                prefab_physics[key] = model_physics
-        else:
-            built_components[key] = result
+    def apply_results(jobs, results):
+        for (kind, key, _payload), result in zip(jobs, results):
+            if kind == "model":
+                available, target, model_physics, reactor, components = result
+                if reactor is not None:
+                    built_components[reactor] = components
+                if available:
+                    model_paths[key] = target
+                if model_physics is not None:
+                    generator_physics[str(target)] = model_physics
+            elif kind == "prefab":
+                doc, model_physics = result
+                if doc is not None:
+                    prefabs[key] = doc
+                    prefab_physics[key] = model_physics
+            else:
+                built_components[key] = result
+    # Generator models and reactor modules read only game files, so
+    # they run before the join; prefab statistics, icons and Below
+    # Zero story grants are published inputs the scheduler may still
+    # be producing alongside the map.
+    apply_results(
+        early_jobs, _parallel_map(run_job, early_jobs, workers, job_progress)
+    )
+    wait_file = getattr(args, "wait_file", None)
+    if wait_file is not None:
+        import time
+
+        while not wait_file.is_file():
+            time.sleep(0.2)
+    event_path = getattr(args, "events", None)
+    if event_path is None and args.data:
+        event_path = args.data / "events.json"
+    if below_zero and event_path and event_path.is_file():
+        events = json.loads(event_path.read_text(encoding="utf-8-sig"))
+        if events.get("game_id") != "below-zero" or events.get("story_version") != 2:
+            raise ValueError(
+                "Base Planning needs the selected Below Zero story dataset"
+            )
+        for event in events.get("events", []):
+            for grant in event.get("blueprint_unlocks", []):
+                unlocks.setdefault(grant["tech"], []).append(
+                    dict(
+                        method="Story blueprint unlock",
+                        description=event.get("id", ""),
+                        source=event.get("source", ""),
+                    )
+                )
+    order = [row for row in order if row[0] in unlocks]
+    if not order:
+        raise ValueError("No normally obtainable Habitat Builder entries were found")
+    existing = args.data
+    source_hash = hashlib.sha256(
+        (game / "Managed/Assembly-CSharp.dll").read_bytes()
+    ).hexdigest()
+    reusable = (
+        existing
+        and (existing / "manifest.json").is_file()
+        and json.loads(
+            (existing / "manifest.json").read_text(encoding="utf-8-sig")
+        ).get("source_assembly_sha256")
+        == source_hash
+    )
+    prefabs = (
+        json.loads(
+            (existing / "encyclopedia-prefab-data.json").read_text(encoding="utf-8-sig")
+        )["by_tech"]
+        if reusable and (existing / "encyclopedia-prefab-data.json").is_file()
+        else {}
+    )
+    wanted = {t for t, _, _ in order}
+    # Import independently-owned icons: no dependency on the crafting tab's media.
+    icon_index = {}
+    if reusable and (existing / "crafting-icons.json").is_file():
+        icon_index = json.loads(
+            (existing / "crafting-icons.json").read_text(encoding="utf-8-sig")
+        )
+    icons = output / "base-planner-models/icons"
+    icons.mkdir(parents=True, exist_ok=True)
+    if not icon_index:
+        recipes_file = work / "builder-recipes.json"
+        recipes_file.write_text(
+            json.dumps([i for i in recipes if i["tech_type"] in wanted]),
+            encoding="utf-8",
+        )
+        config = work / "tools.json"
+        config.write_text(
+            json.dumps(
+                dict(assetstudio=str(args.assetstudio), dotnet=str(args.dotnet))
+            ),
+            encoding="utf-8",
+        )
+        run(
+            [
+                __import__("sys").executable,
+                Path(__file__).with_name("extract_crafting_icons.py"),
+                "--game",
+                game,
+                "--tool-config",
+                config,
+                "--recipes",
+                recipes_file,
+                "--output",
+                work / "icons",
+                "--work",
+                work / "icon-work",
+            ]
+        )
+        icon_index = {
+            i["tech_type"]: i["icon"]
+            for i in json.loads(recipes_file.read_text(encoding="utf-8-sig"))
+            if i.get("icon")
+        }
+        icon_root = work / "icons"
+    else:
+        icon_root = existing
+    constructors = {
+        tech: records
+        for tech, records in constructors.items()
+        if tech in wanted | {"Battery", "PowerCell"}
+    }
+    prefab_jobs = [
+        ("prefab", tech, records) for tech, records in constructors.items()
+    ]
+    apply_results(
+        prefab_jobs, _parallel_map(run_job, prefab_jobs, workers, job_progress)
+    )
     pieces = []
     cell_physics = {}
     face_types = enumeration(base, "FaceType")
@@ -2319,6 +2346,7 @@ def main():
     p.add_argument("--events", type=Path)
     p.add_argument("--dotnet", default="dotnet")
     p.add_argument("--catalog-only", action="store_true")
+    p.add_argument("--wait-file", type=Path)
     extract(p.parse_args())
 
 

@@ -2816,6 +2816,13 @@ class Importer:
             "recipes.json",
             "metadata.json",
         ),
+        "base-planner": (
+            "encyclopedia-prefab-data.json",
+            "crafting-icons.json",
+            "crafting-icons",
+            "manifest.json",
+            "events.json",
+        ),
     }
 
     # Catalog prerequisites that must be present after a join. Other
@@ -2844,7 +2851,11 @@ class Importer:
         with self.__dict__.setdefault("_publish_lock", threading.Lock()):
             for name in self._JOIN_SEEDS.get(join, ()):
                 source = self.output / name
-                if source.is_file():
+                if source.is_dir():
+                    shutil.copytree(
+                        source, self.build / "data" / name, dirs_exist_ok=True
+                    )
+                elif source.is_file():
                     sections.copy_file(source, self.build / "data" / name)
         for name in self._JOIN_REQUIRED.get(join, ()):
             if not (self.build / "data" / name).is_file():
@@ -3727,9 +3738,10 @@ class Importer:
         tech-info (map), recipes and events. Planning dumps are
         game-only; its extract joins on overlay-sites (map) and
         events. Field-guide joins on encyclopedia prefab data,
-        planning, recipes and metadata. Base-planner reads published
-        encyclopedia prefab data and crafting icons (and Below Zero
-        events), so it starts after those publish. Base/object models
+        planning, recipes and metadata. Base-planner bundle preparation
+        and generator models are game-only and start with the map; it
+        joins on encyclopedia prefab data, crafting icons and Below
+        Zero events before prefab/assembly work. Base/object models
         read published metadata/objects/catalog, so they start after
         the map. Unselected dependencies fall back to the previously
         published dataset, exactly as the serial order did.
@@ -3825,6 +3837,26 @@ class Importer:
                     ),
                 )
             )
+        if "base-planner" in present:
+            # Longest tail section: submit early so it wins a pool slot
+            # and hides bundle preparation behind terrain.
+            nodes.append(
+                (
+                    "base-planner",
+                    [],
+                    {
+                        "base-planner": deps(
+                            "encyclopedia", events_key, "crafting"
+                        )
+                    },
+                    addon(
+                        "base-planner",
+                        supplied_by=deps(
+                            "encyclopedia", events_key, "crafting"
+                        ),
+                    ),
+                )
+            )
         if "aurora-models" in present:
             nodes.append(("aurora-models", [], {}, addon("aurora-models")))
         if "planning" in present:
@@ -3859,20 +3891,6 @@ class Importer:
         for key in ("base-models", "object-models"):
             if key in present:
                 nodes.append((key, ["map"], {}, addon(key, supplied_by=("map",))))
-        if "base-planner" in present:
-            nodes.append(
-                (
-                    "base-planner",
-                    deps("encyclopedia", events_key, "crafting"),
-                    {},
-                    addon(
-                        "base-planner",
-                        supplied_by=deps(
-                            "encyclopedia", events_key, "crafting"
-                        ),
-                    ),
-                )
-            )
         return nodes
 
     def execute_setup(self, identities, addons, textures=None):
@@ -4437,33 +4455,74 @@ class Importer:
 
     def base_planner(self):
         self.step("Reading Habitat Builder catalog, rules and models")
-        self.tool(
-            "extract_base_planner.py",
-            "--game",
-            self.game,
-            "--data",
-            self.output,
-            "--output",
-            self.build / "data",
-            "--work",
-            self.build / "work/base-planner",
-            "--assetstudio",
-            self.args.assetstudio,
-            "--dotnet",
-            self.args.dotnet,
-            "--schema-probe",
-            self.args.schema_probe or HERE / "SchemaProbe/published/SchemaProbe.dll",
-            *(
-                [
-                    "--events",
-                    self.build / "data/events.json"
-                    if (self.build / "data/events.json").is_file()
-                    else self.output / "events.json",
-                ]
-                if getattr(self, "identity", "subnautica") == "below-zero"
-                else []
-            ),
-        )
+        local = self.__dict__.setdefault("_local", threading.local())
+        wait = getattr(local, "wait_for", None)
+        waiter = None
+        wait_error = []
+        extra = []
+        data = self.output
+        if wait is not None:
+            # Scheduled setup: the tool does its game-only bundle and
+            # generator work first, then blocks on the wait file while
+            # this thread joins on encyclopedia/crafting/events and
+            # seeds their published outputs into the isolated build.
+            data = self.build / "data"
+            wait_file = self.build / "work/base-planner.join"
+            wait_file.parent.mkdir(parents=True, exist_ok=True)
+            wait_file.unlink(missing_ok=True)
+            build = self.build
+            log = self.log
+
+            def join():
+                local.build = build
+                local.log = log
+                local.wait_for = wait
+                try:
+                    self._await_dependencies("base-planner")
+                except BaseException as error:  # noqa: BLE001 - re-raised below
+                    wait_error.append(error)
+                finally:
+                    wait_file.touch()
+
+            waiter = threading.Thread(target=join, daemon=True)
+            waiter.start()
+            extra = ["--wait-file", wait_file]
+        try:
+            self.tool(
+                "extract_base_planner.py",
+                "--game",
+                self.game,
+                "--data",
+                data,
+                "--output",
+                self.build / "data",
+                "--work",
+                self.build / "work/base-planner",
+                "--assetstudio",
+                self.args.assetstudio,
+                "--dotnet",
+                self.args.dotnet,
+                "--schema-probe",
+                self.args.schema_probe
+                or HERE / "SchemaProbe/published/SchemaProbe.dll",
+                *extra,
+                *(
+                    [
+                        "--events",
+                        self.build / "data/events.json"
+                        if wait is not None
+                        or (self.build / "data/events.json").is_file()
+                        else self.output / "events.json",
+                    ]
+                    if getattr(self, "identity", "subnautica") == "below-zero"
+                    else []
+                ),
+            )
+        finally:
+            if waiter is not None:
+                waiter.join()
+        if wait_error:
+            raise wait_error[0]
 
     def base_models(self):
         self.step("Importing placed Alien and Degasi base models")

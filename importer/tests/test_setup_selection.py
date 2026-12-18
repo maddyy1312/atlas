@@ -202,6 +202,10 @@ class SetupDagDependencies(unittest.TestCase):
                 if key == "field-guide" and wait:
                     wait("field-guide")
                     record("join:field-guide")
+                if key == "base-planner" and wait:
+                    record("early:base-planner")
+                    wait("base-planner")
+                    record("join:base-planner")
                 record("end:" + key)
 
             worker.execute_addon = addon
@@ -219,9 +223,11 @@ class SetupDagDependencies(unittest.TestCase):
             self.assertLess(order["end:events"], order["join:planning"])
             for dep in ("encyclopedia", "planning", "crafting", "map"):
                 self.assertLess(order["end:" + dep], order["join:field-guide"])
-            # Base-planner starts only after encyclopedia/events/recipes.
+            # Base-planner game-only work starts alongside the map; its
+            # join waits for encyclopedia/events/recipes to publish.
+            self.assertLess(order["early:base-planner"], order["end:encyclopedia"])
             for dep in ("encyclopedia", "events", "crafting"):
-                self.assertLess(order["end:" + dep], order["start:base-planner"])
+                self.assertLess(order["end:" + dep], order["join:base-planner"])
 
     def test_dag_failure_aborts_and_dependents_never_start(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -232,6 +238,9 @@ class SetupDagDependencies(unittest.TestCase):
                 started.append(key)
                 if key == "crafting":
                     raise ValueError("recipes boom")
+                wait = kwargs.get("wait_for")
+                if key == "base-planner" and wait:
+                    wait("base-planner")
 
             worker.execute_addon = addon
             with patch("import_game.emit"):
@@ -239,7 +248,9 @@ class SetupDagDependencies(unittest.TestCase):
                     worker.execute_setup(
                         "mini2-2m", "crafting,base-planner", "mini2-2m"
                     )
-            self.assertNotIn("base-planner", started)
+            # Base-planner may start its game-only work, but its join
+            # must not complete past the failed dependency.
+            self.assertIn("base-planner", started)
 
 
 class ProfileIsolationTests(unittest.TestCase):
