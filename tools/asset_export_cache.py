@@ -71,8 +71,40 @@ def managed_fingerprint(managed):
     return _stat_fingerprint(assembly) if assembly.is_file() else []
 
 
+def _key_options(options):
+    """Options as they affect the exported files, for cache keying.
+
+    ``-r``/``--overwrite-existing`` only matters when writing into a
+    non-empty folder; cache production always starts from a fresh
+    temporary folder and materialisation replaces the destination, so
+    it cannot change the result -- yet encyclopedia prefab dumps pass
+    it and the otherwise identical overlay/ion/drillable/world-feature
+    dumps do not, which split one export into two cache entries.
+    ``--max-export-tasks`` is parallelism only (the batched path
+    already stores its ``--max-export-tasks 2`` output under the
+    caller's key on the same assumption).
+    """
+    result = []
+    skip = False
+    for option in options:
+        if skip:
+            skip = False
+        elif option in ("-r", "--overwrite-existing"):
+            continue
+        elif option == "--max-export-tasks":
+            skip = True
+        else:
+            result.append(option)
+    return result
+
+
 def cache_key(source, options, extra=()):
-    payload = [VERSION, _stat_fingerprint(source), list(options), list(extra)]
+    payload = [
+        VERSION,
+        _stat_fingerprint(source),
+        _key_options([str(o) for o in options]),
+        list(extra),
+    ]
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest()[:32]
 
 
@@ -355,16 +387,34 @@ class ExportCache:
                         "batched export salvaged no bundles; "
                         "disabling batching for this process"
                     )
-        for job in failed:
+        # Per-bundle fallback in parallel up to the worker bound: a
+        # single-chunk caller (ion pedestals, drillables) otherwise
+        # serialises every fallback process.  Cap each process's own
+        # export tasks so parallel processes do not oversubscribe the
+        # machine (AssetStudio defaults to one task per core); the cap
+        # is excluded from the cache key, so the entry stays shared
+        # with the canonical options.  The importer passes workers=1
+        # for its progress/cancel runner and keeps sequential,
+        # uncapped exports.
+        def fallback(job):
+            options = job["options"]
+            if self.workers > 1:
+                options = [*options, "--max-export-tasks", "2"]
             self.export(
-                job["source"],
-                job["destination"],
-                job["options"],
-                log=job.get("log"),
+                job["source"], job["destination"], options, log=job.get("log")
             )
-            source = _single_source(job["destination"])
+            return job["destination"], _single_source(job["destination"])
+
+        if len(failed) > 1 and self.workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=self.workers
+            ) as pool:
+                results = list(pool.map(fallback, failed))
+        else:
+            results = [fallback(job) for job in failed]
+        for destination, source in results:
             if source:
-                identified[job["destination"]] = source
+                identified[destination] = source
         return identified
 
     def _export_batched(self, chunk, options):

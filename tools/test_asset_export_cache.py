@@ -195,6 +195,26 @@ class ExportCacheTests(unittest.TestCase):
                 any("3 hit(s), 0 miss(es)" in m for m in messages), messages
             )
 
+    def test_overwrite_and_task_cap_do_not_split_cache_entries(self):
+        # Encyclopedia dumps pass -r, overlay/ion/drillable dumps do
+        # not; the exports are identical and must share one entry.
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            calls = []
+            bundles, cache = self.make(root, calls)
+            source = bundles / "alpha.prefab_abc.bundle"
+            base = ["-m", "dump", "--load-all", "-g", "none", "-f", "pathID"]
+            cache.export(source, root / "one", [*base, "-r"])
+            cache.export(source, root / "two", base)
+            cache.export(
+                source, root / "three", [*base, "--max-export-tasks", "2"]
+            )
+            self.assertEqual(len(calls), 1)
+            for folder in ["one", "two", "three"]:
+                self.assertEqual(
+                    (root / folder / "1.txt").read_text(), "dump of alpha"
+                )
+
     def test_corrupt_cache_entry_is_reexported(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
