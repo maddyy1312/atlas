@@ -67,12 +67,12 @@ Below Zero works for the 2D map, encyclopedia, crafting, base planning, events a
 
 | Platform | Download |
 | --- | --- |
-| macOS, Apple Silicon | [Atlas-osx-arm64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-osx-arm64.zip) |
-| macOS, Intel | [Atlas-osx-x64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-osx-x64.zip) |
-| Windows, x64 | [Atlas-win-x64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-win-x64.zip) |
-| Linux, x64 | [Atlas-linux-x64.zip](https://github.com/maddyy1312/atlas/releases/latest/download/Atlas-linux-x64.zip) |
+| macOS, Apple Silicon | [Atlas-osx-arm64.zip](https://github.com/testingstuffnallat/atlas/releases/latest/download/Atlas-osx-arm64.zip) |
+| macOS, Intel | [Atlas-osx-x64.zip](https://github.com/testingstuffnallat/atlas/releases/latest/download/Atlas-osx-x64.zip) |
+| Windows, x64 | [Atlas-win-x64.zip](https://github.com/testingstuffnallat/atlas/releases/latest/download/Atlas-win-x64.zip) |
+| Linux, x64 | [Atlas-linux-x64.zip](https://github.com/testingstuffnallat/atlas/releases/latest/download/Atlas-linux-x64.zip) |
 
-[All releases, including betas and checksums](https://github.com/maddyy1312/atlas/releases)
+[All releases, including betas and checksums](https://github.com/testingstuffnallat/atlas/releases)
 
 1. Extract the whole ZIP and keep the files together. Open **Atlas.app** (macOS), **Atlas.exe** (Windows) or **Atlas** (Linux).
 2. Point Atlas at your installed game folder. On macOS, select the whole **Subnautica.app** or **SubnauticaZero.app**, especially for audio import.

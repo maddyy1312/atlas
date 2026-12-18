@@ -39,7 +39,7 @@ The generated audit and included licenses describe the package contents. Review 
 ## Public download page
 
 The application repository remains private. The separate public
-`maddyy1312/atlas-downloads` repository contains only the user-facing README and
+`testingstuffnallat/atlas-downloads` repository contains only the user-facing README and
 release downloads. Keep its README synchronized with
 `distribution/PUBLIC_README.md`; binary packages use that same README.
 

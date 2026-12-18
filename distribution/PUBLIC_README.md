@@ -18,12 +18,12 @@ Choose a download for your computer:
 
 | Platform | Download |
 |---|---|
-| macOS — Apple Silicon (M1 and newer) | [Download](https://github.com/maddyy1312/atlas-downloads/releases/latest/download/Atlas-osx-arm64.zip) |
-| macOS — Intel | [Download](https://github.com/maddyy1312/atlas-downloads/releases/latest/download/Atlas-osx-x64.zip) |
-| Windows — x64 | [Download](https://github.com/maddyy1312/atlas-downloads/releases/latest/download/Atlas-win-x64.zip) |
-| Linux — x64 | [Download](https://github.com/maddyy1312/atlas-downloads/releases/latest/download/Atlas-linux-x64.zip) |
+| macOS — Apple Silicon (M1 and newer) | [Download](https://github.com/testingstuffnallat/atlas-downloads/releases/latest/download/Atlas-osx-arm64.zip) |
+| macOS — Intel | [Download](https://github.com/testingstuffnallat/atlas-downloads/releases/latest/download/Atlas-osx-x64.zip) |
+| Windows — x64 | [Download](https://github.com/testingstuffnallat/atlas-downloads/releases/latest/download/Atlas-win-x64.zip) |
+| Linux — x64 | [Download](https://github.com/testingstuffnallat/atlas-downloads/releases/latest/download/Atlas-linux-x64.zip) |
 
-[All releases and checksums](https://github.com/maddyy1312/atlas-downloads/releases)
+[All releases and checksums](https://github.com/testingstuffnallat/atlas-downloads/releases)
 
 1. Download the ZIP for your computer.
 2. Extract the entire ZIP. Open **Atlas.app** on macOS, **Atlas.exe** on Windows, or **Atlas** on Linux. Keep the application and its accompanying files together.
@@ -70,14 +70,14 @@ Screenshots show locally imported game data. Game assets are not included in the
 
 <table style="table-layout: fixed; width: 100%;">
 <tr>
-<td width="33%" align="center"><strong>Interactive Map</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/map-biomes.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/map-biomes.png" alt="Interactive Map" width="100%"></a></td>
-<td width="33%" align="center"><strong>Terrain textures</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/map-terrain.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/map-terrain.png" alt="Terrain textures" width="100%"></a></td>
-<td width="33%" align="center"><strong>Detailed Encyclopedia</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/encyclopedia.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/encyclopedia.png" alt="Detailed Encyclopedia" width="100%"></a></td>
+<td width="33%" align="center"><strong>Interactive Map</strong><br><a href="https://testingstuffnallat.github.io/atlas-downloads/screenshots/map-biomes.png"><img src="https://testingstuffnallat.github.io/atlas-downloads/screenshots/map-biomes.png" alt="Interactive Map" width="100%"></a></td>
+<td width="33%" align="center"><strong>Terrain textures</strong><br><a href="https://testingstuffnallat.github.io/atlas-downloads/screenshots/map-terrain.png"><img src="https://testingstuffnallat.github.io/atlas-downloads/screenshots/map-terrain.png" alt="Terrain textures" width="100%"></a></td>
+<td width="33%" align="center"><strong>Detailed Encyclopedia</strong><br><a href="https://testingstuffnallat.github.io/atlas-downloads/screenshots/encyclopedia.png"><img src="https://testingstuffnallat.github.io/atlas-downloads/screenshots/encyclopedia.png" alt="Detailed Encyclopedia" width="100%"></a></td>
 </tr>
 <tr>
-<td width="33%" align="center"><strong>Base Planning</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/base-planning.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/base-planning.png" alt="Base Planning" width="100%"></a></td>
-<td width="33%" align="center"><strong>Materials and Crafting</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/crafting.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/crafting.png" alt="Materials and Crafting" width="100%"></a></td>
-<td width="33%" align="center"><strong>Events and Radio</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/events-radio.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/events-radio.png" alt="Events and Radio" width="100%"></a></td>
+<td width="33%" align="center"><strong>Base Planning</strong><br><a href="https://testingstuffnallat.github.io/atlas-downloads/screenshots/base-planning.png"><img src="https://testingstuffnallat.github.io/atlas-downloads/screenshots/base-planning.png" alt="Base Planning" width="100%"></a></td>
+<td width="33%" align="center"><strong>Materials and Crafting</strong><br><a href="https://testingstuffnallat.github.io/atlas-downloads/screenshots/crafting.png"><img src="https://testingstuffnallat.github.io/atlas-downloads/screenshots/crafting.png" alt="Materials and Crafting" width="100%"></a></td>
+<td width="33%" align="center"><strong>Events and Radio</strong><br><a href="https://testingstuffnallat.github.io/atlas-downloads/screenshots/events-radio.png"><img src="https://testingstuffnallat.github.io/atlas-downloads/screenshots/events-radio.png" alt="Events and Radio" width="100%"></a></td>
 </tr>
 </table>
 
