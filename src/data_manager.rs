@@ -303,7 +303,8 @@ impl Manager {
         let row_height = crate::ui_polish::row_height(ui);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            crate::ui_polish::left_label(ui, label_width, label).on_hover_text(label);
+            crate::ui_polish::left_label(ui, label_width, egui::RichText::new(label))
+                .on_hover_text(label);
             ui.vertical(|ui| {
                 ui.set_width(status_width);
                 ui.add(egui::Label::new(egui::RichText::new(&status).weak()).truncate())

@@ -239,24 +239,13 @@ pub fn empty_detail_state(ui: &mut egui::Ui, message: &str) {
 /// A truncating label in a fixed-width slot, left-aligned. Plain
 /// `add_sized` centres a short label in its slot, which made rows in
 /// Completion and Import data look centre-aligned.
-pub fn left_label(
-    ui: &mut egui::Ui,
-    width: f32,
-    text: impl Into<egui::WidgetText>,
-) -> egui::Response {
-    ui.allocate_ui_with_layout(
+pub fn left_label(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width.max(0.0), row_height(ui)),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(
-                egui::Label::new(text)
-                    .truncate()
-                    .halign(egui::Align::Min)
-                    .sense(egui::Sense::click()),
-            )
-        },
-    )
-    .inner
+        egui::Sense::click(),
+    );
+    paint_truncated(ui, rect, text, false);
+    response
 }
 
 /// Measured width of a normal button showing `text` (never wraps).
@@ -327,7 +316,7 @@ pub fn labelled_path_field(
     path: &mut String,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        left_label(ui, label_width, label);
+        left_label(ui, label_width, RichText::new(label));
         path_field(ui, path, 0.0, None)
     })
     .inner
@@ -1257,7 +1246,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    left_label(ui, 600., "Alien Eggs");
+                    left_label(ui, 600., RichText::new("Alien Eggs"));
                 });
             },
         );

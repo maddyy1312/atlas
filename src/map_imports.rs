@@ -204,15 +204,14 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                 .expect("Catalogue row");
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                crate::ui_polish::left_label(ui, source_width, &status.label).on_hover_text(
-                    format!(
+                crate::ui_polish::left_label(ui, source_width, egui::RichText::new(&status.label))
+                    .on_hover_text(format!(
                         "Mesh spacing: {}/{} m ({:.6} m). Height grid: {} m.",
                         option.detail_numerator,
                         option.detail_denominator,
                         option.cell_metres,
                         4096 / option.raster_resolution
-                    ),
-                );
+                    ));
                 for (part, ready, enabled) in [
                     ("mesh", status.mesh_ready, core_ready),
                     (
