@@ -14,11 +14,15 @@ def fake_assetstudio(calls, ambiguous=False, layout=None):
     """Simulate AssetStudio dump output for single and staged-folder loads.
 
     ``layout`` reproduces batched-export shapes seen from real
-    AssetStudio: "missing-file" (a listed asset AssetStudio failed to
-    read, so no file is exported for it, in batch and single alike),
-    "unmapped" (one source whose container names no batch job),
-    "shared-source" (a second serialized source claiming the same
-    prefab), and "no-list" (no assets.xml at all in the batch).
+    AssetStudio: the default is the real ``-g fileName`` grouping,
+    ``<bundle file name>_export/<CAB-source>/...`` (assuming a flat
+    ``<CAB-source>/...`` folder made every real batch salvage nothing
+    and fall back to one process per bundle); "flat-source" is that
+    flat shape, "missing-file" a listed asset AssetStudio failed to
+    read (no file exported for it, in batch and single alike),
+    "unmapped" one source whose container names no batch job,
+    "shared-source" a second serialized source claiming the same
+    prefab, and "no-list" no assets.xml at all in the batch.
     """
 
     def runner(command):
@@ -33,7 +37,12 @@ def fake_assetstudio(calls, ambiguous=False, layout=None):
         for bundle in bundles:
             stem = bundle.name.split(".prefab_")[0]
             source_name = "CAB-" + stem
-            folder = destination / source_name if source.is_dir() else destination
+            if not source.is_dir():
+                folder = destination
+            elif layout == "flat-source":
+                folder = destination / source_name
+            else:
+                folder = destination / (bundle.name + "_export") / source_name
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "1.txt").write_text("dump of " + stem, encoding="utf-8")
             container = "" if ambiguous else f"assets/{stem}.prefab"
@@ -61,7 +70,11 @@ def fake_assetstudio(calls, ambiguous=False, layout=None):
                 ]:
                     ET.SubElement(entry, tag).text = value
             if layout == "shared-source" and source.is_dir() and stem == "alpha":
-                shared = destination / (source_name + ".sharedAssets")
+                shared = (
+                    destination
+                    / (bundle.name + "_export")
+                    / (source_name + ".sharedAssets")
+                )
                 shared.mkdir(parents=True, exist_ok=True)
                 (shared / "9.txt").write_text("shared", encoding="utf-8")
                 entry = ET.SubElement(root, "Asset")
@@ -244,6 +257,15 @@ class BatchSplitSalvageTests(unittest.TestCase):
                 (root / "work" / stem / "1.txt").read_text(), "dump of " + stem
             )
         self.assertTrue(any("two sources claim" in m for m in messages), messages)
+
+    def test_flat_source_folder_layout_also_splits(self):
+        root, calls, messages, cache = self.run_layout("flat-source")
+        self.assertEqual(len(calls), 1)
+        for stem in ["alpha", "beta", "gamma"]:
+            self.assertEqual(
+                (root / "work" / stem / "1.txt").read_text(),
+                "dump of " + stem,
+            )
 
     def test_missing_asset_list_falls_back_and_disables_batching(self):
         root, calls, messages, cache = self.run_layout("no-list")

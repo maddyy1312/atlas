@@ -12,6 +12,12 @@ the orchestrator re-exported the same large bundles (main scene,
 * ``ExportCache.export_many`` -- many same-option bundle exports in a few
   batched AssetStudio processes (staged hard links, ``-g fileName``), split
   back into the exact per-bundle directory layout consumers already expect.
+  With ``-g fileName`` AssetStudio groups by the *input file* name, so a
+  batched dump lands in ``<bundle file name>_export/<CAB-source>/...``
+  (the same layout ``model_bundle_cache`` and ``base_planner_skin``
+  consume), not directly in ``<CAB-source>/...``; assuming the latter
+  made every batch salvage nothing and silently fall back to one
+  process per bundle.
 
 Correctness rules: a batched result is only used for a job when it maps to
 exactly one serialized source (identified by the prefab container recorded in
@@ -427,6 +433,44 @@ def _single_source(folder):
     return sources.pop() if len(sources) == 1 else None
 
 
+def _source_folder(produced, job, source):
+    """Locate one serialized source's folder in a batched export.
+
+    AssetStudio's ``-g fileName`` grouping writes
+    ``<input file name>_export/<source>/...``.  Accept that, the flat
+    ``<source>/...`` and ``<source>_export/...`` shapes, and finally any
+    single directory named exactly ``source`` below the output (a
+    CAB-named directory identifies its source unambiguously; more than
+    one match is not trusted).  Returns None when nothing matches.
+    """
+    candidates = [
+        produced / (job["source"].name + "_export") / source,
+        produced / source,
+        produced / (source + "_export"),
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    matches = []
+    for folder, subdirs, _files in os.walk(produced):
+        if source in subdirs:
+            matches.append(Path(folder) / source)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _layout_summary(produced):
+    """Bounded top-level listing, so a layout change is diagnosable
+    from the import log alone instead of a bare 'folder missing'."""
+    try:
+        names = sorted(p.name for p in produced.iterdir())
+    except OSError:
+        return "unreadable output folder"
+    shown = ", ".join(names[:8])
+    if len(names) > 8:
+        shown += f", ... ({len(names)} entries)"
+    return shown or "empty output folder"
+
+
 def _split_batch(produced, chunk):
     """Split one batched export into per-bundle folders.
 
@@ -506,14 +550,18 @@ def _split_batch(produced, chunk):
             failures.append((job, reason))
             continue
         source = claimed[stem]
-        exported = produced / source
+        exported = _source_folder(produced, job, source)
         entries = by_source[source]
         if job.get("filter_ids"):
             wanted = set(job["filter_ids"])
             entries = [e for e in entries if e.findtext("PathID") in wanted]
-        if not exported.is_dir():
+        if exported is None:
             failures.append(
-                (job, f"export folder for source {source} is missing")
+                (
+                    job,
+                    f"export folder for source {source} is missing"
+                    f" (batched output contains: {_layout_summary(produced)})",
+                )
             )
             continue
         folder = produced.parent / (".split-" + uuid.uuid4().hex)
