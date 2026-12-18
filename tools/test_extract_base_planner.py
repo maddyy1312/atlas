@@ -8,6 +8,9 @@ path rather than a hand-written expectation.
 
 import json
 import os
+import struct
+import threading
+import time
 import sys
 import tempfile
 import unittest
@@ -152,6 +155,161 @@ class IndexCacheTests(unittest.TestCase):
                 (folder / "asset-index.json").write_text(json.dumps(rows))
                 self.assertEqual(len(planner.index(folder)), 2)
                 self.assertEqual(len(calls), 2)
+
+
+class ParallelMapTests(unittest.TestCase):
+    def test_results_and_progress_are_deterministic_under_parallelism(self):
+        def work(item):
+            time.sleep(0.02 * (8 - item))
+            return item * item
+
+        for workers in (1, 4):
+            progress = []
+            results = planner._parallel_map(
+                work,
+                range(8),
+                workers,
+                lambda done, item, result, error: progress.append(done),
+            )
+            self.assertEqual(results, [item * item for item in range(8)])
+            self.assertEqual(progress, list(range(1, 9)))
+
+    def test_earliest_input_error_wins(self):
+        def work(item):
+            if item in (2, 5):
+                raise ValueError(item)
+            time.sleep(0.01)
+            return item
+
+        with self.assertRaises(ValueError) as caught:
+            planner._parallel_map(work, range(8), 4)
+        self.assertEqual(caught.exception.args, (2,))
+
+    def test_worker_count_env_override(self):
+        with patch.dict(os.environ, {"ATLAS_BASE_PLANNER_WORKERS": "3"}):
+            self.assertEqual(planner._worker_count(), 3)
+        with patch.dict(os.environ, {"ATLAS_BASE_PLANNER_WORKERS": "99"}):
+            self.assertEqual(planner._worker_count(), 8)
+        with patch.dict(os.environ, {"ATLAS_BASE_PLANNER_WORKERS": "bogus"}):
+            self.assertTrue(1 <= planner._worker_count() <= 4)
+
+
+def skin_folder(root, bones):
+    dump = root / "batch/dump/CAB-a"
+    dump.mkdir(parents=True)
+    renderer = dump / "7.txt"
+    renderer.write_text(json.dumps({"m_Bones": bones}))
+    folder = root / "view"
+    folder.mkdir()
+    rows = [[7, "Skin", "SkinnedMeshRenderer", "CAB-a", str(renderer)]]
+    (folder / "asset-index.json").write_text(json.dumps(rows))
+    return folder
+
+
+class SkinWrapperTests(unittest.TestCase):
+    def test_rigid_models_skip_the_skin_implementation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = skin_folder(Path(temporary), bones=[1])
+            with patch.object(
+                planner, "_prepare_skin", side_effect=AssertionError("called")
+            ):
+                self.assertEqual(
+                    planner.prepare_skin(None, folder, (1, "CAB-a")), {}
+                )
+
+    def test_same_bundle_skin_creation_is_serialised(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = skin_folder(Path(temporary), bones=[])
+            active = []
+            peak = []
+
+            def impl(args, folder, root, links=None):
+                active.append(1)
+                peak.append(len(active))
+                time.sleep(0.03)
+                active.pop()
+                return {"7": []}
+
+            with patch.object(planner, "_prepare_skin", impl):
+                threads = [
+                    threading.Thread(
+                        target=planner.prepare_skin,
+                        args=(None, folder, (1, "CAB-a")),
+                    )
+                    for _ in range(4)
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            self.assertEqual(max(peak), 1)
+
+    def test_different_bundles_prepare_skin_in_parallel(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folders = [skin_folder(root / name, bones=[]) for name in ("a", "b")]
+            barrier = threading.Barrier(2)
+
+            def impl(args, folder, root_override, links=None):
+                barrier.wait(timeout=5)
+                return {}
+
+            with patch.object(planner, "_prepare_skin", impl):
+                threads = [
+                    threading.Thread(
+                        target=planner.prepare_skin,
+                        args=(None, folder, (1, "CAB-a")),
+                    )
+                    for folder in folders
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=10)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+
+
+class MeshCacheTests(unittest.TestCase):
+    def write_mesh(self, path):
+        points = [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1]
+        path.write_bytes(
+            b"ATLAS3D1"
+            + struct.pack("<II6f", 3, 3, 0, 0, 0, 1, 1, 0)
+            + struct.pack("<18f", *points)
+            + struct.pack("<3I", 0, 1, 2)
+        )
+
+    def test_read_mesh_returns_mutation_isolated_copies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "part.bin"
+            self.write_mesh(path)
+            first, _faces = planner.read_mesh(path)
+            first[0, 0] = 99
+            second, _faces = planner.read_mesh(path)
+            self.assertEqual(second[0, 0], 0)
+
+    def test_concurrent_combine_to_same_path_is_not_corrupted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            part = root / "part.bin"
+            self.write_mesh(part)
+            output = root / "combined.bin"
+            bounds = []
+            threads = [
+                threading.Thread(
+                    target=lambda: bounds.append(
+                        planner.combine([(part, [0, 0, 0], 0)], output)
+                    )
+                )
+                for _ in range(4)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(bounds, [[0.0, 0.0, 0.0, 1.0, 1.0, 0.0]] * 4)
+            points, faces = planner.read_mesh(output)
+            self.assertEqual((len(points), len(faces)), (3, 3))
 
 
 if __name__ == "__main__":

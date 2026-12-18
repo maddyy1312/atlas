@@ -265,7 +265,109 @@ def _source_links(rows, document):
     return result
 
 
-prepare_skin = _prepare_skin
+def _worker_count():
+    """Model/assembly threads; ATLAS_BASE_PLANNER_WORKERS overrides for A/B."""
+    raw = os.environ.get("ATLAS_BASE_PLANNER_WORKERS")
+    if raw:
+        try:
+            return max(1, min(8, int(raw)))
+        except ValueError:
+            pass
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def _parallel_map(fn, items, workers, progress=None):
+    """Map fn over items on a thread pool, preserving input order.
+
+    The model loops are file/JSON/subprocess bound, so threads overlap
+    the Windows per-file penalty without pickling views to processes.
+    Results are returned (and applied by callers) in input order however
+    they finish, keeping output byte-identical to the serial loops.
+    progress(completed, item, result, error) runs on the calling thread.
+    On failure, pending items are cancelled and the earliest input
+    item's error is raised.
+    """
+    items = list(items)
+    if workers <= 1 or len(items) <= 1:
+        results = []
+        for completed, item in enumerate(items, 1):
+            try:
+                result = fn(item)
+            except BaseException as error:
+                if progress:
+                    progress(completed, item, None, error)
+                raise
+            results.append(result)
+            if progress:
+                progress(completed, item, result, None)
+        return results
+    results = [None] * len(items)
+    errors = {}
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(workers, len(items))
+    ) as pool:
+        futures = {pool.submit(fn, item): i for i, item in enumerate(items)}
+        completed = 0
+        for future in concurrent.futures.as_completed(futures):
+            i = futures[future]
+            if future.cancelled():
+                continue
+            completed += 1
+            try:
+                results[i] = future.result()
+            except BaseException as error:
+                errors[i] = error
+                for pending in futures:
+                    pending.cancel()
+                if progress:
+                    progress(completed, items[i], None, error)
+            else:
+                if progress:
+                    progress(completed, items[i], results[i], None)
+    if errors:
+        raise errors[min(errors)]
+    return results
+
+
+_skin_locks = {}
+_skin_locks_guard = threading.Lock()
+
+
+def prepare_skin(args, folder, root_override, links=None):
+    """prepare_skin with its shared skin-state file creation serialised.
+
+    Models sharing a staged bundle derive the same skin-state path; in
+    parallel they would spawn duplicate SchemaProbe processes writing
+    that file.  Only models with a boneless SkinnedMeshRenderer can
+    reach the spawn, so the common rigid path stays lock-free.
+    """
+    _root, source = root_override
+    rows = [row for row in index(folder) if row[3] == source and row[4]]
+    skinned = False
+    for _ident, _name, kind, _src, path in rows:
+        if kind != "SkinnedMeshRenderer":
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (ValueError, OSError):
+            skinned = True  # let the real implementation report it
+            break
+        if not doc.get("m_Bones"):
+            skinned = True
+            break
+    if not skinned:
+        return {}
+    primary_path = rows[0][4]
+    dump = next((p for p in primary_path.parents if p.name == "dump"), None)
+    key = (
+        (str(dump.parent), primary_path.parent.parent.name)
+        if dump is not None
+        else (str(folder), source)
+    )
+    with _skin_locks_guard:
+        lock = _skin_locks.setdefault(key, threading.Lock())
+    with lock:
+        return _prepare_skin(args, folder, root_override, links)
 
 
 def block(text, pattern):
@@ -505,17 +607,51 @@ def construction_root(folder, tech, numeric, hierarchy):
     return prefab_root(primary, tech, numeric)
 
 
+_mesh_cache = {}
+_mesh_lock = threading.Lock()
+
+
 def read_mesh(path):
-    data = path.read_bytes()
-    if data[:8] != b"ATLAS3D1":
-        raise ValueError("Unexpected model format")
-    n, c = struct.unpack_from("<II", data, 8)
-    return np.frombuffer(data, dtype="<f4", count=n * 6, offset=40).reshape(
-        -1, 6
-    ).copy(), np.frombuffer(data, dtype="<u4", count=c, offset=40 + n * 24).copy()
+    """Parsed part geometry, cached; covers/supports repeat across pieces.
+
+    Callers mutate the returned points, so each call gets copies.
+    """
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _mesh_lock:
+        hit = _mesh_cache.get(key)
+    if hit is None:
+        data = path.read_bytes()
+        if data[:8] != b"ATLAS3D1":
+            raise ValueError("Unexpected model format")
+        n, c = struct.unpack_from("<II", data, 8)
+        hit = (
+            np.frombuffer(data, dtype="<f4", count=n * 6, offset=40)
+            .reshape(-1, 6)
+            .copy(),
+            np.frombuffer(data, dtype="<u4", count=c, offset=40 + n * 24).copy(),
+        )
+        with _mesh_lock:
+            if len(_mesh_cache) >= 64:
+                _mesh_cache.clear()
+            _mesh_cache[key] = hit
+    return hit[0].copy(), hit[1].copy()
+
+
+_combine_locks = {}
+_combine_locks_guard = threading.Lock()
 
 
 def combine(parts, path):
+    # A few outputs (partition meshes) are assembled by two pieces;
+    # serialise writers of the same path, parallelise everything else.
+    with _combine_locks_guard:
+        lock = _combine_locks.setdefault(str(path), threading.Lock())
+    with lock:
+        return _combine(parts, path)
+
+
+def _combine(parts, path):
     vertices = []
     indices = []
     offset = 0
@@ -1124,8 +1260,28 @@ def _extract(args):
     generator_physics = {}
     prefab_physics = {}
     built_components = {}
+    workers = _worker_count()
+    numeric_by_name = {name: n for n, name in numeric_names.items()}
+    main_piece_values = set(main_piece.values())
     catalog = load_catalog(game / "StreamingAssets/aa/catalog.json")
     deps = dependency_index(catalog)
+    # Runtime reactor storage lives on module prefabs, not their visible
+    # generator geometry or their Habitat Builder ghosts.
+    module_paths = {
+        tech: "Submarine/Build/" + tech + "Module.prefab"
+        for tech in ("BaseBioReactor", "BaseNuclearReactor")
+    }
+    module_names = {
+        tech: prefab_dependencies(catalog, path, deps)
+        for tech, path in module_paths.items()
+    }
+    paths = {}
+    names = {}
+    constructors = {}
+    construction_names = {}
+    hierarchy = {}
+    physics = transform_physics = merge_physics = None
+    cache = None
     if not args.catalog_only:
         paths = {
             key: "Base/GeneratorPieces/" + generators[key] + ".prefab"
@@ -1178,153 +1334,6 @@ def _extract(args):
                 for name in values
             ]
         )
-        for completed, (key, path) in enumerate(paths.items(), 1):
-            folder = work / "views" / key
-            links, primary = view_store.materialise(cache, names[key], folder, path)
-            roots = generator_roots(folder, generators[key], primary)
-            target = work / "generator-models" / (key + ".bin")
-            if key in ("RoomBioReactor", "RoomNuclearReactor"):
-                components = {}
-                for _, name, kind, src, p in index(folder):
-                    if (
-                        kind == "MonoBehaviour"
-                        and src == primary
-                        and p
-                        and name
-                        in ("PowerSource", "BaseBioReactor", "BaseNuclearReactor")
-                    ):
-                        text = p.read_text(encoding="utf-8-sig")
-                        components[name] = {
-                            m[1]: scalar(text, m[1])
-                            for m in re.finditer(r"^\t(?:\w+) (\w+) = ", text, re.M)
-                        }
-                built_components[
-                    "BaseBioReactor"
-                    if key == "RoomBioReactor"
-                    else "BaseNuclearReactor"
-                ] = components
-            if roots:
-                appearance = {}
-                result = build_model(
-                    folder,
-                    folder,
-                    generators[key],
-                    -1,
-                    target,
-                    links,
-                    appearance=appearance,
-                    root_override=roots[0],
-                    surface_filter=planner_surface,
-                    active_overrides=underwater_models(
-                        folder,
-                        primary,
-                        hide_supports=key in set(main_piece.values())
-                        and key
-                        not in (
-                            "RoomHatch",
-                            "RoomWindowSide",
-                            "RoomReinforcementSide",
-                            "RoomFiltrationMachine",
-                            "RoomBioReactor",
-                            "RoomNuclearReactor",
-                            "RoomPlanterSide",
-                            "MoonpoolUpgradeConsole",
-                        ),
-                    ),
-                    posed_vertices=prepare_skin(args, folder, roots[0], links),
-                )
-                if result:
-                    model_paths[key] = target
-                    write_bindings(target, appearance, names[key])
-                generator_physics[str(target)] = physics(
-                    folder, root_override=roots[0], links=links, hierarchy=hierarchy
-                )
-            print(
-                json.dumps(
-                    dict(
-                        event="base-planner-model",
-                        piece=key,
-                        available=key in model_paths,
-                        completed=completed,
-                        total=len(paths),
-                    )
-                ),
-                flush=True,
-            )
-        for completed, (tech, records) in enumerate(constructors.items(), 1):
-            for record in records:
-                folder = work / "constructable-views" / tech / record["stem"]
-                links, _primary = view_store.materialise(
-                    cache,
-                    construction_names[record["prefab"]],
-                    folder,
-                    record["prefab"],
-                )
-                root = construction_root(
-                    folder,
-                    tech,
-                    next((n for n, name in numeric_names.items() if name == tech), -1),
-                    hierarchy,
-                )
-                if root[0] is None:
-                    continue
-                sections, scalars, documents = read_components(
-                    folder,
-                    tech,
-                    next((n for n, name in numeric_names.items() if name == tech), -1),
-                    links,
-                )
-                previous = prefabs.get(tech, {})
-                doc = dict(
-                    previous, sections=sections, scalars=scalars, documents=documents
-                )
-                # Rebuild from cached source so old preview meshes cannot retain
-                # flood volumes or lose the new per-index material bindings.
-                target = work / "prefab-models" / (tech + ".bin")
-                appearance = {}
-                if build_model(
-                    folder,
-                    folder,
-                    tech,
-                    next((n for n, name in numeric_names.items() if name == tech), -1),
-                    target,
-                    links,
-                    appearance=appearance,
-                    root_override=root,
-                    surface_filter=planner_surface,
-                    active_overrides=underwater_models(folder, root[1]),
-                    posed_vertices=prepare_skin(args, folder, root, links),
-                ):
-                    doc["model_file"] = str(target)
-                    write_bindings(
-                        target, appearance, construction_names[record["prefab"]]
-                    )
-                prefabs[tech] = doc
-                prefab_physics[tech] = physics(
-                    folder, root_override=root, links=links, hierarchy=hierarchy
-                )
-                break
-            print(
-                json.dumps(
-                    dict(
-                        event="base-planner-prefab",
-                        tech=tech,
-                        completed=completed,
-                        total=len(constructors),
-                    )
-                ),
-                flush=True,
-            )
-    # Runtime reactor storage lives on module prefabs, not their visible
-    # generator geometry or their Habitat Builder ghosts.
-    module_paths = {
-        tech: "Submarine/Build/" + tech + "Module.prefab"
-        for tech in ("BaseBioReactor", "BaseNuclearReactor")
-    }
-    module_names = {
-        tech: prefab_dependencies(catalog, path, deps)
-        for tech, path in module_paths.items()
-    }
     module_cache = BundleCache(
         work / "power-module-cache",
         bundle_dir(game),
@@ -1334,7 +1343,121 @@ def _extract(args):
         args.schema_probe,
     )
     module_cache.prepare([name for values in module_names.values() for name in values])
-    for tech, path in module_paths.items():
+
+    # Generator models, builder prefabs and reactor modules are
+    # independent once bundles are prepared; run them on one pool and
+    # apply results in the original order below.
+    def generator_job(key, path):
+        folder = work / "views" / key
+        links, primary = view_store.materialise(cache, names[key], folder, path)
+        roots = generator_roots(folder, generators[key], primary)
+        target = work / "generator-models" / (key + ".bin")
+        reactor = components = None
+        if key in ("RoomBioReactor", "RoomNuclearReactor"):
+            components = {}
+            for _, name, kind, src, dump in index(folder):
+                if (
+                    kind == "MonoBehaviour"
+                    and src == primary
+                    and dump
+                    and name
+                    in ("PowerSource", "BaseBioReactor", "BaseNuclearReactor")
+                ):
+                    text = dump.read_text(encoding="utf-8-sig")
+                    components[name] = {
+                        m[1]: scalar(text, m[1])
+                        for m in re.finditer(r"^\t(?:\w+) (\w+) = ", text, re.M)
+                    }
+            reactor = (
+                "BaseBioReactor" if key == "RoomBioReactor" else "BaseNuclearReactor"
+            )
+        available = False
+        model_physics = None
+        if roots:
+            appearance = {}
+            result = build_model(
+                folder,
+                folder,
+                generators[key],
+                -1,
+                target,
+                links,
+                appearance=appearance,
+                root_override=roots[0],
+                surface_filter=planner_surface,
+                active_overrides=underwater_models(
+                    folder,
+                    primary,
+                    hide_supports=key in main_piece_values
+                    and key
+                    not in (
+                        "RoomHatch",
+                        "RoomWindowSide",
+                        "RoomReinforcementSide",
+                        "RoomFiltrationMachine",
+                        "RoomBioReactor",
+                        "RoomNuclearReactor",
+                        "RoomPlanterSide",
+                        "MoonpoolUpgradeConsole",
+                    ),
+                ),
+                posed_vertices=prepare_skin(args, folder, roots[0], links),
+            )
+            if result:
+                available = True
+                write_bindings(target, appearance, names[key])
+            model_physics = physics(
+                folder, root_override=roots[0], links=links, hierarchy=hierarchy
+            )
+        return available, target, model_physics, reactor, components
+
+    def prefab_job(tech, records):
+        numeric = numeric_by_name.get(tech, -1)
+        for record in records:
+            folder = work / "constructable-views" / tech / record["stem"]
+            links, _primary = view_store.materialise(
+                cache,
+                construction_names[record["prefab"]],
+                folder,
+                record["prefab"],
+            )
+            root = construction_root(folder, tech, numeric, hierarchy)
+            if root[0] is None:
+                continue
+            sections, scalars, documents = read_components(
+                folder, tech, numeric, links
+            )
+            previous = prefabs.get(tech, {})
+            doc = dict(
+                previous, sections=sections, scalars=scalars, documents=documents
+            )
+            # Rebuild from cached source so old preview meshes cannot retain
+            # flood volumes or lose the new per-index material bindings.
+            target = work / "prefab-models" / (tech + ".bin")
+            appearance = {}
+            if build_model(
+                folder,
+                folder,
+                tech,
+                numeric,
+                target,
+                links,
+                appearance=appearance,
+                root_override=root,
+                surface_filter=planner_surface,
+                active_overrides=underwater_models(folder, root[1]),
+                posed_vertices=prepare_skin(args, folder, root, links),
+            ):
+                doc["model_file"] = str(target)
+                write_bindings(
+                    target, appearance, construction_names[record["prefab"]]
+                )
+            return doc, physics(
+                folder, root_override=root, links=links, hierarchy=hierarchy
+            )
+        return None, None
+
+    def module_job(tech, path):
         folder = work / "power-module-views" / tech
         _links, primary = view_store.materialise(
             module_cache, module_names[tech], folder, path
@@ -1342,36 +1465,84 @@ def _extract(args):
         if primary is None:
             raise FileNotFoundError(folder / "primary-source")
         components = {}
-        for _, name, kind, src, p in index(folder):
+        for _, name, kind, src, dump in index(folder):
             if (
                 kind == "MonoBehaviour"
                 and src == primary
-                and p
+                and dump
                 and name == "PowerSource"
             ):
-                text = p.read_text(encoding="utf-8-sig")
+                text = dump.read_text(encoding="utf-8-sig")
                 components[name] = {
                     m[1]: scalar(text, m[1])
                     for m in re.finditer(r"^\t(?:\w+) (\w+) = ", text, re.M)
                 }
-        built_components[tech] = components
+        return components
+
+    jobs = (
+        [("model", key, path) for key, path in paths.items()]
+        + [("prefab", tech, records) for tech, records in constructors.items()]
+        + [("module", tech, path) for tech, path in module_paths.items()]
+    )
+    job_counts = {"model": 0, "prefab": 0}
+
+    def run_job(job):
+        kind, key, payload = job
+        if kind == "model":
+            return generator_job(key, payload)
+        if kind == "prefab":
+            return prefab_job(key, payload)
+        return module_job(key, payload)
+
+    def job_progress(_completed, job, result, error):
+        kind, key, _payload = job
+        if kind == "module" or error is not None:
+            return
+        job_counts[kind] += 1
+        if kind == "model":
+            event = dict(
+                event="base-planner-model",
+                piece=key,
+                available=result[0],
+                completed=job_counts[kind],
+                total=len(paths),
+            )
+        else:
+            event = dict(
+                event="base-planner-prefab",
+                tech=key,
+                completed=job_counts[kind],
+                total=len(constructors),
+            )
+        print(json.dumps(event), flush=True)
+
+    results = _parallel_map(run_job, jobs, workers, job_progress)
+    for (kind, key, _payload), result in zip(jobs, results):
+        if kind == "model":
+            available, target, model_physics, reactor, components = result
+            if reactor is not None:
+                built_components[reactor] = components
+            if available:
+                model_paths[key] = target
+            if model_physics is not None:
+                generator_physics[str(target)] = model_physics
+        elif kind == "prefab":
+            doc, model_physics = result
+            if doc is not None:
+                prefabs[key] = doc
+                prefab_physics[key] = model_physics
+        else:
+            built_components[key] = result
     pieces = []
     cell_physics = {}
-    for completed, (tech, group, category) in enumerate(order, 1):
-        print(
-            json.dumps(
-                dict(
-                    event="base-planner-assembly",
-                    tech=tech,
-                    completed=completed - 1,
-                    total=len(order),
-                )
-            ),
-            flush=True,
-        )
+    face_types = enumeration(base, "FaceType")
+
+    def assemble(job):
+        piece_order, tech, group, category = job
         recipe = by_tech.get(tech)
         if not recipe:
-            continue
+            return None
+        cell_entry = None
         doc = prefabs.get(tech, {})
         kind, occupancy = classify(tech, group, doc)
         face_id = next(
@@ -1385,7 +1556,7 @@ def _extract(args):
         face_name = next(
             (
                 key
-                for key, value in enumeration(base, "FaceType").items()
+                for key, value in face_types.items()
                 if value == face_id
             ),
             "",
@@ -1674,7 +1845,7 @@ def _extract(args):
                 else []
             )
         if cell and not args.catalog_only:
-            cell_physics[tech] = merge_physics(
+            cell_entry = merge_physics(
                 [
                     transform_physics(
                         generator_physics.get(str(path), {}), position, yaw
@@ -1893,57 +2064,89 @@ def _extract(args):
             allowed = ["LargeRoom"]
         if face_name == "FiltrationMachine":
             allowed = ["Room", "LargeRoom"]
-        pieces.append(
-            dict(
-                **opening_meshes,
-                wall_replacement=(tech == "BasePlanter" and main in model_paths),
-                id=recipe["id"],
-                tech=tech,
-                name=recipe["name"],
-                builder_group=group,
-                category=[
-                    lang.get(
-                        "Group" + group, re.sub(r"(?<=[a-z])(?=[A-Z])", " ", group)
-                    )
-                ],
-                order=len(pieces),
-                recipe_id=recipe["id"],
-                icon=icon_path,
-                mesh=relative if bounds else "",
-                body_mesh=body_mesh,
-                mesh_parts=mesh_parts,
-                mesh_variants=mesh_variants,
-                partition_meshes=partition_meshes,
-                bounds=bounds or [0] * 6,
-                grid_cells=[
-                    [x, y, z]
-                    for x in range(dims[0])
-                    for y in range(dims[1])
-                    for z in range(dims[2])
-                ]
-                if cell
-                else [],
-                connectors=connections,
-                walls=walls,
-                wall_slots=len(walls),
-                center_slots=4 if cell == "LargeRoom" else 1,
-                cell_type=cell,
-                kind=kind,
-                occupancy=occupancy,
-                glass="Glass" in tech,
-                face_type=face_name,
-                allowed_on=allowed,
-                collision_bounds=bounds_from_document(doc),
-                integrity=0,
-                power={},
-                constructable=doc.get("scalars", {}).get(
-                    "Constructable", doc.get("scalars", {}).get("ConstructableBase", {})
-                ),
-                model_status="Imported game generator/prefab meshes"
-                if bounds
-                else "No supported visible model was resolved from this game prefab",
-            )
+        piece = dict(
+            **opening_meshes,
+            wall_replacement=(tech == "BasePlanter" and main in model_paths),
+            id=recipe["id"],
+            tech=tech,
+            name=recipe["name"],
+            builder_group=group,
+            category=[
+                lang.get(
+                    "Group" + group, re.sub(r"(?<=[a-z])(?=[A-Z])", " ", group)
+                )
+            ],
+            order=piece_order,
+            recipe_id=recipe["id"],
+            icon=icon_path,
+            mesh=relative if bounds else "",
+            body_mesh=body_mesh,
+            mesh_parts=mesh_parts,
+            mesh_variants=mesh_variants,
+            partition_meshes=partition_meshes,
+            bounds=bounds or [0] * 6,
+            grid_cells=[
+                [x, y, z]
+                for x in range(dims[0])
+                for y in range(dims[1])
+                for z in range(dims[2])
+            ]
+            if cell
+            else [],
+            connectors=connections,
+            walls=walls,
+            wall_slots=len(walls),
+            center_slots=4 if cell == "LargeRoom" else 1,
+            cell_type=cell,
+            kind=kind,
+            occupancy=occupancy,
+            glass="Glass" in tech,
+            face_type=face_name,
+            allowed_on=allowed,
+            collision_bounds=bounds_from_document(doc),
+            integrity=0,
+            power={},
+            constructable=doc.get("scalars", {}).get(
+                "Constructable", doc.get("scalars", {}).get("ConstructableBase", {})
+            ),
+            model_status="Imported game generator/prefab meshes"
+            if bounds
+            else "No supported visible model was resolved from this game prefab",
         )
+        return piece, cell_entry
+
+    assembly_jobs = []
+    piece_order = 0
+    for tech, group, category in order:
+        assembly_jobs.append((piece_order, tech, group, category))
+        if by_tech.get(tech):
+            piece_order += 1
+
+    def assembly_progress(completed, job, _result, error):
+        if error is not None:
+            return
+        print(
+            json.dumps(
+                dict(
+                    event="base-planner-assembly",
+                    tech=job[1],
+                    completed=completed,
+                    total=len(order),
+                )
+            ),
+            flush=True,
+        )
+
+    for job, assembled in zip(
+        assembly_jobs,
+        _parallel_map(assemble, assembly_jobs, workers, assembly_progress),
+    ):
+        if assembled is None:
+            continue
+        piece, cell_entry = assembled
+        pieces.append(piece)
+        if cell_entry is not None:
+            cell_physics[job[1]] = cell_entry
     for piece in pieces:
         tech = piece["tech"]
         data = prefab_physics.get(tech)
