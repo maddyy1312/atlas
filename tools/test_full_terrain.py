@@ -19,19 +19,20 @@ from extract_full_terrain import extract
 
 class FullTerrainTests(unittest.TestCase):
     def test_default_workers_leave_cores_for_consumers(self):
-        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 3, 8: 4, 10: 5, 12: 6, 32: 6}
+        expected = {1: 1, 2: 1, 3: 1, 4: 2, 6: 4, 8: 6, 10: 8, 12: 8, 32: 8}
         for cpu, workers in expected.items():
             self.assertEqual(extract_full_terrain.default_workers(cpu), workers)
 
-    def test_default_view_threads_reserve_consumer_cores(self):
-        # (cpu, meshers) -> tile workers: overview + depth + cave reserved.
+    def test_default_view_threads_scale_with_cpus(self):
+        # (cpu, meshers) -> tile workers; the mesher count does not
+        # starve the gating view consumer.
         expected = {
             (4, 2): 1,
-            (8, 4): 1,
-            (10, 5): 2,
-            (12, 6): 3,
-            (12, 8): 1,
-            (32, 6): 3,
+            (8, 6): 1,
+            (10, 8): 2,
+            (12, 8): 2,
+            (16, 8): 3,
+            (32, 8): 3,
         }
         for (cpu, workers), threads in expected.items():
             self.assertEqual(
@@ -114,8 +115,8 @@ for line in sys.stdin:
             self.assertEqual(report["batches"], 2)
             self.assertEqual(report["triangles"], 16)
             self.assertEqual(report["prefetch_batches"], 3)
-            self.assertEqual(report["consumer_pipeline_batches"], 6)
-            self.assertEqual(report["compression_workers"], 2)
+            self.assertEqual(report["consumer_pipeline_batches"], 12)
+            self.assertEqual(report["compression_workers"], 4)
             self.assertEqual(report["compression_pending"], 16)
             for field in (
                 "startup_seconds",
@@ -132,6 +133,40 @@ for line in sys.stdin:
                 json.loads((args.output / "full-terrain-report.json").read_text()),
                 report,
             )
+
+    def test_stall_watchdog_reports_coordinator_state(self):
+        # A consumer that stops acknowledging must produce a diagnostic
+        # naming the outstanding state, not silent waiting.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = self.options(root)
+            slow = root / "slow-consumer"
+            slow.write_text(
+                "import json,sys,time\n"
+                "for line in sys.stdin:\n"
+                " time.sleep(0.4)\n"
+                " print(json.dumps({'consumed':line.rstrip(chr(10))}),flush=True)\n"
+            )
+            slow.chmod(0o755)
+            args.depth_rasterizer = slow
+            output = io.StringIO()
+            with patch.object(
+                extract_full_terrain, "STALL_REPORT_SECONDS", 0.05
+            ), patch(
+                "extract_full_terrain.subprocess.Popen",
+                side_effect=self.launch_scripts(slow, args.cave_rasterizer),
+            ), contextlib.redirect_stdout(output):
+                report = extract(args)
+            self.assertEqual(report["batches"], 2)
+            stalls = [
+                json.loads(line)
+                for line in output.getvalue().splitlines()
+                if line.startswith("{")
+                and json.loads(line).get("stage") == "full-terrain-stall"
+            ]
+            self.assertTrue(stalls, output.getvalue())
+            self.assertIn("outstanding-acks[depth=", stalls[0]["message"])
+            self.assertIn("completed=", stalls[0]["message"])
 
     def test_parallel_workers_are_bounded_and_keep_source_order(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -310,7 +345,7 @@ for line in sys.stdin:
                     extract(args)
             self.assertEqual(list(args.work.iterdir()), [])
 
-    def test_consumer_dispatch_pipelines_six_batches_in_fifo_order(self):
+    def test_consumer_dispatch_pipelines_batches_in_fifo_order(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             args = self.options(root)
@@ -345,14 +380,14 @@ for line in sys.stdin:
                 "remaining=16\n"
                 "while remaining:\n"
                 " group=[]\n"
-                " while len(group)<min(6,remaining):\n"
+                " while len(group)<min(12,remaining):\n"
                 "  line=read_line(10)\n"
                 "  assert line,'Pipeline did not fill'\n"
                 "  group.append(line)\n"
                 " if remaining==16:\n"
                 "  assert read_line(0.5) is None,'Dispatched beyond the pipeline bound'\n"
                 "  deadline=time.monotonic()+10\n"
-                "  while not cave_trace.exists() or len(cave_trace.read_text().splitlines())<6:\n"
+                "  while not cave_trace.exists() or len(cave_trace.read_text().splitlines())<12:\n"
                 "   assert time.monotonic()<deadline,'Cave consumer was blocked by depth'\n"
                 "   time.sleep(0.01)\n"
                 "  assert all(pathlib.Path(f).is_file() for f in group),'Batch removed before every consumer acknowledged it'\n"
@@ -382,7 +417,7 @@ for line in sys.stdin:
                 report = extract(args)
             self.assertEqual(report["batches"], 16)
             self.assertEqual(report["triangles"], 128)
-            self.assertEqual(groups.read_text().splitlines(), ["6", "6", "4"])
+            self.assertEqual(groups.read_text().splitlines(), ["12", "4"])
             expected = [
                 f"worker-{w}/batch-{i}.atlasmesh" for i in range(4) for w in range(4)
             ]

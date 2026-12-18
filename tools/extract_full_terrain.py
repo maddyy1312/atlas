@@ -37,12 +37,14 @@ PREFETCH_BATCHES = 3
 # required. Serial dispatch made the coordinator wait for the slowest
 # consumer on every batch, so a consumer that finished early sat idle while
 # the coordinator was still collecting acknowledgements, and every dispatch
-# paid a full round trip. Six in flight hides that latency and the
-# batch-to-batch variance in consumer time, while the lines themselves are
-# tiny next to the pipe buffer. The same batches go to every consumer, so
-# this also bounds batches awaiting full acknowledgement; the mesher
-# prefetch bound above still caps how many can exist at all.
-CONSUMER_PIPELINE_BATCHES = 6
+# paid a full round trip. Twelve in flight hides that latency and the
+# batch-to-batch variance in consumer time (a dense 160m batch can take
+# orders of magnitude longer than an empty one), while the lines
+# themselves are tiny next to the pipe buffer. The same batches go to
+# every consumer, so this also bounds batches awaiting full
+# acknowledgement; the mesher prefetch bound above still caps how many
+# can exist at all.
+CONSUMER_PIPELINE_BATCHES = 12
 # Detail-tile compression used to run serially in the coordinator, idling the
 # consumers and delaying the mesher credit for that batch. zlib releases the
 # GIL while deflating, so a small pool overlaps it with the next batches.
@@ -51,17 +53,25 @@ CONSUMER_PIPELINE_BATCHES = 6
 # tiles are bounded, and dispatch pauses while that many tiles are already
 # awaiting or undergoing compression, so uncompressed tile disk use stays
 # bounded by the pending limit plus one pipeline of in-flight batches.
-# Two workers are enough: logged compression summed 64s (Mac) / 106s
-# (Windows) across four threads over a 192s / 399s terrain stage, so two
-# threads still finish well inside the stage while leaving cores for the
-# meshers, consumers and the catalog work running beside terrain.
-COMPRESSION_WORKERS = 2
+# Four workers: logged compression summed 64s (Mac) / 106s (Windows) of
+# CPU over a 192s / 399s terrain stage. Two threads finish that inside
+# the stage on average, but dense-batch tiles are far larger than the
+# average and the pending bound below pauses dispatch while the backlog
+# is full, so the extra threads keep compression off the critical path
+# in dense stretches; they idle whenever there is nothing to compress.
+COMPRESSION_WORKERS = 4
 COMPRESSION_PENDING = 16
 # Progress lines are parsed by the importer to update its UI. Printing one
 # per batch cost a flush and a parse per batch for no visible gain, so count
 # every completed batch but print at most about four lines a second, plus
 # the first and the final count.
 PROGRESS_INTERVAL_SECONDS = 0.25
+# If no mesher batch, consumer acknowledgement or compression completion
+# arrives for this long, log the coordinator state (dispatched/completed,
+# per-consumer outstanding acknowledgements, per-worker ready batches,
+# compression backlog) instead of sitting silent. A terrain stage that
+# stalls then names what it is waiting on in the import log.
+STALL_REPORT_SECONDS = 30.0
 
 
 def compress_tile(tile):
@@ -78,37 +88,36 @@ def compress_tile(tile):
 
 
 def default_workers(cpu_count=None):
-    """Mesher workers by default: half the logical CPUs, capped at six.
+    """Mesher workers by default: CPUs minus two, capped at eight.
 
-    The previous cpu-2 cap of eight oversubscribed both logged machines
-    (8 meshers + 3 consumers + 4 compression threads on 10-12 logical
-    CPUs, beside the catalog branch), while mesher production summed
-    only ~46% of one core per worker because the single-threaded view
-    consumer gated consumption. Now that detail tiles build on worker
-    threads, the budget is split explicitly: half the CPUs mesh, the
-    rest cover the overview/depth/cave consumers, tile workers,
-    compression, the coordinator and parallel catalog work. Six meshers
-    still bound production at ~118s (Mac sum 707s) / ~165s (Windows sum
-    992s), under the catalog branch that gates the map stage. Mirrored
-    in importer/import_game.py; keep the two in step.
+    Logged Mac full terrain (M2 Pro): mesher production summed 707s of
+    CPU and the view consumer gated consumption at 172s of a 192s stage
+    with eight meshers. Cutting meshers to half the CPUs made production
+    itself the gate (707s over five workers is a 141s floor before
+    head-of-line variance in dense batches, where round-robin dispatch
+    waits on the slowest shard), and the following run's terrain stage
+    ran several times slower in dense stretches. Eight meshers bound
+    production at ~88s, under the consumer gate; meshers block on
+    prefetch credits whenever consumers fall behind, so the apparent
+    oversubscription costs little. Mirrored in importer/import_game.py;
+    keep the two in step.
     """
     cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    return min(6, max(1, cpu // 2))
+    return min(8, max(1, cpu - 2))
 
 
 def default_view_threads(cpu_count=None, workers=None):
     """Detail-tile worker threads for the view builder.
 
-    Reserves one core each for the builder's overview thread and the
-    depth/cave rasterizers on top of the mesher budget; compression and
-    the coordinator share the slack from mesher under-utilisation. At
-    least one tile worker always runs beside the overview thread, since
-    tile building was the larger half of view-consumer service.
+    Two on a 10-12 CPU machine: tile building was roughly half of the
+    view consumer's 172s logged service, so two workers take it off the
+    gate while the overview thread keeps consuming in order. The mesher
+    count does not reduce this: meshers block on credits when consumers
+    lag, and starving the gating consumer to feed producers that are
+    already ahead only lengthens the stage.
     """
     cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    if workers is None:
-        workers = default_workers(cpu)
-    return min(3, max(1, cpu - workers - 3))
+    return min(3, max(1, cpu // 5))
 
 
 def line_reader(process, messages):
@@ -433,6 +442,39 @@ def extract(args):
             last_progress_at = now
             last_progress_count = count
 
+        def get_event():
+            """Next coordinator event, reporting stalls instead of silence."""
+            while True:
+                try:
+                    return events.get(timeout=STALL_REPORT_SECONDS)
+                except queue.Empty:
+                    outstanding = ", ".join(
+                        f"{name}={len(expected[name])}"
+                        for name, _, _ in consumers
+                    )
+                    ready_counts = ",".join(
+                        str(len(queue_)) for queue_ in ready
+                    )
+                    print(
+                        json.dumps(
+                            dict(
+                                stage="full-terrain-stall",
+                                message=(
+                                    "Full terrain waiting: "
+                                    f"completed={count}/{total_batches} "
+                                    f"dispatched={dispatched} "
+                                    f"in-flight={len(in_flight)} "
+                                    f"next-worker={next_worker} "
+                                    f"ready-per-worker=[{ready_counts}] "
+                                    f"outstanding-acks[{outstanding}] "
+                                    f"compression-backlog="
+                                    f"{compression_backlog() if compression_pool is not None else 0}"
+                                ),
+                            )
+                        ),
+                        flush=True,
+                    )
+
         def complete_batch(batch):
             """Unlink and credit a batch every consumer has acknowledged."""
             nonlocal count, triangles
@@ -595,7 +637,7 @@ def extract(args):
         # and a consumer that dies meanwhile is reported here rather than
         # after dispatch has begun.
         while any(not ready[worker] for worker in range(workers)):
-            handle_event(events.get())
+            handle_event(get_event())
         total_batches = sum(
             ready[worker][0][0]["batches"]
             for worker in range(workers)
@@ -631,7 +673,7 @@ def extract(args):
             else:
                 wait_field = "mesher_wait_seconds"
             wait_started = time.perf_counter()
-            event = events.get()
+            event = get_event()
             timings[wait_field] += time.perf_counter() - wait_started
             handle_event(event)
         if count:
@@ -656,7 +698,7 @@ def extract(args):
         # EOF asks each consumer to finalize its map arrays. Compression
         # completions may still arrive meanwhile; they are drained after.
         while remaining:
-            event = events.get()
+            event = get_event()
             if event[0] == "ack":
                 _, name, reply, _arrived = event
                 if reply is not None:
@@ -682,7 +724,7 @@ def extract(args):
                     pending = compression_pending
                 if not awaiting_tiles and pending == 0:
                     break
-                event = events.get()
+                event = get_event()
                 if event[0] == "batch" and isinstance(event[2], Exception):
                     raise event[2]
                 if event[0] == "consumer-error":
@@ -826,20 +868,20 @@ def parser():
         type=int,
         choices=range(1, 9),
         default=default_workers(),
-        help="Isolated mesh workers; each retains a bounded prefetch queue (default: half the CPUs, up to 6)",
+        help="Isolated mesh workers; each retains a bounded prefetch queue (default: CPUs minus two, up to 8)",
     )
     result.add_argument(
         "--view-threads",
         type=int,
         choices=range(0, 9),
-        help="Detail-tile worker threads in the view builder (default: CPUs minus meshers and the overview/depth/cave consumers, up to 3; 0 builds tiles serially)",
+        help="Detail-tile worker threads in the view builder (default: CPUs divided by five, up to 3; 0 builds tiles serially)",
     )
     result.add_argument(
         "--compression-workers",
         type=int,
         choices=range(1, 9),
         default=COMPRESSION_WORKERS,
-        help="Detail-tile compression threads (default: 2)",
+        help="Detail-tile compression threads (default: 4)",
     )
     result.add_argument(
         "--batch",

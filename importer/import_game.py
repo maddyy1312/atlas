@@ -51,16 +51,17 @@ REQUIRED_FILES = [
 
 
 def terrain_worker_default(cpu_count=None):
-    """Default full-terrain mesher workers: half the CPUs, capped at six.
+    """Default full-terrain mesher workers: CPUs minus two, capped at eight.
 
-    The other half covers the overview/depth/cave consumers, the view
-    builder's detail-tile workers, compression, the coordinator and the
-    catalog work running beside terrain; eight meshers oversubscribed
-    10-12 logical CPUs while the view consumer gated consumption.
-    Mirrored in tools/extract_full_terrain.py; keep the two in step.
+    Halving the mesher count made mesher production itself the gate in
+    dense terrain (logged production summed 707s of CPU on an M2 Pro,
+    a 141s floor over five workers before head-of-line variance), while
+    meshers block on prefetch credits whenever consumers lag, so eight
+    workers cost little when consumption is the gate. Mirrored in
+    tools/extract_full_terrain.py; keep the two in step.
     """
     cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
-    return min(6, max(1, cpu // 2))
+    return min(8, max(1, cpu - 2))
 
 
 def material_sampling_summary(report, tile_reports=()):
