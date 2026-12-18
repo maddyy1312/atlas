@@ -1165,8 +1165,16 @@ class Importer:
         # nine times each per full import.  Materialisation copies, so a
         # consumer writing into its directory cannot corrupt the cache entry.
         destination = destination.resolve()
-        work = (self.build / "work").resolve()
-        if destination == work or work not in destination.parents:
+        # Parallel setup addons generate in isolated build trees whose
+        # reusable work caches are symlinks into the main build tree, so a
+        # destination such as work/encyclopedia-textures resolves into the
+        # main tree, not the isolated one. Accept a dedicated subdirectory
+        # of either work root; anything else is still rejected.
+        roots = {(self.build / "work").resolve()}
+        main = self.__dict__.get("_build")
+        if main is not None:
+            roots.add((main / "work").resolve())
+        if not any(root in destination.parents for root in roots):
             raise ValueError(
                 "Asset exports must use a dedicated import work subdirectory"
             )

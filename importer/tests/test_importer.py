@@ -340,6 +340,79 @@ class ParallelStageTests(unittest.TestCase):
                 imp.parallel_stages([("bad", fail), ("slow", wait)])
 
 
+class IsolatedAddonAssetTests(unittest.TestCase):
+    """Regression: parallel setup addons export into shared work caches.
+
+    The isolated build tree symlinks reusable work directories (e.g.
+    encyclopedia-textures) into the main build tree, so asset() saw a
+    destination resolving outside the isolated work root and raised
+    "Asset exports must use a dedicated import work subdirectory",
+    aborting the whole setup import after the map section.
+    """
+
+    def test_asset_export_into_shared_work_symlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            imp = object.__new__(module.Importer)
+            imp.scratch = root
+            imp.args = argparse.Namespace(cancel_file=None)
+            imp.completed = 0
+            main = root / "build"
+            (main / "work").mkdir(parents=True)
+            imp.build = main
+
+            class FakeCache:
+                def cached(self, source, options):
+                    return False
+
+                def export(self, source, destination, options):
+                    destination.mkdir(parents=True)
+                    (destination / "exported.txt").write_text("ok")
+
+            imp._export_cache = FakeCache()
+            source = root / "main.bundle"
+            source.write_bytes(b"")
+
+            def fake_addon(key):
+                # Exactly what encyclopedia() does for its textures.
+                imp.asset(source, imp.build / "work/encyclopedia-textures")
+
+            imp.execute_addon = fake_addon
+            # Production runs isolated addons on parallel_stages workers;
+            # the main thread's build tree is the shared one.
+            errors = []
+
+            def run():
+                try:
+                    imp._addon_in_isolation("encyclopedia")
+                except BaseException as error:  # noqa: BLE001
+                    errors.append(error)
+
+            worker = threading.Thread(target=run)
+            worker.start()
+            worker.join(timeout=30)
+            self.assertEqual(errors, [])
+            exported = main / "work/encyclopedia-textures/exported.txt"
+            self.assertEqual(exported.read_text(), "ok")
+            self.assertFalse((root / "build-encyclopedia").exists())
+
+    def test_asset_export_outside_work_still_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            imp = object.__new__(module.Importer)
+            imp.scratch = root
+            imp.args = argparse.Namespace(cancel_file=None)
+            imp.completed = 0
+            (root / "build/work").mkdir(parents=True)
+            imp.build = root / "build"
+            source = root / "main.bundle"
+            source.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "dedicated import work"):
+                imp.asset(source, root / "elsewhere")
+            with self.assertRaisesRegex(ValueError, "dedicated import work"):
+                imp.asset(source, root / "build/work")
+
+
 class SharedDumpOptionTests(unittest.TestCase):
     """Pin the export-cache sharing between stages (perf fix 3)."""
 
