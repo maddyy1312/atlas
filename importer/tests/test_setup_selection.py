@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -127,3 +128,36 @@ class SetupSchemaUnion(unittest.TestCase):
             self.assertIn(import_game.FIELD_GUIDE_TYPES, kwargs["types"])
             # Schema union happens before any addon extraction.
             self.assertLess(calls.index(schema_calls[0]), calls.index(("map", False)))
+
+
+class SetupAddonParallelism(unittest.TestCase):
+    def test_independent_addons_overlap_in_isolated_builds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = SetupSelection().worker(Path(temp))
+            barrier = threading.Barrier(3, timeout=10)
+            builds = {}
+            real_addon = worker.execute_addon
+
+            def addon(key, skip_textures=False):
+                if key == "map":
+                    return real_addon(key, skip_textures)
+                builds[key] = worker.build
+                if key in ("encyclopedia", "crafting", "events"):
+                    barrier.wait()  # only passes if all three run at once
+                calls.append((key, skip_textures))
+
+            worker.execute_addon = addon
+            with patch("map_profiles.execute"), patch("import_game.emit"):
+                worker.execute_setup(
+                    "mini2-2m",
+                    "encyclopedia,crafting,event-entries,audio,base-planner",
+                    "mini2-2m",
+                )
+            isolated = [builds[k] for k in ("encyclopedia", "crafting", "events")]
+            self.assertEqual(len({str(b) for b in isolated}), 3)
+            self.assertNotIn(worker.build, isolated)
+            # base-planner waits for the first group and runs in main build.
+            self.assertEqual(builds["base-planner"], worker.build)
+            # Isolated trees are cleaned up afterwards.
+            for build in isolated:
+                self.assertFalse(build.exists())

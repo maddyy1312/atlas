@@ -736,6 +736,20 @@ class Importer:
         if threading.current_thread() is threading.main_thread():
             self.__dict__["_log"] = value
 
+    @property
+    def build(self):
+        # Parallel setup addons each generate into an isolated build tree;
+        # the main thread's build holds shared evidence and caches.
+        local = self.__dict__.setdefault("_local", threading.local())
+        return getattr(local, "build", self.__dict__.get("_build"))
+
+    @build.setter
+    def build(self, value):
+        local = self.__dict__.setdefault("_local", threading.local())
+        local.build = value
+        if threading.current_thread() is threading.main_thread():
+            self.__dict__["_build"] = value
+
     def __init__(self, args):
         self.args = args
         self.game, self.bundles = normalize_game(args.game)
@@ -1121,7 +1135,8 @@ class Importer:
             from asset_export_cache import ExportCache, managed_fingerprint
 
             cache = ExportCache(
-                self.build / "work/asset-export-cache",
+                self.__dict__.get("_build", self.build)
+                / "work/asset-export-cache",
                 self.args.dotnet,
                 self.args.assetstudio,
                 self.game / "Managed",
@@ -2492,6 +2507,13 @@ class Importer:
         if "field-guide" in ids:
             self.field_guide()
         # Merge only media links when replacing a subtype; preserve the other subtype.
+        # Publication swaps the whole output tree, and the merges above it
+        # read the current dataset; serialise that tail while generation
+        # of independent addons runs in parallel isolated build trees.
+        with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+            return self._publish_addon(key, parts, ids, owned, manifest, assembly, skip_textures)
+
+    def _publish_addon(self, key, parts, ids, owned, manifest, assembly, skip_textures):
         if "recipes" in ids and "icons" not in ids:
             doc = sections.apply_icons(
                 sections.read(self.build / "data", "recipes.json"),
@@ -2569,6 +2591,7 @@ class Importer:
                 sections.copy_progress(source, target, copied)
             else:
                 raise ValueError("Import did not generate " + name)
+        manifest = sections.read(self.output, "manifest.json", {}) or manifest
         manifest.update(
             schema_version=SCHEMA_VERSION,
             source_assembly_sha256=assembly,
@@ -2634,6 +2657,106 @@ class Importer:
         shutil.copytree(
             self.build / "data/encyclopedia-images", ready / "encyclopedia-images"
         )
+
+    # Work subdirectories whose contents are reusable caches shared with
+    # the main build tree when an addon generates in isolation.
+    _SHARED_WORK = (
+        "asset-export-cache",
+        "event-audio-cache",
+        "encyclopedia-prefabs",
+        "encyclopedia-textures",
+        "base-planner",
+        "base-models",
+        "object-models",
+        "section-cache",
+        "terrain-cache",
+        "terrain-colours-materials",
+    )
+
+    def _addon_in_isolation(self, key):
+        """Run one setup addon in its own build tree (parallel-safe).
+
+        Tools and schema evidence are copied (small); reusable work
+        caches are symlinked back to the main build so reimports keep
+        their hits. Where symlinks are unavailable (unprivileged
+        Windows) the addon simply starts with cold caches. Publication
+        is serialised by _publish_addon's lock.
+        """
+        main = self.__dict__.get("_build", self.build)
+        isolated = self.scratch / ("build-" + key)
+        if isolated.exists() or isolated.is_symlink():
+            shutil.rmtree(isolated, ignore_errors=True)
+        (isolated / "data").mkdir(parents=True)
+        (isolated / "work").mkdir()
+        for name in ("tools", "evidence"):
+            source = main / name
+            if source.is_dir():
+                shutil.copytree(
+                    source,
+                    isolated / name,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            else:
+                (isolated / name).mkdir()
+        for name in self._SHARED_WORK:
+            source = main / "work" / name
+            source.mkdir(parents=True, exist_ok=True)
+            try:
+                (isolated / "work" / name).symlink_to(
+                    source, target_is_directory=True
+                )
+            except OSError:
+                (isolated / "work" / name).mkdir()
+        self.build = isolated
+        try:
+            self.execute_addon(key)
+        finally:
+            self.build = main
+            shutil.rmtree(isolated, ignore_errors=True)
+
+    def _setup_addons(self, extra):
+        """Selected setup addons in dependency groups, parallel within a group.
+
+        Encyclopedia/crafting/models/events/planning read only the map
+        dataset and game files. Base-planner reads encyclopedia, recipe
+        and event outputs; field-guide reads encyclopedia and planning,
+        so those two wait for the first group. Planning runs in the
+        first group even when field-guide will consume it.
+        """
+        first = [
+            key
+            for key in (
+                "encyclopedia",
+                "crafting",
+                "aurora-models",
+                "base-models",
+                "object-models",
+            )
+            if key in extra
+        ]
+        if "events" in extra or {"event-entries", "audio"} <= extra:
+            first.append("events")
+        elif "event-entries" in extra:
+            first.append("event-entries")
+        elif "audio" in extra:
+            first.append("audio")
+        if "planning" in extra or "field-guide" in extra:
+            first.append("planning")
+        second = [
+            key for key in ("base-planner", "field-guide") if key in extra
+        ]
+        for group in (first, second):
+            if not group:
+                continue
+            if len(group) == 1:
+                self.execute_addon(group[0])
+            else:
+                self.parallel_stages(
+                    [
+                        (key, lambda key=key: self._addon_in_isolation(key))
+                        for key in group
+                    ]
+                )
 
     def execute_setup(self, identities, addons, textures=None):
         """Build core data once, then retain only the explicitly selected map variants.
@@ -2735,27 +2858,7 @@ class Importer:
                 "all" if option["id"] in textured else "mesh",
                 "import",
             )
-        for key in (
-            "encyclopedia",
-            "crafting",
-            "aurora-models",
-            "base-models",
-            "object-models",
-        ):
-            if key in extra:
-                self.execute_addon(key)
-        if "events" in extra or {"event-entries", "audio"} <= extra:
-            self.execute_addon("events")
-        elif "event-entries" in extra:
-            self.execute_addon("event-entries")
-        elif "audio" in extra:
-            self.execute_addon("audio")
-        if "base-planner" in extra:
-            self.execute_addon("base-planner")
-        if "field-guide" in extra:
-            self.execute_addon("field-guide")
-        elif "planning" in extra:
-            self.execute_addon("planning")
+        self._setup_addons(extra)
         self.args.keep_work = keep_work
         if not keep_work:
             sections.cleanup_import_work(self.scratch, self.build)
