@@ -232,6 +232,7 @@ impl Setup {
                 "planning".into(),
                 "field-guide".into(),
                 "event-entries".into(),
+                "audio".into(),
             ]
             .into_iter()
             .collect(),
@@ -842,7 +843,7 @@ impl Setup {
                         }
                         ui.separator(); ui.strong("Other data");
                         for (key, label) in [("encyclopedia", "Encyclopedia entries, images, models and textures"),
-                            ("crafting", "Crafting recipes and icons"), ("base-planner", "Base Planning catalog, rules and models"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music (requires the complete installed game)")] {
+                            ("crafting", "Crafting recipes and icons"), ("base-planner", "Base Planning catalog, rules and models"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music")] {
                             if crate::game_profile::active() == crate::game_profile::Game::BelowZero && matches!(key, "aurora-models" | "base-models" | "object-models") { continue; }
                             let mut selected = self.setup_sections.contains(key);
                             if ui.checkbox(&mut selected, label).changed() {
