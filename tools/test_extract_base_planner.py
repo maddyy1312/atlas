@@ -373,5 +373,33 @@ class PrepareBundlesTests(unittest.TestCase):
             self.assertEqual(calls, [["a.bundle"]])
 
 
+class InstalledIndexCacheTests(unittest.TestCase):
+    def test_sibling_consumers_use_cached_index_only_during_extract(self):
+        import base_planner_physics
+        import base_planner_skin
+        import extract_encyclopedia_prefabs
+
+        modules = [
+            extract_encyclopedia_prefabs,
+            base_planner_physics,
+            base_planner_skin,
+        ]
+        originals = [module.index for module in modules]
+        with planner._installed_index_cache():
+            for module in modules:
+                self.assertIs(module.index, planner.index)
+        for module, original in zip(modules, originals):
+            self.assertIs(module.index, original)
+
+    def test_extract_restores_index_when_it_fails(self):
+        import extract_encyclopedia_prefabs
+
+        original = extract_encyclopedia_prefabs.index
+        with patch.object(planner, "_extract", side_effect=ValueError("boom")):
+            with self.assertRaises(ValueError):
+                planner.extract(None)
+        self.assertIs(extract_encyclopedia_prefabs.index, original)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,24 +179,16 @@ class _ViewStore:
 
     def materialise(self, cache, names, folder, prefab=None):
         """Return (source_links, primary) for one model's view folder."""
-        assets = {}
-        meshes = {}
-        refs = {}
         containers = {}
-        batch_ids = []
+        batches = []
         seen = set()
         for name in names:
             data = cache.entries.get(name)
             if data is None or id(data) in seen:
                 continue
             seen.add(id(data))
-            batch_ids.append(id(data))
-            _items, geometry, links, paths = data
-            containers.update(paths)
-            for row in self._converted_rows(data):
-                assets[(row[3], row[0])] = row
-            meshes.update(geometry)
-            refs.update(links)
+            batches.append(data)
+            containers.update(data[3])
         primary = next(
             (
                 src
@@ -205,34 +197,56 @@ class _ViewStore:
             ),
             None,
         )
-        key = (tuple(batch_ids), primary)
+        key = (tuple(id(data) for data in batches), primary)
         with self._lock:
             view = self._views.get(key)
-            if view is None:
-                ordered = sorted(assets.values(), key=lambda row: row[3] != primary)
-                self._counter += 1
-                stem = "view-%04d" % self._counter
-                files = {}
-                payloads = (
-                    (
-                        "asset-index.json",
-                        [
-                            (ident, name, kind, source, str(path) if path else None)
-                            for ident, name, kind, source, path in ordered
-                        ],
-                    ),
-                    ("mesh-index.json", meshes),
-                    (
-                        "render-state.json",
-                        {primary: cache.render_states.get(primary, {})},
-                    ),
-                )
-                for suffix, payload in payloads:
-                    shared = self.root / (stem + "-" + suffix)
-                    shared.write_text(json.dumps(payload), encoding="utf-8")
-                    files[suffix] = shared
-                view = (ordered, files, _source_links(ordered, refs), primary)
-                self._views[key] = view
+        if view is None:
+            # Merge only on first sight of this dependency set; repeat
+            # models reuse the merged rows and shared files.  Merging
+            # runs outside the lock so distinct views build in parallel;
+            # a racing duplicate merge is discarded.
+            assets = {}
+            meshes = {}
+            refs = {}
+            for data in batches:
+                _items, geometry, links, _paths = data
+                for row in self._converted_rows(data):
+                    assets[(row[3], row[0])] = row
+                meshes.update(geometry)
+                refs.update(links)
+            ordered = sorted(assets.values(), key=lambda row: row[3] != primary)
+            with self._lock:
+                view = self._views.get(key)
+                if view is None:
+                    self._counter += 1
+                    stem = "view-%04d" % self._counter
+                    files = {}
+                    payloads = (
+                        (
+                            "asset-index.json",
+                            [
+                                (
+                                    ident,
+                                    name,
+                                    kind,
+                                    source,
+                                    str(path) if path else None,
+                                )
+                                for ident, name, kind, source, path in ordered
+                            ],
+                        ),
+                        ("mesh-index.json", meshes),
+                        (
+                            "render-state.json",
+                            {primary: cache.render_states.get(primary, {})},
+                        ),
+                    )
+                    for suffix, payload in payloads:
+                        shared = self.root / (stem + "-" + suffix)
+                        shared.write_text(json.dumps(payload), encoding="utf-8")
+                        files[suffix] = shared
+                    view = (ordered, files, _source_links(ordered, refs), primary)
+                    self._views[key] = view
         ordered, files, links, primary = view
         folder.mkdir(parents=True, exist_ok=True)
         for suffix, shared in files.items():
