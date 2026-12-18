@@ -135,14 +135,14 @@ class PublishTests(unittest.TestCase):
                 "Release",
                 f"-p:GameManaged={managed}",
                 "-o",
-                "/out",
+                str(Path("/out")),
             ],
         )
         bz = r.publish_command(
             "dotnet", r.GAMES["below-zero"], managed, Path("/out/below-zero")
         )
         self.assertIn("-p:GameProfile=BelowZero", bz)
-        self.assertEqual(bz[-2:], ["-o", "/out/below-zero"])
+        self.assertEqual(bz[-2:], ["-o", str(Path("/out/below-zero"))])
 
     def test_publish_game_cleans_stale_and_verifies_output(self):
         with tempfile.TemporaryDirectory() as t:
