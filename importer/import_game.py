@@ -194,7 +194,91 @@ def normalize_game(selected: Path):
     return game, bundles[0]
 
 
-def validate_view_mesh(folder):
+# Tile validation facts memoised by file identity. validate_view_mesh and
+# validate_terrain_colours both decompress every detail tile (the second
+# also SHA-256s it), and publish validation repeats both on a hardlink
+# clone of the same tree. Keying by device/inode/size/mtime means a
+# hardlinked clone reuses the first pass, while a copied or mutated tile
+# (new inode or mtime) is always re-read and re-checked.
+_tile_facts_cache = {}
+_tile_facts_lock = threading.Lock()
+
+
+def _validation_workers(workers=None):
+    if workers is not None:
+        return max(1, workers)
+    override = os.environ.get("ATLAS_VALIDATION_WORKERS", "")
+    if override.isdigit():
+        return min(16, max(1, int(override)))
+    return min(8, os.cpu_count() or 1)
+
+
+def _tile_facts(source, compression, need_digest=False):
+    """(length, header_ok, vertices, indices, sha256) of a decompressed tile.
+
+    The digest is only computed for callers that check it, so a
+    mesh-only validation does not pay to hash every tile; a later
+    colour validation fills it in and subsequent passes reuse it.
+    """
+    before = source.stat()
+    key = (
+        before.st_dev,
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+        compression,
+    )
+    with _tile_facts_lock:
+        facts = _tile_facts_cache.get(key)
+    if facts is not None and (facts[4] is not None or not need_digest):
+        return facts
+    raw = source.read_bytes()
+    if compression == "zlib":
+        import zlib
+
+        raw = zlib.decompress(raw)
+    header_ok = len(raw) >= 40 and raw[:8] == b"ATLAS3D1"
+    vertices, indices = (
+        struct.unpack_from("<II", raw, 8) if header_ok else (None, None)
+    )
+    facts = (
+        len(raw),
+        header_ok,
+        vertices,
+        indices,
+        hashlib.sha256(raw).hexdigest() if need_digest else None,
+    )
+    after = source.stat()
+    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == key[:4]:
+        with _tile_facts_lock:
+            if len(_tile_facts_cache) >= 16384:
+                _tile_facts_cache.clear()
+            _tile_facts_cache[key] = facts
+    return facts
+
+
+def _parallel_tile_facts(jobs, workers):
+    """Tile facts in job order; failures are returned, not raised, so the
+    caller can raise the earliest failure in index order exactly as the
+    serial loop did. zlib and hashlib release the GIL, and tile reads
+    overlap, so threads give real parallelism here."""
+
+    def run(job):
+        if job is None:
+            return None
+        try:
+            return _tile_facts(*job)
+        except Exception as error:  # re-raised by the caller, in order
+            return error
+
+    if workers <= 1 or len(jobs) <= 1:
+        return [run(job) for job in jobs]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(run, jobs))
+
+
+
+def validate_view_mesh(folder, workers=None):
     path = folder / "terrain.bin"
     if not path.is_file() or path.stat().st_size > 400_000_040:
         raise ValueError("Missing or oversized 3D terrain")
@@ -233,35 +317,45 @@ def validate_view_mesh(folder):
         or index.get("triangles") != indices // 3
     ):
         raise ValueError("3D terrain index does not match its geometry")
+    tiles = index.get("tiles", [])
     seen = set()
-    for tile in index.get("tiles", []):
-        relative = Path(tile["file"])
-        key = tile["key"]
-        if key in seen or relative.is_absolute() or ".." in relative.parts:
-            raise ValueError("Invalid terrain tile path or duplicate key")
-        seen.add(key)
-        source = folder / relative
-        if source.is_symlink():
-            raise ValueError("Terrain tile must not be a symbolic link")
-        raw = source.read_bytes()
-        if tile.get("compression") == "zlib":
-            import zlib
-
-            raw = zlib.decompress(raw)
-        if len(raw) < 40 or raw[:8] != b"ATLAS3D1":
+    jobs = []
+    structural = {}
+    for position, tile in enumerate(tiles):
+        try:
+            relative = Path(tile["file"])
+            key = tile["key"]
+            if key in seen or relative.is_absolute() or ".." in relative.parts:
+                raise ValueError("Invalid terrain tile path or duplicate key")
+            seen.add(key)
+            source = folder / relative
+            if source.is_symlink():
+                raise ValueError("Terrain tile must not be a symbolic link")
+            jobs.append((source, tile.get("compression"), False))
+        except Exception as error:
+            structural[position] = error
+            jobs.append(None)
+    facts = _parallel_tile_facts(jobs, _validation_workers(workers))
+    for position, tile in enumerate(tiles):
+        if position in structural:
+            raise structural[position]
+        result = facts[position]
+        if isinstance(result, Exception):
+            raise result
+        length, header_ok, count, refs, _digest = result
+        if not header_ok:
             raise ValueError("Invalid terrain tile header")
-        count, refs = struct.unpack_from("<II", raw, 8)
         if (
             count != tile["vertices"]
             or refs != tile["indices"]
             or refs % 3
-            or len(raw) != 40 + count * 24 + refs * 4
+            or length != 40 + count * 24 + refs * 4
         ):
             raise ValueError("Truncated terrain tile")
     return {"vertices": vertices, "triangles": indices // 3}
 
 
-def validate_terrain_colours(data):
+def validate_terrain_colours(data, workers=None):
     """Colour bindings belong to one exact mesh, while textures remain independently owned."""
     folder = data / "terrain-colours"
     doc = json.loads((folder / "index.json").read_text(encoding="utf-8-sig"))
@@ -319,24 +413,38 @@ def validate_terrain_colours(data):
             (folder / "material-sampling-index.json").read_text(encoding="utf-8-sig")
         )
         bindings = {item["key"]: item for item in sampling.get("tiles", [])}
-        for tile in tiles:
-            binding = bindings.get(tile["key"])
-            if not binding:
-                raise ValueError("Missing terrain tile material bindings")
-            relative = Path(binding["file"])
-            if relative.is_absolute() or ".." in relative.parts:
-                raise ValueError("Invalid tile binding path")
-            report = binding["report"]
-            if (folder / relative).stat().st_size != tile["vertices"] or report[
-                "vertex_count"
-            ] != tile["vertices"]:
-                raise ValueError("Truncated terrain tile material bindings")
-            raw = (data / "mesh3d" / tile["file"]).read_bytes()
-            if tile.get("compression") == "zlib":
-                import zlib
-
-                raw = zlib.decompress(raw)
-            if report["source_mesh_sha256"] != hashlib.sha256(raw).hexdigest():
+        jobs = []
+        structural = {}
+        reports = []
+        for position, tile in enumerate(tiles):
+            try:
+                binding = bindings.get(tile["key"])
+                if not binding:
+                    raise ValueError("Missing terrain tile material bindings")
+                relative = Path(binding["file"])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError("Invalid tile binding path")
+                report = binding["report"]
+                if (folder / relative).stat().st_size != tile["vertices"] or report[
+                    "vertex_count"
+                ] != tile["vertices"]:
+                    raise ValueError("Truncated terrain tile material bindings")
+                reports.append(report)
+                jobs.append(
+                    (data / "mesh3d" / tile["file"], tile.get("compression"), True)
+                )
+            except Exception as error:
+                structural[position] = error
+                reports.append(None)
+                jobs.append(None)
+        facts = _parallel_tile_facts(jobs, _validation_workers(workers))
+        for position in range(len(tiles)):
+            if position in structural:
+                raise structural[position]
+            result = facts[position]
+            if isinstance(result, Exception):
+                raise result
+            if reports[position]["source_mesh_sha256"] != result[4]:
                 raise ValueError(
                     "Terrain tile material bindings belong to another mesh"
                 )

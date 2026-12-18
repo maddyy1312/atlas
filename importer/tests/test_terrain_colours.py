@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from import_game import Importer, validate_terrain_colours
+from import_game import Importer, validate_terrain_colours, validate_view_mesh
 from manage_data import delete
 
 
@@ -103,6 +103,97 @@ class TerrainColourTests(unittest.TestCase):
             self.assertEqual((output / "marker.txt").read_text(), "keep")
             index = json.loads((output / "index.json").read_text())
             self.assertEqual(index["vertex_count"], 1)
+
+    def tile_fixture(self, root, count=24):
+        """Overview plus compressed detail tiles with colour bindings."""
+        import zlib
+
+        index = self.fixture(root)
+        (root / "mesh3d/tiles").mkdir()
+        (root / "terrain-colours/bindings").mkdir()
+        (root / "mesh3d/index.json").write_text(
+            json.dumps(dict(version=1, vertices=1, triangles=1, tiles=[]))
+        )
+        tiles, bindings = [], []
+        for number in range(count):
+            raw = b"ATLAS3D1" + struct.pack(
+                "<II6f6f3I", 1, 3, *([float(number)] * 12), 0, 0, 0
+            )
+            key = f"tile{number:02d}"
+            (root / f"mesh3d/tiles/{key}.bin.z").write_bytes(
+                zlib.compress(raw, 1)
+            )
+            tiles.append(
+                dict(
+                    key=key,
+                    file=f"tiles/{key}.bin.z",
+                    compression="zlib",
+                    vertices=1,
+                    indices=3,
+                )
+            )
+            (root / f"terrain-colours/bindings/{key}.bin").write_bytes(b"\0")
+            bindings.append(
+                dict(
+                    key=key,
+                    file=f"bindings/{key}.bin",
+                    report=dict(
+                        vertex_count=1,
+                        source_mesh_sha256=hashlib.sha256(raw).hexdigest(),
+                    ),
+                )
+            )
+        (root / "mesh3d/index.json").write_text(
+            json.dumps(dict(version=1, vertices=1, triangles=1, tiles=tiles))
+        )
+        (root / "terrain-colours/material-sampling-index.json").write_text(
+            json.dumps(dict(tiles=bindings))
+        )
+        return tiles
+
+    def test_parallel_tile_validation_accepts_valid_tiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.tile_fixture(root)
+            self.assertEqual(
+                validate_view_mesh(root / "mesh3d", workers=4),
+                {"vertices": 1, "triangles": 1},
+            )
+            # Second pass reuses the fused tile facts and still passes.
+            validate_terrain_colours(root, workers=4)
+
+    def test_parallel_tile_validation_raises_earliest_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tiles = self.tile_fixture(root)
+            # Corrupt an early tile and duplicate a later key: the serial
+            # loop raised the corruption first, and so must the pool.
+            (root / "mesh3d/tiles/tile02.bin.z").write_bytes(b"not zlib")
+            tiles.append(dict(tiles[5]))
+            (root / "mesh3d/index.json").write_text(
+                json.dumps(dict(version=1, vertices=1, triangles=1, tiles=tiles))
+            )
+            with self.assertRaises(Exception) as caught:
+                validate_view_mesh(root / "mesh3d", workers=4)
+            self.assertNotIn("duplicate", str(caught.exception))
+
+    def test_tile_validation_rechecks_mutated_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.tile_fixture(root, count=4)
+            validate_terrain_colours(root, workers=2)
+            # Replace a tile with different geometry of the same shape;
+            # the new inode must not reuse the memoised digest.
+            import zlib
+
+            raw = b"ATLAS3D1" + struct.pack(
+                "<II6f6f3I", 1, 3, *([99.0] * 12), 0, 0, 0
+            )
+            replacement = root / "mesh3d/tiles/replacement.bin.z"
+            replacement.write_bytes(zlib.compress(raw, 1))
+            replacement.replace(root / "mesh3d/tiles/tile01.bin.z")
+            with self.assertRaisesRegex(ValueError, "another mesh"):
+                validate_terrain_colours(root, workers=2)
 
     def test_delete_colours_keeps_mesh_and_map(self):
         with tempfile.TemporaryDirectory() as tmp:
