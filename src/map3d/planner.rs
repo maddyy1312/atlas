@@ -447,11 +447,7 @@ impl View {
             }
         }
         let gpu = self.gpu.as_ref().unwrap();
-        let names: BTreeSet<_> = instances
-            .iter()
-            .map(|i| i.mesh.clone())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let names = mesh_names(instances);
         for name in &names {
             if gpu.lock().unwrap().meshes.contains_key(name)
                 || self.pending.contains_key(name)
@@ -550,16 +546,12 @@ impl View {
         let Some(gl) = gl else {
             return;
         };
+        // Combine the ghost before loading: loading only the placed
+        // instances never queued a never-placed piece's model, so its
+        // placement preview stayed invisible until after the first
+        // piece was placed (which finally triggered the load).
+        let instances = with_ghost(instances, ghost);
         self.load(ui, gl, &instances);
-        // Ghost preview instances only exist while placing; combine
-        // then, otherwise paint the shared Arc directly.
-        let instances: Arc<[Instance]> = if ghost.is_empty() {
-            instances
-        } else {
-            let mut combined = instances.to_vec();
-            combined.extend(ghost);
-            combined.into()
-        };
         let Some(gpu) = self.gpu.clone() else {
             return;
         };
@@ -604,6 +596,28 @@ impl View {
             g.lock().unwrap().destroy(gl);
         }
     }
+}
+/// Placed instances plus any placement-preview (ghost) instances.
+/// Ghost-only frames paint the shared Arc directly when there is no
+/// ghost; otherwise the ghost is appended after the placed pieces.
+fn with_ghost(instances: Arc<[Instance]>, ghost: Vec<Instance>) -> Arc<[Instance]> {
+    if ghost.is_empty() {
+        instances
+    } else {
+        let mut combined = instances.to_vec();
+        combined.extend(ghost);
+        combined.into()
+    }
+}
+
+/// Model names a frame needs loaded, ghost included: the preview of a
+/// piece that has never been placed must load before it can show.
+fn mesh_names(instances: &[Instance]) -> BTreeSet<String> {
+    instances
+        .iter()
+        .map(|i| i.mesh.clone())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 fn yaw_point(p: V3, yaw: f32) -> V3 {
     let (s, c) = yaw.to_radians().sin_cos();
@@ -1749,5 +1763,46 @@ mod material_policy_tests {
             ),
             0
         );
+    }
+}
+
+#[cfg(test)]
+mod ghost_preview_tests {
+    use super::*;
+
+    fn instance(id: u64, mesh: &str) -> Instance {
+        Instance {
+            id,
+            mesh: mesh.into(),
+            position: [0.; 3],
+            yaw: 0.,
+            bounds: [0.; 6],
+            color: [1.; 3],
+        }
+    }
+
+    #[test]
+    fn ghost_model_loads_before_any_piece_is_placed() {
+        // Regression: paint loaded only placed instances, so the
+        // preview of a never-placed piece never queued its model and
+        // stayed invisible until after the first placement.
+        let frame = with_ghost(
+            Arc::from([] as [Instance; 0]),
+            vec![instance(0, "base-planner-models/room.atlasmesh")],
+        );
+        assert_eq!(frame.len(), 1);
+        assert_eq!(
+            mesh_names(&frame),
+            BTreeSet::from(["base-planner-models/room.atlasmesh".to_owned()])
+        );
+        // Placed pieces keep their order ahead of the ghost, and a
+        // ghost-free frame reuses the shared instances unchanged.
+        let placed: Arc<[Instance]> = vec![instance(1, "placed.atlasmesh")].into();
+        let frame = with_ghost(placed.clone(), vec![instance(0, "ghost.atlasmesh")]);
+        assert_eq!(frame.iter().map(|i| i.id).collect::<Vec<_>>(), vec![1, 0]);
+        assert!(Arc::ptr_eq(
+            &placed,
+            &with_ghost(placed.clone(), Vec::new())
+        ));
     }
 }
