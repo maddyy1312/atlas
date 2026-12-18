@@ -503,24 +503,24 @@ impl Setup {
                 }
             }
             ImportMode::Full => {
-                add((160. * 1_048_576., 120.));
-                for o in &options {
-                    if self.setup_maps.contains(&o.id) {
-                        add(crate::estimates::map(
+                let maps: Vec<_> = options
+                    .iter()
+                    .filter(|o| self.setup_maps.contains(&o.id))
+                    .map(|o| {
+                        crate::estimates::map(
                             o.cell_metres,
                             o.source == "full",
                             self.setup_textures.contains(&o.id),
-                        ));
-                    }
-                }
-                for key in &self.setup_sections {
-                    add(section_estimate(key));
-                }
+                        )
+                    })
+                    .collect();
+                let sections: Vec<_> = self.setup_sections.iter().map(String::as_str).collect();
+                add(crate::estimates::full_import(&maps, &sections));
             }
-            ImportMode::Section(key) => add(section_estimate(key)),
-            ImportMode::Encyclopedia => add(section_estimate("encyclopedia")),
-            ImportMode::Crafting => add(section_estimate("crafting")),
-            ImportMode::Events => add(section_estimate("event-entries")),
+            ImportMode::Section(key) => add(crate::estimates::section(key)),
+            ImportMode::Encyclopedia => add(crate::estimates::section("encyclopedia")),
+            ImportMode::Crafting => add(crate::estimates::section("crafting")),
+            ImportMode::Events => add(crate::estimates::section("event-entries")),
         }
         result
     }
@@ -1311,24 +1311,6 @@ fn step_label(name: &str) -> String {
 }
 
 /// Conservative planning baselines for optional import families (not measured sizes).
-fn section_estimate(key: &str) -> (f64, f64) {
-    let (mb, seconds) = match key {
-        "audio" | "event-audio" => (500., 600.),
-        "encyclopedia" => (1500., 900.),
-        "aurora-models" => (90., 180.),
-        "base-models" => (1900., 900.),
-        "object-models" => (2500., 1200.),
-        key if key.contains("model") => (900., 600.),
-        key if key.contains("texture") => (600., 480.),
-        key if key.contains("icon") || key.contains("image") => (100., 120.),
-        "crafting" => (40., 90.),
-        "event-entries" | "events" => (5., 60.),
-        "terrain" | "mesh3d" | "map" | "all" => (500., 600.),
-        _ => (25., 60.),
-    };
-    (mb * 1_048_576., seconds)
-}
-
 #[cfg(test)]
 mod progress_tests {
     use super::*;
