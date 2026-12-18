@@ -63,6 +63,14 @@ EXPECTED_OUTPUT = (
     "TerrainProbe.runtimeconfig.json",
 )
 
+# Some SDKs emit debug symbols next to the dll despite the publish flags
+# below. They are authored build output, not game assemblies, so strip
+# them instead of failing verification. Failing here used to abort the
+# run after Subnautica and before Below Zero was ever attempted, and
+# deleting the .pdb by hand did not help: the next run's Subnautica
+# publish simply regenerated it and failed again.
+STRIPPED_OUTPUT = ("TerrainProbe.pdb",)
+
 
 def managed_candidates(game_root: Path, game: dict) -> list[Path]:
     """Managed folder layouts inside one exact game install folder."""
@@ -207,6 +215,9 @@ def publish_command(dotnet: str, game: dict, managed: Path, output: Path) -> lis
         "-c",
         "Release",
         f"-p:GameManaged={managed}",
+        # No debug symbols in published/; see STRIPPED_OUTPUT.
+        "-p:DebugType=none",
+        "-p:DebugSymbols=false",
     ]
     if game["profile"]:
         command.append(f"-p:GameProfile={game['profile']}")
@@ -256,6 +267,8 @@ def publish_game(
         raise SystemExit(
             f"{game['label']}: dotnet publish failed (exit {result.returncode})."
         )
+    for name in STRIPPED_OUTPUT:
+        (output / name).unlink(missing_ok=True)
     verify_output(output, game)
     print(f"{game['label']}: published to {output}")
 
@@ -325,10 +338,19 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     dotnet = check_dotnet()
+    # Attempt every found game even if one fails, so a Subnautica
+    # problem can never silently leave Below Zero unpublished (or the
+    # reverse). Failures are reported together at the end.
+    failures = []
     for key, game in GAMES.items():
         if key in found:
             print(f"{game['label']}: using {found[key]}")
-            publish_game(dotnet, game, found[key])
+            try:
+                publish_game(dotnet, game, found[key])
+            except SystemExit as error:
+                failures.append(str(error))
+    if failures:
+        raise SystemExit("\n".join(failures))
     print("Done. Source builds will use the republished helper on next import.")
     return 0
 

@@ -134,6 +134,8 @@ class PublishTests(unittest.TestCase):
                 "-c",
                 "Release",
                 f"-p:GameManaged={managed}",
+                "-p:DebugType=none",
+                "-p:DebugSymbols=false",
                 "-o",
                 str(Path("/out")),
             ],
@@ -162,6 +164,60 @@ class PublishTests(unittest.TestCase):
                 r.publish_game("dotnet", game, Path("/managed"), run=fake_run)
             self.assertFalse((published / "stale.dll").exists())
             self.assertTrue((below_zero / "keep.txt").exists())
+
+    def test_publish_both_profiles_strips_pdb_each_time(self):
+        # Regression: the SDK emitted TerrainProbe.pdb on every publish,
+        # verification failed after Subnautica, and Below Zero was never
+        # attempted. Deleting the .pdb between runs could not help
+        # because the next Subnautica publish regenerated it.
+        with tempfile.TemporaryDirectory() as t:
+            published = Path(t) / "published"
+            games = {
+                "subnautica": dict(r.GAMES["subnautica"], output=published),
+                "below-zero": dict(
+                    r.GAMES["below-zero"], output=published / "below-zero"
+                ),
+            }
+
+            def fake_run(command, check=False):
+                output = Path(command[command.index("-o") + 1])
+                for name in (*r.EXPECTED_OUTPUT, "TerrainProbe.pdb"):
+                    (output / name).write_bytes(b"out")
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(r, "PUBLISHED", published):
+                for game in games.values():
+                    r.publish_game("dotnet", game, Path("/managed"), run=fake_run)
+
+            self.assertEqual(
+                sorted(child.name for child in published.iterdir()),
+                sorted((*r.EXPECTED_OUTPUT, "below-zero")),
+            )
+            self.assertEqual(
+                sorted(child.name for child in (published / "below-zero").iterdir()),
+                sorted(r.EXPECTED_OUTPUT),
+            )
+
+    def test_main_attempts_below_zero_even_if_subnautica_fails(self):
+        found = {
+            "subnautica": Path("/sn/Managed"),
+            "below-zero": Path("/bz/Managed"),
+        }
+        attempted = []
+
+        def fake_publish(dotnet, game, managed):
+            attempted.append(game["label"])
+            if game["label"] == "Subnautica":
+                raise SystemExit("Subnautica: boom")
+
+        with (
+            mock.patch.object(r, "detect_managed", return_value=(found, [])),
+            mock.patch.object(r, "check_dotnet", return_value="dotnet"),
+            mock.patch.object(r, "publish_game", side_effect=fake_publish),
+        ):
+            with self.assertRaises(SystemExit):
+                r.main(["--require-both"])
+        self.assertEqual(attempted, ["Subnautica", "Below Zero"])
 
     def test_verify_output_rejects_game_assemblies(self):
         with tempfile.TemporaryDirectory() as t:
