@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_sections as sections
 from terrain_cache import TerrainCache
+from timing import Timing, format_duration, format_elapsed
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parent
@@ -77,6 +78,7 @@ class ImportCancelled(Exception):
 
 _activity = ("Preparing import", "Preparing import", time.monotonic())
 _emit_lock = threading.Lock()
+_import_started = time.monotonic()
 
 
 def emit(event="progress", **values):
@@ -88,6 +90,9 @@ def emit(event="progress", **values):
                 values["message"],
                 time.monotonic(),
             )
+        values.setdefault(
+            "elapsed_seconds", round(time.monotonic() - _import_started, 3)
+        )
         print(json.dumps(dict(event=event, **values)), flush=True)
 
 
@@ -817,6 +822,17 @@ class Importer:
         from script_progress import ScriptProgress, plan
 
         self.script_progress = ScriptProgress(plan(args), emit)
+        self.timing = Timing()
+
+    def _timing(self):
+        timing = self.__dict__.get("timing")
+        if timing is None:
+            timing = self.timing = Timing()
+        return timing
+
+    def emit_timing_summary(self):
+        for line in self._timing().summary_lines():
+            emit(event="timing", stage="Import timing", message=line)
 
     def start_monitor(self):
         # Includes in-process copying, validation and cleanup, not just subprocesses.
@@ -1028,6 +1044,9 @@ class Importer:
                 time.sleep(0.15)
             relay()  # Fast final batches can finish between polling intervals.
             if process.returncode:
+                self._timing().record(
+                    "tool", label or self.stage, time.monotonic() - started
+                )
                 tail = self.log.read_text(errors="replace", encoding="utf-8-sig")[
                     -5000:
                 ]
@@ -1035,9 +1054,11 @@ class Importer:
                     f"{label or self.stage} failed (exit {process.returncode}). See {self.log}\n"
                     + tail
                 )
+        duration = time.monotonic() - started
+        self._timing().record("tool", label or self.stage, duration)
         emit(
             stage=self.stage,
-            message=f"Finished {label or self.stage} ({time.monotonic() - started:.1f}s)",
+            message=f"Finished {label or self.stage} in {format_duration(duration)}",
             progress=1.0,
         )
 
@@ -1109,13 +1130,23 @@ class Importer:
         if destination.exists():
             shutil.rmtree(destination)
         cache = self.export_cache()
-        if cache.cached(source, options):
+        was_cached = cache.cached(source, options)
+        started = time.monotonic()
+        cache.export(source, destination, options)
+        duration = time.monotonic() - started
+        self._timing().record(
+            "tool", "Asset export: " + source.name, duration, cached=was_cached
+        )
+        if was_cached:
             emit(
                 stage=self.stage,
-                message="Reusing cached export of " + source.name,
+                message=(
+                    "Reusing cached export of "
+                    + source.name
+                    + f" (restored in {format_duration(duration)})"
+                ),
                 progress=None,
             )
-        cache.export(source, destination, options)
 
     def compile(self, name):
         suffix = ".exe" if os.name == "nt" else ""
@@ -1312,8 +1343,14 @@ class Importer:
         cache = (
             TerrainCache(self, mesh_only, width) if hasattr(self, "bundles") else None
         )
+        restore_started = time.monotonic()
         if cache and cache.restore():
-            self.step("Reusing validated terrain import")
+            duration = time.monotonic() - restore_started
+            self._timing().record("tool", "Terrain cache restore", duration, cached=True)
+            self.step(
+                "Reusing validated terrain import"
+                f" (restored in {format_duration(duration)})"
+            )
             tracker = getattr(self, "script_progress", None)
             if tracker:
                 if getattr(self.args, "terrain_source", "mini2") == "full":
@@ -1476,7 +1513,37 @@ class Importer:
             json.dumps(payload, sort_keys=True, default=str).encode()
         ).hexdigest()
 
+    STAGE_LABELS = {
+        "map": "Map",
+        "encyclopedia": "Encyclopedia",
+        "recipes": "Crafting recipes",
+        "events": "Events",
+        "base-planner": "Base Planning",
+        "encyclopedia-reference": "Encyclopedia reference",
+        "planning": "Planning",
+        "field-guide": "Field guide",
+    }
+
     def cached_stage(self, name, run, extra=None, entries=None):
+        label = self.STAGE_LABELS.get(name, name)
+        emit(stage=name, message=f"Starting {label} stage", progress=None)
+        started = time.monotonic()
+        cached = False
+        try:
+            cached = bool(self._cached_stage(name, run, extra=extra, entries=entries))
+        finally:
+            duration = time.monotonic() - started
+            self._timing().record("stage", label, duration, cached=cached)
+            emit(
+                stage=name,
+                message=(
+                    f"Finished {label} stage in {format_duration(duration)}"
+                    + (" (cached, restored)" if cached else "")
+                ),
+                progress=None,
+            )
+
+    def _cached_stage(self, name, run, extra=None, entries=None):
         """Skip a stage whose inputs are unchanged since a previous import.
 
         Outputs are the top-level data entries the stage created or changed;
@@ -1509,7 +1576,7 @@ class Importer:
                     elif destination.exists():
                         destination.unlink()
                     _link_entry(cache / "files" / entry, destination)
-                return
+                return True
         before = (
             {
                 entry.name: _entry_signature(entry)
@@ -1603,7 +1670,20 @@ class Importer:
             except (OSError, ValueError):
                 cached = False
         if cached:
+            started = time.monotonic()
             _link_entry(materials / "files", output, copy=True)
+            duration = time.monotonic() - started
+            self._timing().record(
+                "tool", "Terrain colours materials cache", duration, cached=True
+            )
+            emit(
+                stage=self.stage,
+                message=(
+                    "Reusing cached terrain colour materials"
+                    f" (restored in {format_duration(duration)})"
+                ),
+                progress=None,
+            )
         else:
             self.tool(
                 "extract_terrain_colours.py",
@@ -2209,6 +2289,20 @@ class Importer:
         self.execute_addon("encyclopedia")
 
     def execute_addon(self, key, skip_textures=False):
+        emit(stage=key, message=f"Starting {key} section", progress=None)
+        started = time.monotonic()
+        try:
+            return self._execute_addon(key, skip_textures=skip_textures)
+        finally:
+            duration = time.monotonic() - started
+            self._timing().record("stage", key, duration)
+            emit(
+                stage=key,
+                message=f"Finished {key} section in {format_duration(duration)}",
+                progress=None,
+            )
+
+    def _execute_addon(self, key, skip_textures=False):
         if (
             getattr(self, "identity", "subnautica") == "below-zero"
             and key in {"base-planner", "planning", "field-guide"}
@@ -2669,6 +2763,7 @@ class Importer:
             raise errors[0]
 
     def execute(self):
+        preparation_started = time.monotonic()
         self.step("Validating tools and game files")
         self.run([self.args.dotnet, "--info"])
         # One union SchemaProbe pass serves events, reference, planning and
@@ -2679,6 +2774,13 @@ class Importer:
             types=PLANNING_TYPES + "," + FIELD_GUIDE_TYPES,
         )
         self.tool("extract_event_audio.py", "--game", self.game, "--check-library")
+        preparation = time.monotonic() - preparation_started
+        self._timing().record("stage", "Preparation", preparation)
+        emit(
+            stage="Preparation",
+            message=f"Finished Preparation stage in {format_duration(preparation)}",
+            progress=None,
+        )
         def map_stage():
             self.map_data()
             self.terrain_colours(self.build / "data")
@@ -2775,12 +2877,23 @@ class Importer:
         self.cached_stage(
             "field-guide", self.field_guide, entries=["field-guide.json"]
         )
+        finalisation_started = time.monotonic()
         self.step("Validating complete dataset")
         counts = validate_data(self.build / "data")
         validate_reference_data(self.build / "data")
         self.check_cancel()
         self.step("Activating local data cache")
         self.publish(counts, validated=True)
+        finalisation = time.monotonic() - finalisation_started
+        self._timing().record("stage", "Validation and publication", finalisation)
+        emit(
+            stage="Finalising import",
+            message=(
+                "Finished Validation and publication stage in "
+                + format_duration(finalisation)
+            ),
+            progress=None,
+        )
         emit(
             event="complete",
             stage="Complete",
@@ -3284,12 +3397,15 @@ def main(argv=None):
             importer.execute_addon("events")
         else:
             importer.execute()
+        importer.emit_timing_summary()
         importer.script_progress.complete()
         return 0
     except ImportCancelled as error:
         emit(event="cancelled", stage="Cancelled", message=str(error))
         return 2
     except Exception as error:
+        if importer is not None:
+            importer.emit_timing_summary()
         emit(event="error", stage="Import failed", message=str(error))
         return 1
     finally:
