@@ -288,6 +288,28 @@ pub fn path_field(
     ui.add(edit)
 }
 
+/// One labelled path-field row with an explicit measured label column.
+/// Deliberately not an `egui::Grid`: a grid bootstraps column widths
+/// from the previous frame, so inside the wrap-mode scroll areas a
+/// label wraps to the minimum column width on frame one ("Pyth / on")
+/// and the column never grows back. Here the label column is sized by
+/// the caller from measured text and the field takes the rest.
+pub fn labelled_path_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    label_width: f32,
+    path: &mut String,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [label_width, row_height(ui)],
+            egui::Label::new(label).truncate(),
+        );
+        path_field(ui, path, 0.0, None)
+    })
+    .inner
+}
+
 /// Interaction rules shared by every screen:
 ///
 /// - Destructive actions use `danger_button` (red) and, when they affect
@@ -631,7 +653,17 @@ pub fn stat_grid_columns<R>(
         .num_columns(columns)
         .striped(true)
         .spacing(GRID_SPACING)
-        .show(ui, content)
+        .show(ui, |ui| {
+            // Grid columns bootstrap from the previous frame's
+            // widths. Under the scroll areas' wrap mode a label wraps
+            // to the minimum column width on frame one and the column
+            // never grows back (the Tool locations "Pyth / on" bug).
+            // Extend lets each cell report its intrinsic width so
+            // columns size to their longest entry; the surrounding
+            // scroll area handles any genuine overflow.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            content(ui)
+        })
         .inner
 }
 
@@ -647,6 +679,10 @@ pub fn stat_grid_capped<R>(
         .num_columns(2)
         .striped(true)
         .spacing(GRID_SPACING)
+        // Values wrap within the cap, but the first frame must not
+        // bootstrap columns at the interact-size minimum and strand
+        // labels wrapping per word (see `stat_grid_columns`).
+        .min_col_width((max_col_width * 0.5).clamp(80.0, 160.0))
         .max_col_width(max_col_width)
         .show(ui, content)
         .inner
@@ -1156,6 +1192,81 @@ mod tests {
         assert_eq!(color_tint(GREEN), [91. / 255., 220. / 255., 155. / 255.]);
         assert!(color_tint(RED).iter().all(|v| *v < 1.));
         assert!(color_tint(ACCENT).iter().all(|v| *v > 0.));
+    }
+
+    #[test]
+    fn labelled_path_fields_and_stat_grid_do_not_collapse_in_wrap_scroll() {
+        // Regression: Tool locations labels wrapped per character
+        // ("Pyth / on") because grid columns bootstrap from the
+        // previous frame inside the wrap-mode scroll areas.
+        let ctx = egui::Context::default();
+        let mut python = "python3".to_owned();
+        let mut assetstudio = String::new();
+        let mut field_widths = Vec::new();
+        let mut output = None;
+        for _ in 0..3 {
+            field_widths.clear();
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 700.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        central_scroll(ui, "test-tool-locations", |ui| {
+                            let label_width = ["Python", "AssetStudio CLI DLL"]
+                                .iter()
+                                .map(|label| text_width(ui, label))
+                                .fold(0.0_f32, f32::max)
+                                + SPACE_MD;
+                            assert!(label_width > 110., "label column {label_width}");
+                            field_widths.push(
+                                labelled_path_field(ui, "Python", label_width, &mut python)
+                                    .rect
+                                    .width(),
+                            );
+                            field_widths.push(
+                                labelled_path_field(
+                                    ui,
+                                    "AssetStudio CLI DLL",
+                                    label_width,
+                                    &mut assetstudio,
+                                )
+                                .rect
+                                .width(),
+                            );
+                            stat_grid(ui, "test-wrap-stats", |ui| {
+                                ui.weak("AssetStudio CLI DLL");
+                                ui.label("Loaded");
+                                ui.end_row();
+                            });
+                        });
+                    });
+                },
+            ));
+        }
+        assert!(
+            field_widths.iter().all(|width| *width > 300.),
+            "fields collapsed: {field_widths:?}"
+        );
+        let output = output.unwrap();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "AssetStudio CLI DLL" => {
+                    Some(text.galley.size())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), 2, "label shapes: {labels:?}");
+        for size in labels {
+            assert!(size.x > 110. && size.y < 30., "label wrapped: {size:?}");
+        }
     }
 
     #[test]

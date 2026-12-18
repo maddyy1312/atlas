@@ -372,6 +372,10 @@ impl Manager {
                 crate::ui_polish::central_scroll(ui, "import-data-scroll", |ui| {
                     egui::Grid::new("import-data-all")
                         .num_columns(4)
+                        // First frame must not bootstrap columns at
+                        // the interact-size minimum (labels would
+                        // wrap per word and never recover).
+                        .min_col_width(110.0)
                         .spacing([16.0, 6.0])
                         .show(ui, |ui| {
                             if let Some(a) = self.row(ui, root, "all", "All import data", &[]) {
@@ -407,6 +411,7 @@ impl Manager {
                                 let key = group.to_lowercase();
                                 egui::Grid::new(format!("import-data-{key}"))
                                     .num_columns(4)
+                                    .min_col_width(110.0)
                                     .spacing([16.0, 6.0])
                                     .show(ui, |ui| {
                                         if let Some(a) =

@@ -972,11 +972,18 @@ impl Setup {
                     ));
                     ui.collapsing("Tool locations", |ui| {
                         ui.label("Leave AssetStudio and .NET blank to use the private tools cache or an installed runtime.");
-                        egui::Grid::new("setup_tools").show(ui,|ui| {
-                            ui.label("Python");ui.text_edit_singleline(&mut self.python);ui.end_row();
-                            ui.label("AssetStudio CLI DLL");ui.text_edit_singleline(&mut self.assetstudio);ui.end_row();
-                            ui.label(".NET executable");ui.text_edit_singleline(&mut self.dotnet);ui.end_row();
-                        });
+                        // Explicit measured label column, not a Grid:
+                        // grid columns bootstrap from the previous
+                        // frame and collapsed to per-character wrapping
+                        // inside the wrap-mode scroll area.
+                        let label_width = ["Python", "AssetStudio CLI DLL", ".NET executable"]
+                            .iter()
+                            .map(|label| crate::ui_polish::text_width(ui, label))
+                            .fold(0.0_f32, f32::max)
+                            + crate::ui_polish::SPACE_MD;
+                        crate::ui_polish::labelled_path_field(ui, "Python", label_width, &mut self.python);
+                        crate::ui_polish::labelled_path_field(ui, "AssetStudio CLI DLL", label_width, &mut self.assetstudio);
+                        crate::ui_polish::labelled_path_field(ui, ".NET executable", label_width, &mut self.dotnet);
                         ui.label(egui::RichText::new("ILSpy's desktop app and MCP server are not required. The importer uses an assembly-reading helper locally.").small().weak());
                     });
                     let action = match &self.mode {
