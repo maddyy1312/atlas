@@ -86,7 +86,7 @@ pub fn read_projection(root: &Path, exploded: bool) -> Result<Projection, String
     let folder = root.join("aurora-models");
     let index: Index = serde_json::from_reader(std::io::BufReader::new(
         std::fs::File::open(folder.join("index.json"))
-            .map_err(|_| "Import Aurora models and textures in Game data.".to_string())?,
+            .map_err(|_| "Import Aurora models and textures in Import data.".to_string())?,
     ))
     .map_err(|e| e.to_string())?;
     if index.schema_version != 1 {

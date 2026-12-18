@@ -5,7 +5,7 @@ This guide describes how Atlas is divided up and the contracts that keep importe
 ## Application structure
 
 - `src/main.rs` owns the eframe application, top-level tabs, and the map interaction loop. `Atlas` is the map screen and holds temporary UI state such as the selected objects, map center, zoom, and custom pins. `DistributionApp` owns each tab and routes global actions, including save-location navigation.
-- `src/maps.rs`, `src/overlays.rs`, `src/identifiers.rs`, and `src/filters.rs` provide map geometry and the map's extracted object data. `src/lib.rs` and `src/assets.rs` validate and load the imported map cache. Map data is cached globally for a session; replacing it requires the restart flow in Game data.
+- `src/maps.rs`, `src/overlays.rs`, `src/identifiers.rs`, and `src/filters.rs` provide map geometry and the map's extracted object data. `src/lib.rs` and `src/assets.rs` validate and load the imported map cache. Map data is cached globally for a session; replacing it requires the restart flow in Import data.
 - `src/encyclopedia.rs`, `src/crafting.rs`, `src/events.rs`, and `src/saves.rs` each own one non-map screen. Keep screen-specific selection and search state inside that screen. Shared save state is passed as an `Arc<serde_json::Value>` snapshot; screens must not independently reread the save folder.
 - `src/crafting_model.rs` builds the recipe graph and material plan. It is intentionally separate from egui rendering so recipe expansion, quantity arithmetic, and checklist completion can be reasoned about independently.
 - `src/audio.rs` reads only the locally imported audio index and files. It guards media paths before opening files and owns playback state.
@@ -29,7 +29,7 @@ When extending save coverage, first confirm the field definitions and serializat
 
 ## Imported data and personal state
 
-Imported game-derived files live under the user's application data directory (`data/`). Personal settings and crafting selections live alongside that directory, not inside an imported dataset. The Game data manager removes or replaces only files owned by the selected catalog section. If a new generated file is added, update all of these places:
+Imported game-derived files live under the user's application data directory (`data/`). Personal settings and crafting selections live alongside that directory, not inside an imported dataset. The Import data manager removes or replaces only files owned by the selected catalog section. If a new generated file is added, update all of these places:
 
 1. the relevant extractor and its validation;
 2. `distribution/data-sections.json` and `importer/data_sections.py` ownership;

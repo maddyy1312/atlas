@@ -1,6 +1,6 @@
 # Static world models
 
-Alien bases and Degasi bases have separate controls under **Map layer → Object Renders**, each with a model-texture switch. Import **Alien and Degasi base models** in Game data first. Filled views use teal for alien facilities and amber for Degasi bases, at the same opacity as Aurora, without outlines. These controls are shared by 2D/3D; PNG exports snapshot their own selections. Both categories start disabled.
+Alien bases and Degasi bases have separate controls under **Map layer → Object Renders**, each with a model-texture switch. Import **Alien and Degasi base models** in Import data first. Filled views use teal for alien facilities and amber for Degasi bases, at the same opacity as Aurora, without outlines. These controls are shared by 2D/3D; PNG exports snapshot their own selections. Both categories start disabled.
 
 ## Where the geometry comes from
 
@@ -54,7 +54,7 @@ LOD paths are grouped by their hierarchy names with the LOD suffix removed. The 
 
 Containment architecture includes authored `Precursor_Prison_*` and aquarium-pipe prefabs that live directly under Doodads/Precursor, not only the Prison subdirectory. This recovers the aquarium floor, antechamber, moonpool and exterior pieces. Thermal, research and containment model chunks use their named facility's main cave layer, while explicit slice/small-cave modes still use spatial interval checks. This avoids losing a large room solely because its pivot lies across a terrain-cell boundary.
 
-Replace **Alien and Degasi base models** in Game data after upgrading. Terrain, recipes and other imported sections need no replacement. The model index records material format 3; Atlas shows a refresh hint for older base indexes.
+Replace **Alien and Degasi base models** in Import data after upgrading. Terrain, recipes and other imported sections need no replacement. The model index records material format 3; Atlas shows a refresh hint for older base indexes.
 
 
 ## Interactive camera performance

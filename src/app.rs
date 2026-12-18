@@ -732,7 +732,7 @@ impl DistributionApp {
                     if game_profile::active() == game_profile::Game::Subnautica {
                         self.navigation_tab(ui, AppScreen::Saves, "Saves");
                     }
-                    self.navigation_tab(ui, AppScreen::GameData, "Game data");
+                    self.navigation_tab(ui, AppScreen::GameData, "Import data");
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         for (screen, name) in
                             primary_tabs(game_profile::active(), self.unfinished.map_3d)
@@ -974,7 +974,7 @@ impl eframe::App for DistributionApp {
                             if let Some(error) = &self.map_error {
                                 ui.label(error);
                             }
-                            if ui.button("Open game data").clicked() {
+                            if ui.button("Open import data").clicked() {
                                 self.screen = AppScreen::GameData;
                             }
                         }

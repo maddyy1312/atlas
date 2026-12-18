@@ -684,7 +684,9 @@ impl Viewer {
                             if (self.export_options.alien || self.export_options.degasi)
                                 && !core.join("base-models/index.json").is_file()
                             {
-                                ui.weak("Import Alien and Degasi base models in Game data first.");
+                                ui.weak(
+                                    "Import Alien and Degasi base models in Import data first.",
+                                );
                             }
                             ui.checkbox(
                                 &mut self.export_options.model,
@@ -693,7 +695,7 @@ impl Viewer {
                             if self.export_options.model
                                 && !core.join("aurora-models/index.json").is_file()
                             {
-                                ui.weak("Import Aurora models and textures in Game data first.");
+                                ui.weak("Import Aurora models and textures in Import data first.");
                             }
                         });
                     }
@@ -1007,7 +1009,7 @@ impl Job {
         ] {
             if requested && !core.join(dataset).join("index.json").is_file() {
                 return Err(format!(
-                    "Import {dataset} in Game data before exporting these models."
+                    "Import {dataset} in Import data before exporting these models."
                 ));
             }
         }

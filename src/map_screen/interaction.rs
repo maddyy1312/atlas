@@ -197,7 +197,7 @@ impl Atlas {
                                     ui.checkbox(&mut self.biome_map, "Biome Map");
                                     let available = self.map_data_root.join("terrain-colours/index.json").is_file();
                                     ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain Textures"))
-                                        .on_hover_text(if available { "Show the game's ground textures in both maps." } else { "Import Terrain Textures in Game data." });
+                                        .on_hover_text(if available { "Show the game's ground textures in both maps." } else { "Import Terrain Textures in Import data." });
                                     if !self.meta.is_below_zero() { ui.checkbox(&mut self.render_floating_island, "Render floating island"); }
                                     ui.checkbox(&mut self.terrain_lod, "Distance-based terrain LOD")
                                         .on_hover_text("Turn off to load and render every tile at the selected import’s full detail in both maps. This can use substantially more memory and take longer to load.");
@@ -231,15 +231,15 @@ impl Atlas {
                                     if self.alien_bases {ui.checkbox(&mut self.alien_base_textures,"Alien base model textures");}
                                     ui.checkbox(&mut self.degasi_bases,"Degasi bases");
                                     if self.degasi_bases {ui.checkbox(&mut self.degasi_base_textures,"Degasi base model textures");}
-                                    if (self.alien_bases||self.degasi_bases)&&!storage::data_dir().join("base-models/index.json").is_file(){ui.weak("Import Alien and Degasi base models in Game data.");}
+                                    if (self.alien_bases||self.degasi_bases)&&!storage::data_dir().join("base-models/index.json").is_file(){ui.weak("Import Alien and Degasi base models in Import data.");}
                                     if let Some(error)=&self.base_models.error {ui.weak(error);}
-                                    if self.base_models.records().iter().any(|r| r.dataset=="base-models" && r.material_version<3) {ui.weak("Replace Alien and Degasi base models in Game data to refresh geometry and 2D projections.");}
+                                    if self.base_models.records().iter().any(|r| r.dataset=="base-models" && r.material_version<3) {ui.weak("Replace Alien and Degasi base models in Import data to refresh geometry and 2D projections.");}
                                     ui.checkbox(&mut self.aurora_texture,"Aurora model textures");
                                     ui.checkbox(&mut self.render_wrecks, "Wrecks");
                                     ui.checkbox(&mut self.render_lifepods, "Lifepods");
                                     ui.checkbox(&mut self.render_props, "Static props");
                                     ui.checkbox(&mut self.object_textures, "Object model textures");
-                                    if (self.render_wrecks || self.render_lifepods || self.render_props) && !storage::data_dir().join("object-models/index.json").is_file() {ui.weak("Import wreck, lifepod and static prop models in Game data.");}
+                                    if (self.render_wrecks || self.render_lifepods || self.render_props) && !storage::data_dir().join("object-models/index.json").is_file() {ui.weak("Import wreck, lifepod and static prop models in Import data.");}
                                 });
                                 }
                                 ui.collapsing("Overlays", |ui| {

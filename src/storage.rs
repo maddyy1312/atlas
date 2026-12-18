@@ -121,7 +121,7 @@ impl Settings {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        ui.strong("Game data storage");
+        ui.strong("Import data storage");
         ui.label(
             egui::RichText::new(format!("Current folder: {}", data_dir().display()))
                 .small()

@@ -351,7 +351,7 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
         ("Encyclopedia", AppScreen::Encyclopedia),
         ("Crafting", AppScreen::Crafting),
         ("Events", AppScreen::Events),
-        ("Game data", AppScreen::GameData),
+        ("Import data", AppScreen::GameData),
         ("Saves", AppScreen::Saves),
         ("Settings", AppScreen::Settings),
         ("Map", AppScreen::Map),

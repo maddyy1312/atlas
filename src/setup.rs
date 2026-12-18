@@ -897,7 +897,7 @@ impl Setup {
                     let action = match &self.mode {
                         ImportMode::Profile(request) if request.action == "delete" => "Delete selected map data",
                         ImportMode::Profile(_) => "Start selected map import",
-                        _ => "Import game data",
+                        _ => "Import data",
                     };
                     if let ImportMode::Profile(request) = &self.mode {
                         let label = crate::map_imports::options().into_iter().find(|o| o.id == request.id).map(|o| o.label).unwrap_or_else(|| "All map imports".into());

@@ -52,7 +52,7 @@ Most screens work the same for both games, using that game's data. Some things d
 
 **Base Planning** is an early preview. Left-click places a piece, right-click removes, **R** rotates, **↑/↓** change layer, **Esc** deselects. Undo/redo and copy/cut/paste use Cmd on macOS, Ctrl elsewhere. Plans only save when you save them, as a whole workspace or one base at a time, and can be shared as a single `.atlasplan` file. The planner ignores terrain and does not reproduce every placement or power rule. Details and known limits: [docs/BASE_BUILDING_RULES.md](docs/BASE_BUILDING_RULES.md), [docs/BASE_PLACEMENT_RULES.md](docs/BASE_PLACEMENT_RULES.md).
 
-**Game data** imports, replaces or deletes individual sections (entries, images, recipes, icons, audio, map detail), so you only redo what changed. Keep imported data and saves to yourself — share the app download, not your generated game-content folder.
+**Import data** imports, replaces or deletes individual sections (entries, images, recipes, icons, audio, map detail), so you only redo what changed. Keep imported data and saves to yourself — share the app download, not your generated game-content folder.
 
 <details>
 <summary>Where imported data is stored</summary>

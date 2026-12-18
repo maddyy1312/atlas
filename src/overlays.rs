@@ -502,7 +502,7 @@ impl Overlays {
         });
     }
     pub fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.add_enabled_ui(!self.features.brine_pools.is_empty(),|ui|{ui.checkbox(&mut self.brine,"Brine pools").on_hover_text("Game-authored acid trigger and water atmosphere bounds; green acidic, blue non-acidic. Import World features in Game data if unavailable.");});
+        ui.add_enabled_ui(!self.features.brine_pools.is_empty(),|ui|{ui.checkbox(&mut self.brine,"Brine pools").on_hover_text("Game-authored acid trigger and water atmosphere bounds; green acidic, blue non-acidic. Import World features in Import data if unavailable.");});
 
         if self.hazards_available {
             ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Manual preview of the radiation sphere's horizontal reach across all depths. Actual exposure depends on depth, protection and game state; this does not read your save. Shown on islands / surface layers.");

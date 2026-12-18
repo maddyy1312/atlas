@@ -317,7 +317,7 @@ impl Manager {
         self.refresh_status(ctx, root);
         let mut action = None;
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Game data");
+            ui.heading("Import data");
             ui.horizontal(|ui| {
                 ui.weak(root.display().to_string());
                 if ui
@@ -350,7 +350,7 @@ impl Manager {
                 }
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(a) = self.row(ui, root, "all", "All game data", &[]) {
+                if let Some(a) = self.row(ui, root, "all", "All import data", &[]) {
                     action = Some(a)
                 }
                 for group in [
@@ -490,7 +490,7 @@ mod tests {
             render(&mut manager);
         }
         eprintln!(
-            "Cached Game data redraw: {:?} average",
+            "Cached Import data redraw: {:?} average",
             start.elapsed() / 60
         );
         assert!(manager.status_receiver.is_none());

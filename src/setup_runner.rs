@@ -37,7 +37,7 @@ impl ImportMode {
     pub(super) fn title(&self) -> &'static str {
         match self {
             Self::Profile(_) => "Map Imports",
-            Self::Section(_) => "Import game data",
+            Self::Section(_) => "Import data",
             Self::Full => "Set up Atlas",
             Self::Encyclopedia => "Import encyclopedia",
             Self::Crafting => "Import crafting recipes",

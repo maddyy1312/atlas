@@ -81,13 +81,13 @@ Screenshots show locally imported game data. Game assets are not included in the
 </tr>
 </table>
 
-Existing users can import **Game data → Planning → Farming, food and resource renewal** for the new food and resource tables. Missing reference inputs are prepared automatically. Refresh a loaded save to read its crafting supplies. Temperature and power forecasts are estimates; scanner slots show possibilities rather than guaranteed spawns.
+Existing users can import **Import data → Planning → Farming, food and resource renewal** for the new food and resource tables. Missing reference inputs are prepared automatically. Refresh a loaded save to read its crafting supplies. Temperature and power forecasts are estimates; scanner slots show possibilities rather than guaranteed spawns.
 
 ## Manage imported data
 
-Use **Game data** to import, replace or delete individual sections. Entries, images, recipes, icons and audio can be managed separately. Under **Map → Map imports**, manage each map detail and its textures. Imports and PNG exports can run in the background and be queued.
+Use **Import data** to import, replace or delete individual sections. Entries, images, recipes, icons and audio can be managed separately. Under **Map → Map imports**, manage each map detail and its textures. Imports and PNG exports can run in the background and be queued.
 
-Choose **Settings → Game data storage** to use another storage folder. Changing this setting does not move existing files: copy your imported data to the new location first if you want to keep it.
+Choose **Settings → Import data storage** to use another storage folder. Changing this setting does not move existing files: copy your imported data to the new location first if you want to keep it.
 
 By default, Atlas stores its files here, with imported content in the `data` subfolder:
 
@@ -102,7 +102,7 @@ By default, Atlas stores its files here, with imported content in the `data` sub
 These features are experimental and disabled by default. Enable them individually under **Settings → Unfinished**:
 
 - **3D Map:** move around and rotate the terrain, including cave views. Choose Orbit or First person controls.
-- **Object Renders:** display models of the Aurora, alien/Degasi bases, wrecks, lifepods and static props. Enabling this reveals **Map layer → Object Renders**. Import the matching models and textures in Game data first. The same options are available for PNG exports.
+- **Object Renders:** display models of the Aurora, alien/Degasi bases, wrecks, lifepods and static props. Enabling this reveals **Map layer → Object Renders**. Import the matching models and textures in Import data first. The same options are available for PNG exports.
 - **Alien Arches:** show arches and their links under **Map layer → Overlays**, after importing the relevant world data.
 
 Rendering, textures and cave cutaways may be incomplete or incorrect, and these features can use substantial memory. The regular filled Aurora overlay does not require them. All models and textures must still come from your own game installation.

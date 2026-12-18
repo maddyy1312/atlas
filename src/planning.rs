@@ -799,7 +799,7 @@ impl MapTools {
     pub fn controls(&mut self, ui: &mut egui::Ui, meta: &atlas_core::Metadata) {
         let data = load(&crate::storage::data_dir(), ui.ctx());
         egui::CollapsingHeader::new("Scanner Room coverage").show(ui,|ui|{
-   if data.scan_rules(0,0).is_none(){ui.weak("Import Planning rules in Game data.");return}
+   if data.scan_rules(0,0).is_none(){ui.weak("Import Planning rules in Import data.");return}
    ui.checkbox(&mut self.enabled,"Show scanner coverage");if ui.button("Place scanner on map").clicked(){self.placing=true;}
    if self.placing{ui.label("Click a position on the 2D map.");if ui.button("Cancel placement").clicked(){self.placing=false}}
    if ui.button("Remove all scanners").clicked(){self.scanners.clear();self.dirty=true;}
@@ -1134,7 +1134,7 @@ impl PowerSimulation {
         )],
     ) {
         egui::CollapsingHeader::new("Day/night power simulation").show(ui,|ui|{
-   let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import Planning rules in Game data.");return};
+   let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import Planning rules in Import data.");return};
    let (Some(rise),Some(set))=(data.day["sunrise"].as_f64(),data.day["sunset"].as_f64()) else{ui.weak("Day/night timing unavailable.");return};
    crate::ui_polish::slider(ui, egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"), 15);crate::ui_polish::slider(ui, egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"), 10);crate::ui_polish::slider(ui, egui::Slider::new(&mut self.days,1..=10).text("Game days"), 9);
    ui.weak("Estimate only.").on_hover_text("Smooth sunrise-to-sunset solar profile, constant loads, fuelled reactors; each disconnected base separately. Weather, lighting and charging order may change results.");
