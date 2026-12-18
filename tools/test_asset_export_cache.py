@@ -364,3 +364,53 @@ class BatchSplitSalvageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedExportTests(unittest.TestCase):
+    def test_parallel_identical_exports_spawn_once_and_hardlink(self):
+        import os
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            calls = []
+
+            def runner(command):
+                calls.append(command)
+                time.sleep(0.05)
+                destination = Path(command[command.index("-o") + 1])
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "1.txt").write_text("dump", encoding="utf-8")
+
+            bundles = root / "bundles"
+            bundles.mkdir()
+            source = bundles / "alpha.prefab_abc.bundle"
+            source.write_bytes(b"alpha")
+            cache = ExportCache(
+                root / "cache", "dotnet", root / "tool.dll", root / "Managed",
+                runner=runner, logger=lambda message: None,
+            )
+            options = ["-m", "dump", "-g", "none"]
+            stats = [{}, {}]
+            threads = [
+                threading.Thread(
+                    target=cache.export,
+                    args=(source, root / name, options),
+                    kwargs={"stats": stats[index]},
+                )
+                for index, name in enumerate(["one", "two"])
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(sorted(s["hit"] for s in stats), [False, True])
+            entry = next(p for p in (root / "cache").iterdir() if p.is_dir())
+            self.assertEqual(
+                os.stat(root / "one/1.txt").st_ino,
+                os.stat(entry / "1.txt").st_ino,
+            )
+            self.assertEqual(cache.spawns, 1)
+            self.assertIn("1 AssetStudio spawn(s)", cache.summary())

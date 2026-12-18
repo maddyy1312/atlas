@@ -32,8 +32,11 @@ requiring every file made every such batch fall back and pay twice.
 Cache entries are written
 to a temporary directory, validated against a file manifest, then atomically
 renamed; a corrupt or partial entry is discarded and re-exported.
-Materialisation copies (never hard-links) into the destination because some
-consumers write into their export directory.
+Materialisation hard-links into the destination (copy fallback across
+volumes): consumers may add new files, but must unlink before rewriting
+an existing exported file so the shared cache entry is never mutated
+through the link. Split folders hard-link for the same reason; the
+batched output tree is deleted after storing, which only unlinks.
 """
 
 import concurrent.futures
@@ -151,14 +154,93 @@ def _valid_entry(folder):
     return recorded == _manifest(folder)
 
 
-def _materialise(entry, destination):
+def _remove_destination(destination):
+    """Delete a materialisation target without following links."""
     destination = Path(destination)
-    if destination.exists():
-        shutil.rmtree(destination)
+    if destination.is_symlink():
+        destination.unlink()
+        return
+    if not destination.exists():
+        return
+    if destination.is_file():
+        destination.unlink()
+        return
+    files, dirs = [], []
+    stack = [destination]
+    while stack:
+        current = stack.pop()
+        dirs.append(current)
+        with os.scandir(current) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    files.append(child)
+                else:
+                    stack.append(child)
+
+    def unlink(child):
+        try:
+            child.unlink()
+        except OSError:
+            pass
+
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(8, max(2, os.cpu_count() or 2))
+    ) as pool:
+        list(pool.map(unlink, files))
+    for folder in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            folder.rmdir()
+        except OSError:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _materialise(entry, destination, mode="link"):
+    """Place a cache entry at ``destination``; returns link/copy stats.
+
+    Hard-links share inodes with the cache entry, so a consumer
+    rewriting a file in place would corrupt the entry: consumers
+    unlink before writing (new files are always safe). ``mode="copy"``
+    keeps the old copy semantics for a consumer that cannot.
+    """
+    entry, destination = Path(entry), Path(destination)
+    _remove_destination(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(
-        entry, destination, ignore=shutil.ignore_patterns(MANIFEST)
-    )
+    files = [
+        (relative, stat.st_size)
+        for relative, stat in _walk_files(entry)
+        if Path(relative).name != MANIFEST
+    ]
+    destination.mkdir(parents=True, exist_ok=True)
+    for relative, _ in files:
+        (destination / relative).parent.mkdir(parents=True, exist_ok=True)
+
+    def place(item):
+        relative, size = item
+        source, target = entry / relative, destination / relative
+        if mode == "link":
+            try:
+                os.link(source, target)
+                return size, True
+            except OSError:
+                pass
+        shutil.copy2(source, target)
+        return size, False
+
+    if len(files) > 1:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(8, max(2, os.cpu_count() or 2))
+        ) as pool:
+            results = list(pool.map(place, files))
+    else:
+        results = [place(item) for item in files]
+    copied = [size for size, linked in results if not linked]
+    return {
+        "files": len(results),
+        "linked": len(results) - len(copied),
+        "copied": len(copied),
+        "copied_bytes": sum(copied),
+    }
 
 
 def _chunks(jobs):
@@ -242,6 +324,40 @@ class ExportCache:
         self._batching = True
         self._lock = threading.Lock()
         self._logger = logger
+        # Parallel stages requesting the same export share one
+        # in-flight AssetStudio process instead of each missing the
+        # cache and exporting the same bundle concurrently.
+        self._key_locks = {}
+        self._key_locks_guard = threading.Lock()
+        self.spawns = 0
+        self.stats = {
+            "hits": 0,
+            "misses": 0,
+            "materialised_linked": 0,
+            "materialised_copied": 0,
+            "materialised_copied_bytes": 0,
+            "stage_copied": 0,
+            "stage_copied_bytes": 0,
+        }
+
+    def _key_lock(self, key):
+        with self._key_locks_guard:
+            return self._key_locks.setdefault(key, threading.Lock())
+
+    def _record_materialise(self, result):
+        with self._lock:
+            self.stats["materialised_linked"] += result["linked"]
+            self.stats["materialised_copied"] += result["copied"]
+            self.stats["materialised_copied_bytes"] += result["copied_bytes"]
+
+    def summary(self):
+        return (
+            f"export cache totals: {self.stats['hits']} hit(s), "
+            f"{self.stats['misses']} miss(es), {self.spawns} AssetStudio "
+            f"spawn(s), materialised {self.stats['materialised_linked']:,} "
+            f"linked / {self.stats['materialised_copied']:,} copied "
+            f"({self.stats['materialised_copied_bytes']:,} bytes)"
+        )
 
     def _log(self, message):
         if self._logger is not None:
@@ -303,6 +419,8 @@ class ExportCache:
         ]
 
     def _run(self, command, log=None):
+        with self._lock:
+            self.spawns += 1
         if self.runner is not None:
             self.runner(command)
             return
@@ -324,42 +442,67 @@ class ExportCache:
         )
         entry = self.root / key
         with self._lock:
-            if _valid_entry(entry):
+            if self._valid(entry):
                 shutil.rmtree(produced, ignore_errors=True)
                 return entry
             if entry.exists():
-                shutil.rmtree(entry)
+                _remove_destination(entry)
             os.replace(produced, entry)
         return entry
+
+    def _valid(self, entry):
+        # Full manifest validation on every lookup: materialised
+        # files are hard-links into the entry, so a consumer writing
+        # through a link must be detected and re-exported rather
+        # than trusted from an in-process memo.
+        return _valid_entry(entry)
 
     def _entry_for(self, source, options):
         key = cache_key(source, options, self.extra)
         entry = self.root / key
-        return key, entry if _valid_entry(entry) else None
+        return key, entry if self._valid(entry) else None
 
     def cached(self, source, options):
         return self._entry_for(Path(source), [str(o) for o in options])[1] is not None
 
-    def export(self, source, destination, options, log=None):
-        """Export one source, reusing the cache when the request repeats."""
+    def export(self, source, destination, options, log=None, stats=None):
+        """Export one source, reusing the cache when the request repeats.
+
+        Identical concurrent requests serialise on the cache key: the
+        first exports, the rest hit the stored entry. ``stats``, when
+        given, receives hit/spawn/materialisation details so callers
+        do not need a separate cache probe (which re-walked the entry).
+        """
         source, destination = Path(source), Path(destination)
         options = [str(o) for o in options]
         self.root.mkdir(parents=True, exist_ok=True)
-        key, entry = self._entry_for(source, options)
-        self._log(
-            f"export cache {'hit' if entry is not None else 'miss'}: "
-            + source.name
-        )
-        if entry is None:
-            produced = self.root / (".tmp-" + uuid.uuid4().hex)
-            produced.mkdir(parents=True)
-            try:
-                self._run(self._command(source, produced, options), log)
-                entry = self._store(key, produced)
-            except BaseException:
-                shutil.rmtree(produced, ignore_errors=True)
-                raise
-        _materialise(entry, destination)
+        key = cache_key(source, options, self.extra)
+        spawns_before = self.spawns
+        with self._key_lock(key):
+            entry = self.root / key
+            hit = self._valid(entry)
+            with self._lock:
+                self.stats["hits" if hit else "misses"] += 1
+            self._log(
+                f"export cache {'hit' if hit else 'miss'}: " + source.name
+            )
+            if not hit:
+                produced = self.root / (".tmp-" + uuid.uuid4().hex)
+                produced.mkdir(parents=True)
+                try:
+                    self._run(self._command(source, produced, options), log)
+                    entry = self._store(key, produced)
+                except BaseException:
+                    shutil.rmtree(produced, ignore_errors=True)
+                    raise
+        result = _materialise(entry, destination)
+        self._record_materialise(result)
+        if stats is not None:
+            stats.update(
+                hit=hit,
+                spawns=self.spawns - spawns_before,
+                materialised=result,
+            )
         return destination
 
     # -- batched export ---------------------------------------------------
@@ -383,7 +526,9 @@ class ExportCache:
                 )
         identified = {}
         pending = []
-        hits = 0
+        duplicates = []
+        seen_keys = set()
+        hit_jobs = []
         for job in jobs:
             job = dict(job)
             job["source"] = Path(job["source"])
@@ -392,18 +537,44 @@ class ExportCache:
             key, entry = self._entry_for(job["source"], job["options"])
             job["key"] = key
             if entry is not None:
-                hits += 1
-                _materialise(entry, job["destination"])
-                source = _single_source(job["destination"])
-                if source:
-                    identified[job["destination"]] = source
+                hit_jobs.append((job, entry))
+            elif key in seen_keys:
+                # Same source and options requested twice in one call:
+                # export once, materialise the stored entry per job.
+                duplicates.append(job)
             else:
+                seen_keys.add(key)
                 pending.append(job)
+        hits = len(hit_jobs)
+
+        def materialise_hit(pair):
+            job, entry = pair
+            result = _materialise(
+                entry, job["destination"], job.get("materialise", "link")
+            )
+            self._record_materialise(result)
+            return job["destination"], _single_source(job["destination"])
+
+        if hit_jobs:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=self.workers
+            ) as pool:
+                for destination, source in pool.map(materialise_hit, hit_jobs):
+                    if source:
+                        identified[destination] = source
+        with self._lock:
+            self.stats["hits"] += hits
+            self.stats["misses"] += len(pending)
         # One summary line instead of a line per job: some callers pass
         # over a thousand prefab jobs.  Split failures log individually.
         self._log(
             f"export cache: {hits} hit(s), {len(pending)} miss(es) "
-            f"of {hits + len(pending)} requested export(s)"
+            f"of {hits + len(pending) + len(duplicates)} requested export(s)"
+            + (
+                f" ({len(duplicates)} duplicate request(s) shared)"
+                if duplicates
+                else ""
+            )
         )
         groups = {}
         for job in pending:
@@ -433,6 +604,21 @@ class ExportCache:
                 )
             for result in results:
                 identified.update(result)
+        for job in duplicates:
+            entry = self.root / job["key"]
+            if not self._valid(entry):
+                raise RuntimeError(
+                    "Shared export did not produce a cache entry for "
+                    + job["source"].name
+                )
+            result = _materialise(
+                entry, job["destination"], job.get("materialise", "link")
+            )
+            self._record_materialise(result)
+            source = _single_source(job["destination"])
+            if source:
+                identified[job["destination"]] = source
+        self._log(self.summary())
         return identified
 
     def _export_chunk(self, chunk, options):
@@ -512,6 +698,14 @@ class ExportCache:
                 try:
                     os.link(job["source"], target)
                 except OSError:
+                    size = job["source"].stat().st_size
+                    with self._lock:
+                        self.stats["stage_copied"] += 1
+                        self.stats["stage_copied_bytes"] += size
+                    self._log(
+                        "hardlink fallback copied staged bundle "
+                        f"{job['source'].name} ({size:,} bytes)"
+                    )
                     shutil.copy2(job["source"], target)
             produced.mkdir(parents=True)
             filter_ids = None
@@ -531,7 +725,13 @@ class ExportCache:
             try:
                 for job, source, folder, missing in splits:
                     entry = self._store(job["key"], folder)
-                    _materialise(entry, job["destination"])
+                    self._record_materialise(
+                        _materialise(
+                            entry,
+                            job["destination"],
+                            job.get("materialise", "link"),
+                        )
+                    )
                     identified[job["destination"]] = source
                     if missing:
                         self._log(
@@ -709,7 +909,10 @@ def _split_batch(produced, chunk):
                     continue
                 target = folder / path.relative_to(exported)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
+                try:
+                    os.link(path, target)
+                except OSError:
+                    shutil.copy2(path, target)
         present = {p.stem for p in folder.rglob("*") if p.is_file()}
         if entries and not present:
             shutil.rmtree(folder, ignore_errors=True)
