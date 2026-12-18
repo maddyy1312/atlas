@@ -19,7 +19,7 @@ class FullTerrainTests(unittest.TestCase):
         helper.write_text("""import json,pathlib,sys
 folder=pathlib.Path(sys.argv[2])
 for i in range(2):
- assert not list(folder.glob('*.atlasmesh')), 'Previous mesh was retained'
+ assert len(list(folder.glob('*.atlasmesh')))<=3, 'Prefetch bound was exceeded'
  mesh=folder/f'batch-{i}.atlasmesh';mesh.write_bytes(b'test')
  print(json.dumps(dict(file=str(mesh),batch=i+1,batches=2,triangles=(i+1)*8)),flush=True)
  assert input()=='next'
@@ -64,6 +64,17 @@ for line in sys.stdin:
                 report = extract(args)
             self.assertEqual(report["batches"], 2)
             self.assertEqual(report["triangles"], 16)
+            self.assertEqual(report["prefetch_batches"], 3)
+            for field in (
+                "startup_seconds",
+                "mesher_wait_seconds",
+                "mesher_production_seconds",
+                "consumer_wait_seconds",
+                "compression_seconds",
+                "finalize_seconds",
+            ):
+                self.assertGreaterEqual(report[field], 0)
+            self.assertEqual(set(report["consumer_service_seconds"]), {"depth", "cave"})
             self.assertEqual(list(args.work.iterdir()), [])
             self.assertEqual(
                 json.loads((args.output / "full-terrain-report.json").read_text()),
@@ -99,6 +110,47 @@ for line in sys.stdin:
                 [f"worker-{w}/batch-{i}.atlasmesh" for i in range(2) for w in range(3)],
             )
             self.assertEqual(list(args.work.iterdir()), [])
+
+    def test_slow_head_batch_does_not_stop_other_workers_prefetching(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = self.options(root)
+            args.workers = 2
+            args.cave_rasterizer = None
+            produced = root / "produced.txt"
+            args.helper.write_text(
+                "import json,pathlib,time,sys\n"
+                "folder=pathlib.Path(sys.argv[2])\n"
+                "for i in range(3):\n"
+                " if folder.name=='worker-0' and i==1:time.sleep(0.8)\n"
+                " mesh=folder/f'batch-{i}.atlasmesh';mesh.write_bytes(b'test')\n"
+                f" pathlib.Path({str(produced)!r}).open('a').write(folder.name+'/'+str(i)+'\\n')\n"
+                " print(json.dumps(dict(file=str(mesh),batch=i+1,batches=3,triangles=(i+1)*8)),flush=True)\n"
+                " assert input()=='next'\n"
+            )
+            trace = root / "order.txt"
+            text = args.depth_rasterizer.read_text().replace(
+                " assert pathlib.Path(file).is_file()",
+                " assert pathlib.Path(file).is_file()\n"
+                " if file.replace(chr(92),'/').endswith('worker-1/batch-1.atlasmesh'):"
+                f" assert 'worker-1/2' in pathlib.Path({str(produced)!r}).read_text(), 'Worker 1 did not prefetch past the slow head batch'\n"
+                f" pathlib.Path({str(trace)!r}).open('a').write(pathlib.Path(file).parent.name+'/'+pathlib.Path(file).name+'\\n')",
+            )
+            args.depth_rasterizer.write_text(text)
+            real_popen = subprocess.Popen
+
+            def launch(command, **options):
+                if command[0] == str(args.depth_rasterizer):
+                    command = [sys.executable, *command]
+                return real_popen(command, **options)
+
+            with patch("extract_full_terrain.subprocess.Popen", side_effect=launch):
+                report = extract(args)
+            self.assertEqual(report["batches"], 6)
+            self.assertEqual(
+                trace.read_text().splitlines(),
+                [f"worker-{w}/batch-{i}.atlasmesh" for i in range(3) for w in range(2)],
+            )
 
     def test_detail_tile_is_compressed_before_next_source_batch(self):
         import zlib
