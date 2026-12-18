@@ -248,25 +248,38 @@ pub fn left_label(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Respon
     response
 }
 
-/// Measured width of a normal button showing `text` (never wraps).
-pub fn button_width(ui: &egui::Ui, text: &str) -> f32 {
-    text_width(ui, text) + ui.spacing().button_padding.x * 2.0 + 2.0
-}
-
-/// Measured width of a small button showing `text` (never wraps).
-/// Reserve this beside a truncating label instead of a fixed pixel
-/// allowance, which is how "Remove" wrapped as "Remo / ve".
-pub fn small_button_width(ui: &egui::Ui, text: &str) -> f32 {
-    let small = ui
+/// Measured width of a button showing `text` (never wraps).
+///
+/// Buttons render their label in `TextStyle::Button` — including
+/// `.small()` buttons, where egui only drops the vertical padding
+/// and minimum height, not the font size. Measuring any other style
+/// (Body, or Small for small buttons) under-measures whenever the
+/// styles diverge, which is how "Save" wrapped as "Sav / e" and
+/// "Remove" as "Remo / ve" at large text sizes. Reserve this beside
+/// a truncating label instead of a fixed pixel allowance.
+fn measured_button_width(ui: &egui::Ui, text: &str) -> f32 {
+    let label = ui
         .painter()
         .layout_no_wrap(
             text.to_owned(),
-            egui::TextStyle::Small.resolve(ui.style()),
+            egui::TextStyle::Button.resolve(ui.style()),
             Color32::WHITE,
         )
         .size()
         .x;
-    small + ui.spacing().button_padding.x * 2.0 + 2.0
+    label + ui.spacing().button_padding.x * 2.0 + 2.0
+}
+
+/// Measured width of a normal button showing `text` (never wraps).
+pub fn button_width(ui: &egui::Ui, text: &str) -> f32 {
+    measured_button_width(ui, text)
+}
+
+/// Measured width of a small button showing `text` (never wraps).
+/// Same label width as a normal button: `.small()` only changes
+/// vertical padding, so this intentionally measures identically.
+pub fn small_button_width(ui: &egui::Ui, text: &str) -> f32 {
+    measured_button_width(ui, text)
 }
 
 /// A full-width selectable row that truncates to one line and recovers
@@ -2032,6 +2045,8 @@ mod tests {
         crate::apply_atlas_theme(&ctx, 26.0);
         let mut depth = 0f32;
         let mut heights = (0f32, 0f32);
+        // (measured, intrinsic) widths for the Save/Remove buttons.
+        let mut button_widths = Vec::new();
         let mut output = None;
         for _ in 0..3 {
             output = Some(ctx.run(
@@ -2047,6 +2062,23 @@ mod tests {
                         .exact_width(300.)
                         .show(ctx, |ui| {
                             sidebar_scroll(ui, "test-large", |ui| {
+                                // Measured widths must cover the real
+                                // buttons' intrinsic widths, or the
+                                // sized buttons below wrap their labels.
+                                button_widths = vec![
+                                    (
+                                        small_button_width(ui, "Save"),
+                                        ui.add(egui::Button::new("Save").small()).rect.width(),
+                                    ),
+                                    (
+                                        small_button_width(ui, "Remove"),
+                                        ui.add(danger_small_button("Remove")).rect.width(),
+                                    ),
+                                    (
+                                        button_width(ui, "Replace…"),
+                                        ui.add(egui::Button::new("Replace…")).rect.width(),
+                                    ),
+                                ];
                                 heights.0 = row_height(ui);
                                 heights.1 = scaled_height(ui, 34.);
                                 slider(
@@ -2058,12 +2090,18 @@ mod tests {
                                     "2000 m",
                                 );
                                 // The Base Planning header-row shape:
-                                // truncating name + measured Remove.
+                                // truncating name + measured Save and
+                                // Remove, using the real buttons (a
+                                // `.small()` button still renders its
+                                // label at Button size; measuring the
+                                // Small style wrapped "Sav / e").
                                 ui.horizontal(|ui| {
+                                    let save = small_button_width(ui, "Save");
                                     let remove = small_button_width(ui, "Remove");
                                     let name_width = (ui.available_width()
+                                        - save
                                         - remove
-                                        - ui.spacing().item_spacing.x)
+                                        - ui.spacing().item_spacing.x * 2.0)
                                         .max(40.);
                                     ui.add_sized(
                                         [name_width, row_height(ui)],
@@ -2075,10 +2113,15 @@ mod tests {
                                         .truncate(),
                                     );
                                     ui.add_sized(
+                                        [save, row_height(ui)],
+                                        egui::Button::new("Save")
+                                            .small()
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                    );
+                                    ui.add_sized(
                                         [remove, row_height(ui)],
-                                        egui::Button::new(
-                                            RichText::new("Remove").small().color(RED),
-                                        ),
+                                        danger_small_button("Remove")
+                                            .wrap_mode(egui::TextWrapMode::Extend),
                                     );
                                 });
                                 selectable_row(
@@ -2093,6 +2136,12 @@ mod tests {
                 },
             ));
         }
+        for (measured, intrinsic) in &button_widths {
+            assert!(
+                measured >= intrinsic,
+                "measured button width {measured} < intrinsic {intrinsic} at 26pt"
+            );
+        }
         assert!(heights.0 > 30., "row height at 26pt: {}", heights.0);
         assert!(heights.1 > 60., "scaled height at 26pt: {}", heights.1);
         let output = output.unwrap();
@@ -2100,15 +2149,31 @@ mod tests {
             if let egui::Shape::Text(text) = &shape.shape {
                 let right = text.pos.x + text.galley.size().x;
                 assert!(right <= 321., "{:?} extends to {right}", text.galley.text());
-                // No wrapped fragments of the Remove button.
+                // No wrapped fragments of the Save/Remove buttons,
+                // and each label is a single line.
+                assert_ne!(text.galley.text(), "Sav");
                 assert_ne!(text.galley.text(), "Remo");
                 assert_ne!(text.galley.text(), "ve");
+                if matches!(text.galley.text(), "Save" | "Remove") {
+                    assert_eq!(
+                        text.galley.rows.len(),
+                        1,
+                        "{:?} wrapped onto {} rows",
+                        text.galley.text(),
+                        text.galley.rows.len()
+                    );
+                }
             }
         }
-        assert!(output.shapes.iter().any(|shape| matches!(
-            &shape.shape,
-            egui::Shape::Text(text) if text.galley.text() == "Remove"
-        )));
+        for label in ["Save", "Remove"] {
+            assert!(
+                output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Text(text) if text.galley.text() == label
+                )),
+                "{label} not rendered on one line"
+            );
+        }
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape,
             egui::Shape::Text(text) if text.galley.text().contains("Base depth")
