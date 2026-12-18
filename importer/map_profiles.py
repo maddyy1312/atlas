@@ -200,7 +200,7 @@ def execute(importer, identity, part="all", action="import"):
                             "Import core map data before adding map profiles: missing "
                             + name
                         )
-                    shutil.copy2(core / name, data / name)
+                    sections.copy_file(core / name, data / name)
                 shutil.rmtree(data / "mesh3d", ignore_errors=True)
                 shutil.rmtree(data / "terrain-colours", ignore_errors=True)
                 importer.args.terrain_source = option["source"]

@@ -332,3 +332,46 @@ class LinkPublicationTests(unittest.TestCase):
                 result["sub/a.bin"]["sha256"], hashlib.sha256(b"alpha").hexdigest()
             )
             self.assertEqual(list(result), sorted(result))
+
+
+class SameFileTests(unittest.TestCase):
+    def test_copy_file_skips_hardlinked_metadata(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as t:
+            published = Path(t) / "data"
+            build = Path(t) / "data.import-work/build/data"
+            published.mkdir()
+            build.mkdir(parents=True)
+            (build / "metadata.json").write_text('{"width": 2048}')
+            # Hardlink finalisation: published file shares the build inode.
+            os.link(build / "metadata.json", published / "metadata.json")
+            # Seeding the next section copies published -> build; must not
+            # raise SameFileError or truncate the shared file.
+            sections.copy_file(
+                published / "metadata.json", build / "metadata.json"
+            )
+            self.assertEqual(
+                (build / "metadata.json").read_text(), '{"width": 2048}'
+            )
+            self.assertEqual(
+                (published / "metadata.json").read_text(), '{"width": 2048}'
+            )
+
+    def test_copy_progress_onto_hardlinked_target_preserves_content(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as t:
+            source = Path(t) / "build/data"
+            source.mkdir(parents=True)
+            (source / "metadata.json").write_text('{"width": 1024}')
+            ready = Path(t) / "ready"
+            ready.mkdir()
+            os.link(source / "metadata.json", ready / "metadata.json")
+            hashes = sections.copy_progress(
+                source / "metadata.json", ready / "metadata.json", lambda f, n: None
+            )
+            self.assertEqual(hashes, {})
+            self.assertEqual(
+                (source / "metadata.json").read_text(), '{"width": 1024}'
+            )

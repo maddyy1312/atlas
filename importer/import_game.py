@@ -2291,7 +2291,7 @@ class Importer:
             )
         for name in seed:
             if (self.output / name).is_file():
-                shutil.copy2(self.output / name, self.build / "data" / name)
+                sections.copy_file(self.output / name, self.build / "data" / name)
         self.total = 5
         # Publish raster-aligned metadata only after validating its source inputs.
         if "terrain" in ids:
@@ -2347,14 +2347,14 @@ class Importer:
             self.schema()
             self.recipes(icons="icons" in ids)
         elif "icons" in ids:
-            shutil.copy2(self.output / "recipes.json", self.build / "data/recipes.json")
+            sections.copy_file(self.output / "recipes.json", self.build / "data/recipes.json")
             self.icons()
         if "event-entries" in ids:
             self.schema(events=True)
             self.events(audio="audio" in ids)
         elif "audio" in ids:
             self.schema(events=True)
-            shutil.copy2(self.output / "events.json", self.build / "data/events.json")
+            sections.copy_file(self.output / "events.json", self.build / "data/events.json")
             self.event_audio()
         if "encyclopedia-details" in ids:
             self.encyclopedia_reference()

@@ -40,6 +40,29 @@ def files(key, game="subnautica"):
     return [name for part in selected(key, game) for name in part["files"]]
 
 
+def same_file(source, destination):
+    """True when both paths name one inode (hardlink finalisation shares
+    files between the build tree and the published dataset)."""
+    import os
+
+    try:
+        return os.path.samefile(source, destination)
+    except OSError:
+        return False
+
+
+def copy_file(source, destination):
+    """Copy a file, skipping the copy when source and destination are the
+    same inode. Seeding build/data from the published dataset after a
+    hardlinked publication would otherwise raise SameFileError (and a
+    truncating copy would destroy the shared file)."""
+    import shutil
+
+    if same_file(source, destination):
+        return destination
+    return shutil.copy2(source, destination)
+
+
 def read(root, name, default=None):
     file = root / name
     return (
@@ -120,11 +143,11 @@ def clone_unchanged(source, destination, progress=None):
             progress(count, Path(src).name)
             last = time.monotonic()
         if Path(src).name == "manifest.json":
-            return shutil.copy2(src, dst)
+            return copy_file(src, dst)
         try:
             os.link(src, dst)
         except OSError:
-            shutil.copy2(src, dst)
+            copy_file(src, dst)
         return dst
 
     shutil.copytree(source, destination, copy_function=link)
@@ -233,6 +256,11 @@ def copy_progress(source, target, progress):
         destination = target / path.relative_to(source) if source.is_dir() else target
         destination.parent.mkdir(parents=True, exist_ok=True)
         size = path.stat().st_size
+        if same_file(path, destination):
+            # Already staged as a hardlink to the source; copying would
+            # truncate the shared inode.
+            done += size
+            continue
         try:
             os.link(path, destination)
         except OSError:
