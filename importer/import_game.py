@@ -2412,14 +2412,20 @@ class Importer:
     def execute_addon(self, key, skip_textures=False):
         emit(stage=key, message=f"Starting {key} section", progress=None)
         started = time.monotonic()
+        outcome = "Finished"
         try:
             return self._execute_addon(key, skip_textures=skip_textures)
+        except BaseException:
+            # A failed section must not read as finished in the log; the
+            # encyclopedia failure hid behind four "Finished" lines.
+            outcome = "Stopped"
+            raise
         finally:
             duration = time.monotonic() - started
             self._timing().record("stage", key, duration)
             emit(
                 stage=key,
-                message=f"Finished {key} section in {format_duration(duration)}",
+                message=f"{outcome} {key} section in {format_duration(duration)}",
                 progress=None,
             )
 
