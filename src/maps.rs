@@ -148,112 +148,153 @@ fn load_datasets(
     if caves.offsets.len() != pixels + 1 {
         return Err("Profile cave intervals do not match map dimensions".into());
     }
-    Ok(datasets
-        .iter()
-        .enumerate()
-        .map(|(layer, bytes)| {
-            let mut heights: Vec<f32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect();
-            assert_eq!(heights.len(), meta.width * meta.height);
-            if layer >= 2 {
-                for (i, height) in heights.iter_mut().enumerate() {
-                    if !height.is_finite() {
-                        continue;
+    // Build the six layer rasters in parallel; only texture upload stays on
+    // the UI thread. Serial rendering made profile switching stall for
+    // seconds at 1 m detail.
+    let prepared: Vec<PreparedView> = std::thread::scope(|scope| {
+        datasets
+            .iter()
+            .enumerate()
+            .map(|(layer, bytes)| {
+                scope.spawn(move || {
+                    let mut heights: Vec<f32> = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect();
+                    assert_eq!(heights.len(), meta.width * meta.height);
+                    if layer >= 2 {
+                        for (i, height) in heights.iter_mut().enumerate() {
+                            if !height.is_finite() {
+                                continue;
+                            }
+                            let x = meta.origin[0]
+                                + (i % meta.width) as f32 * meta.world_size / meta.width as f32
+                                + 0.5 * meta.world_size / meta.width as f32;
+                            let z = meta.origin[2]
+                                + (i / meta.width) as f32 * meta.world_size / meta.height as f32
+                                + 0.5 * meta.world_size / meta.height as f32;
+                            if let Some(pair) =
+                                caves.major_floor(meta, batches, i, [x, z], *height, layer)
+                            {
+                                *height = pair[0];
+                            }
+                        }
                     }
-                    let x = meta.origin[0]
-                        + (i % meta.width) as f32 * meta.world_size / meta.width as f32
-                        + 0.5 * meta.world_size / meta.width as f32;
-                    let z = meta.origin[2]
-                        + (i / meta.width) as f32 * meta.world_size / meta.height as f32
-                        + 0.5 * meta.world_size / meta.height as f32;
-                    if let Some(pair) = caves.major_floor(meta, batches, i, [x, z], *height, layer)
-                    {
-                        *height = pair[0];
+                    let mut names: Vec<String> = if layer == 1 {
+                        meta.biomes.clone()
+                    } else if layer == 0 {
+                        vec!["Land".into()]
+                    } else {
+                        batches
+                            .values()
+                            .filter(|name| cave_layer(name) == Some(layer))
+                            .cloned()
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect()
+                    };
+                    if layer > 1 {
+                        names.push(meta.layer_name(layer).into());
                     }
-                }
-            }
-            let mut names: Vec<String> = if layer == 1 {
-                meta.biomes.clone()
-            } else if layer == 0 {
-                vec!["Land".into()]
-            } else {
-                batches
-                    .values()
-                    .filter(|name| cave_layer(name) == Some(layer))
-                    .cloned()
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect()
-            };
-            if layer > 1 {
-                names.push(meta.layer_name(layer).into());
-            }
-            let mut regions = vec![REGION_NONE; heights.len()];
-            for (i, h) in heights.iter().enumerate() {
-                if layer == 1 {
-                    regions[i] = biomes[i] as u16;
-                    continue;
-                }
-                if !h.is_finite() {
-                    continue;
-                }
-                if layer == 0 {
-                    regions[i] = 0;
-                    continue;
-                }
-                let x = meta.origin[0]
-                    + ((i % meta.width) as f32 + 0.5) * (meta.world_size / meta.width as f32);
-                let z = meta.origin[2]
-                    + ((i / meta.width) as f32 + 0.5) * (meta.world_size / meta.height as f32);
-                let name = batches.get(&batch_at(meta, [x, *h + 0.01, z]));
-                regions[i] = name
-                    .and_then(|n| names.iter().position(|v| v == n))
-                    .unwrap_or(names.len() - 1) as u16;
-            }
-            render(ctx, meta, layer, names, regions, heights)
-        })
+                    let mut regions = vec![REGION_NONE; heights.len()];
+                    for (i, h) in heights.iter().enumerate() {
+                        if layer == 1 {
+                            regions[i] = biomes[i] as u16;
+                            continue;
+                        }
+                        if !h.is_finite() {
+                            continue;
+                        }
+                        if layer == 0 {
+                            regions[i] = 0;
+                            continue;
+                        }
+                        let x = meta.origin[0]
+                            + ((i % meta.width) as f32 + 0.5)
+                                * (meta.world_size / meta.width as f32);
+                        let z = meta.origin[2]
+                            + ((i / meta.width) as f32 + 0.5)
+                                * (meta.world_size / meta.height as f32);
+                        let name = batches.get(&batch_at(meta, [x, *h + 0.01, z]));
+                        regions[i] = name
+                            .and_then(|n| names.iter().position(|v| v == n))
+                            .unwrap_or(names.len() - 1) as u16;
+                    }
+                    prepare_view(meta, layer, names, regions, heights)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().expect("map layer worker"))
+            .collect()
+    });
+    Ok(prepared
+        .into_iter()
+        .map(|view| view.upload(ctx, meta))
         .collect())
 }
 
 // Blur each region mask before tracing its boundary, smoothing the source raster stair steps.
+// The blurred field is evaluated only near region boundaries: a full blur
+// field per region over a 4096x4096 profile raster made map-import
+// switching take seconds. The separable kernel is evaluated directly
+// (5x5 taps), giving identical field values where they can cross 0.5.
 fn contours(regions: &[u16], w: usize, h: usize, count: usize) -> Vec<[[f32; 2]; 2]> {
     let mut result = Vec::new();
+    if w < 2 || h < 2 {
+        return result;
+    }
+    // Cells whose 4 corners could have field values on both sides of 0.5:
+    // within blur radius of a pixel belonging to a different region.
+    let mut near = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let r = regions[y * w + x];
+            if (x + 1 < w && regions[y * w + x + 1] != r)
+                || (y + 1 < h && regions[(y + 1) * w + x] != r)
+            {
+                for dy in -3isize..=3 {
+                    for dx in -3isize..=3 {
+                        let xx = x as isize + dx;
+                        let yy = y as isize + dy;
+                        if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                            near[yy as usize * w + xx as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let present: BTreeSet<_> = regions.iter().copied().collect();
     for region in 0..count {
         if !present.contains(&(region as u16)) {
             continue;
         }
-        let mut horizontal = vec![0.0f32; w * h];
-        let mut field = vec![0.0f32; w * h];
-        for y in 0..h {
-            for x in 0..w {
+        let field = |x: usize, y: usize| -> f32 {
+            let mut sum = 0.0f32;
+            for oy in -2isize..=2 {
+                let yy = (y as isize + oy).clamp(0, h as isize - 1) as usize;
                 for ox in -2isize..=2 {
                     let xx = (x as isize + ox).clamp(0, w as isize - 1) as usize;
-                    if regions[y * w + xx] == region as u16 {
-                        horizontal[y * w + x] += (3 - ox.abs()) as f32 / 9.0;
+                    if regions[yy * w + xx] == region as u16 {
+                        sum += ((3 - ox.abs()) * (3 - oy.abs())) as f32 / 81.0;
                     }
                 }
             }
-        }
-        for y in 0..h {
-            for x in 0..w {
-                for oy in -2isize..=2 {
-                    let yy = (y as isize + oy).clamp(0, h as isize - 1) as usize;
-                    field[y * w + x] += horizontal[yy * w + x] * (3 - oy.abs()) as f32 / 9.0;
-                }
-            }
-        }
+            sum
+        };
         for y in 0..h - 1 {
             for x in 0..w - 1 {
+                if !near[y * w + x] {
+                    continue;
+                }
                 let values = [
-                    field[y * w + x],
-                    field[y * w + x + 1],
-                    field[(y + 1) * w + x + 1],
-                    field[(y + 1) * w + x],
+                    field(x, y),
+                    field(x + 1, y),
+                    field(x + 1, y + 1),
+                    field(x, y + 1),
                 ];
                 if values.iter().all(|v| *v >= 0.5) || values.iter().all(|v| *v < 0.5) {
                     continue;
@@ -424,6 +465,36 @@ pub fn without_floating_island(
     )
 }
 
+struct PreparedView {
+    layer: usize,
+    names: Vec<String>,
+    regions: Vec<u16>,
+    heights: Vec<f32>,
+    borders: Vec<[[f32; 2]; 2]>,
+    bio: Vec<Color32>,
+    depth: Vec<Color32>,
+}
+impl PreparedView {
+    fn upload(self, ctx: &egui::Context, meta: &Metadata) -> MapView {
+        MapView {
+            neutral: None,
+            borders: self.borders,
+            names: self.names,
+            regions: self.regions,
+            heights: self.heights,
+            biome: ctx.load_texture(
+                format!("Biomes {}", self.layer),
+                egui::ColorImage::new([meta.width, meta.height], self.bio),
+                egui::TextureOptions::NEAREST,
+            ),
+            depth: ctx.load_texture(
+                format!("Depth {}", self.layer),
+                egui::ColorImage::new([meta.width, meta.height], self.depth),
+                egui::TextureOptions::LINEAR,
+            ),
+        }
+    }
+}
 fn render(
     ctx: &egui::Context,
     meta: &Metadata,
@@ -432,6 +503,15 @@ fn render(
     regions: Vec<u16>,
     heights: Vec<f32>,
 ) -> MapView {
+    prepare_view(meta, layer, names, regions, heights).upload(ctx, meta)
+}
+fn prepare_view(
+    meta: &Metadata,
+    layer: usize,
+    names: Vec<String>,
+    regions: Vec<u16>,
+    heights: Vec<f32>,
+) -> PreparedView {
     let mut bio = vec![];
     let mut depth = vec![];
     let range = terrain_range(&heights, &regions, &names);
@@ -477,22 +557,14 @@ fn render(
         }
     }
     let borders = contours(&regions, meta.width, meta.height, names.len());
-    MapView {
-        neutral: None,
+    PreparedView {
+        layer,
         borders,
         names,
         regions,
         heights,
-        biome: ctx.load_texture(
-            format!("Biomes {layer}"),
-            egui::ColorImage::new([meta.width, meta.height], bio),
-            egui::TextureOptions::NEAREST,
-        ),
-        depth: ctx.load_texture(
-            format!("Depth {layer}"),
-            egui::ColorImage::new([meta.width, meta.height], depth),
-            egui::TextureOptions::LINEAR,
-        ),
+        bio,
+        depth,
     }
 }
 
@@ -1157,6 +1229,88 @@ mod tests {
         .unwrap();
         assert!(CaveIntervals::load_from(&root, &meta).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn sparse_contours_match_full_blur_field() {
+        // Deterministic pseudo-random regions, including isolated pixels.
+        let (w, h) = (37, 29);
+        let mut state = 0x12345678u32;
+        let regions: Vec<u16> = (0..w * h)
+            .map(|i| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                if i % 97 == 0 {
+                    2
+                } else {
+                    ((state >> 24) % 3) as u16
+                }
+            })
+            .collect();
+        let sparse = contours(&regions, w, h, 3);
+        // Brute-force reference: full separable blur per region.
+        let mut expected = Vec::new();
+        for region in 0..3u16 {
+            let mut horizontal = vec![0.0f32; w * h];
+            let mut field = vec![0.0f32; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    for ox in -2isize..=2 {
+                        let xx = (x as isize + ox).clamp(0, w as isize - 1) as usize;
+                        if regions[y * w + xx] == region {
+                            horizontal[y * w + x] += (3 - ox.abs()) as f32 / 9.0;
+                        }
+                    }
+                }
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    for oy in -2isize..=2 {
+                        let yy = (y as isize + oy).clamp(0, h as isize - 1) as usize;
+                        field[y * w + x] += horizontal[yy * w + x] * (3 - oy.abs()) as f32 / 9.0;
+                    }
+                }
+            }
+            for y in 0..h - 1 {
+                for x in 0..w - 1 {
+                    let values = [
+                        field[y * w + x],
+                        field[y * w + x + 1],
+                        field[(y + 1) * w + x + 1],
+                        field[(y + 1) * w + x],
+                    ];
+                    if values.iter().all(|v| *v >= 0.5) || values.iter().all(|v| *v < 0.5) {
+                        continue;
+                    }
+                    let corners = [
+                        [x as f32 + 0.5, y as f32 + 0.5],
+                        [x as f32 + 1.5, y as f32 + 0.5],
+                        [x as f32 + 1.5, y as f32 + 1.5],
+                        [x as f32 + 0.5, y as f32 + 1.5],
+                    ];
+                    let mut points = Vec::new();
+                    for a in 0..4 {
+                        let b = (a + 1) % 4;
+                        if (values[a] >= 0.5) != (values[b] >= 0.5) {
+                            let t = (0.5 - values[a]) / (values[b] - values[a]);
+                            points.push([
+                                corners[a][0] + t * (corners[b][0] - corners[a][0]),
+                                corners[a][1] + t * (corners[b][1] - corners[a][1]),
+                            ]);
+                        }
+                    }
+                    for pair in points.as_chunks::<2>().0 {
+                        expected.push([pair[0], pair[1]]);
+                    }
+                }
+            }
+        }
+        assert_eq!(sparse.len(), expected.len());
+        for (a, b) in sparse.iter().zip(&expected) {
+            for i in 0..2 {
+                for j in 0..2 {
+                    assert!((a[i][j] - b[i][j]).abs() < 1e-4, "{a:?} vs {b:?}");
+                }
+            }
+        }
     }
     #[test]
     fn roof_and_upper_cracks_do_not_replace_the_chamber_floor() {
