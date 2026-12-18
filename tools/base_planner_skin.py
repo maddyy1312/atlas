@@ -9,10 +9,26 @@ This is a static default pose, not execution of the game's animation controller.
 """
 
 from __future__ import annotations
-import hashlib, json, os, subprocess
+import hashlib, json, os, subprocess, threading
 from pathlib import Path
 import numpy as np
-from extract_encyclopedia_prefabs import index, matrix
+
+_probe_hash_cache = {}
+_probe_hash_lock = threading.Lock()
+
+
+def _probe_sha256(path):
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    with _probe_hash_lock:
+        hit = _probe_hash_cache.get(key)
+    if hit is None:
+        hit = hashlib.sha256(path.read_bytes()).hexdigest()
+        with _probe_hash_lock:
+            _probe_hash_cache.clear()
+            _probe_hash_cache[key] = hit
+    return hit
+from extract_encyclopedia_prefabs import _parsed_obj, index, json_file, matrix
 
 
 def prepare_skin(args, folder: Path, root_override, links=None):
@@ -25,7 +41,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
     for ident, _name, kind, _src, path in rows:
         if kind not in ("Transform", "SkinnedMeshRenderer"):
             continue
-        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        doc = json_file(path)
         if kind == "Transform":
             transforms[ident] = doc
             go_transform[int(doc["m_GameObject"]["m_PathID"])] = ident
@@ -67,7 +83,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
                 staged.name,
                 staged.stat().st_size,
                 staged.stat().st_mtime_ns,
-                hashlib.sha256(args.schema_probe.read_bytes()).hexdigest(),
+                _probe_sha256(args.schema_probe),
             ]
         ).encode()
     ).hexdigest()
@@ -89,7 +105,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
                 stdout=log,
                 stderr=log,
             )
-    records = json.loads(output.read_text(encoding="utf-8-sig")).get(source, {})
+    records = json_file(output).get(source, {})
     animators = {
         int(row["game_object"]): row
         for row in records.values()
@@ -117,10 +133,10 @@ def prepare_skin(args, folder: Path, root_override, links=None):
         )
         return worlds[tid]
 
-    mesh_index = json.loads(
-        (folder / "mesh-index.json").read_text(encoding="utf-8-sig")
-    )
+    mesh_index = json_file(folder / "mesh-index.json")
     result = {}
+    avatar_cache = {}
+    palette_cache = {}
     for renderer in skinned:
         rid = str(renderer["m_PathID"])
         pointer = renderer["m_Mesh"]
@@ -149,45 +165,51 @@ def prepare_skin(args, folder: Path, root_override, links=None):
         avatar_pointer = animator["avatar"]
         if avatar_pointer.get("file_id", 0):
             raise ValueError("Cross-bundle optimized Avatar is unsupported")
-        avatar = records.get(avatar_pointer["path_id"], {}).get("skeleton")
-        if not avatar:
-            raise ValueError("Optimized skin Avatar skeleton is missing")
-        nodes = avatar["m_AvatarSkeleton"]["m_Node"]
-        ids = avatar["m_AvatarSkeleton"]["m_ID"]
-        poses = avatar["m_DefaultPose"]["m_X"]
-        if not (len(nodes) == len(ids) == len(poses)):
-            raise ValueError("Invalid optimized Avatar hierarchy")
-        pose_world = []
-        for i, (node, pose) in enumerate(zip(nodes, poses)):
-            local = np.asarray(matrix(pose["t"], pose["q"], pose["s"]))
-            parent = node["m_ParentId"]
-            if parent >= i or parent < -1:
-                raise ValueError("Unsupported optimized Avatar parent ordering")
-            pose_world.append(local if parent < 0 else pose_world[parent] @ local)
-        by_hash = dict(zip(ids, pose_world))
+        avatar_key = avatar_pointer["path_id"]
+        by_hash = avatar_cache.get(avatar_key)
+        if by_hash is None:
+            avatar = records.get(avatar_key, {}).get("skeleton")
+            if not avatar:
+                raise ValueError("Optimized skin Avatar skeleton is missing")
+            nodes = avatar["m_AvatarSkeleton"]["m_Node"]
+            ids = avatar["m_AvatarSkeleton"]["m_ID"]
+            poses = avatar["m_DefaultPose"]["m_X"]
+            if not (len(nodes) == len(ids) == len(poses)):
+                raise ValueError("Invalid optimized Avatar hierarchy")
+            pose_world = []
+            for i, (node, pose) in enumerate(zip(nodes, poses)):
+                local = np.asarray(matrix(pose["t"], pose["q"], pose["s"]))
+                parent = node["m_ParentId"]
+                if parent >= i or parent < -1:
+                    raise ValueError("Unsupported optimized Avatar parent ordering")
+                pose_world.append(
+                    local if parent < 0 else pose_world[parent] @ local
+                )
+            by_hash = dict(zip(ids, pose_world))
+            avatar_cache[avatar_key] = by_hash
         hashes = mesh.get("bone_hashes", [])
         if len(hashes) != len(mesh["bind_pose"]) or any(
             h not in by_hash for h in hashes
         ):
             raise ValueError("Optimized skin bone hashes do not resolve in Avatar")
-        # AssetStudio Matrix4x4 fields expose serialized inverse-bind rows in
-        # transposed form relative to the column-vector matrix helper.
-        palette = np.asarray(
-            [
-                by_hash[h] @ np.asarray(bind).reshape(4, 4).T
-                for h, bind in zip(hashes, mesh["bind_pose"])
-            ]
-        )
+        palette_key = (avatar_key, tuple(hashes), id(mesh["bind_pose"]))
+        palette = palette_cache.get(palette_key)
+        if palette is None:
+            # AssetStudio Matrix4x4 fields expose serialized inverse-bind rows
+            # in transposed form relative to the column-vector matrix helper.
+            palette = np.asarray(
+                [
+                    by_hash[h] @ np.asarray(bind).reshape(4, 4).T
+                    for h, bind in zip(hashes, mesh["bind_pose"])
+                ]
+            )
+            palette_cache[palette_key] = palette
         obj = Path(mesh_index.get(str(target) + "|" + str(pointer["m_PathID"]), ""))
-        points = []
-        for line in obj.read_text(encoding="utf-8-sig").splitlines():
-            if line.startswith("v "):
-                p = [float(v) for v in line.split()[1:4]]
-                p[0] *= -1
-                points.append([*p, 1.0])
+        # _parsed_obj already restored Unity X and is shared with build_model.
+        points, _uvs, _groups = _parsed_obj(obj)
         if len(points) != mesh["vertex_count"] or len(points) != len(mesh["skin"]):
             raise ValueError("Optimized skin vertex/weight mismatch")
-        vertices = np.asarray(points)
+        vertices = np.hstack([points, np.ones((len(points), 1))])
         posed = np.zeros_like(vertices)
         weights = np.asarray([row["weight"] for row in mesh["skin"]])
         bones = np.asarray([row["bone_index"] for row in mesh["skin"]], dtype=int)
