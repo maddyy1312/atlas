@@ -12,10 +12,10 @@ import json
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import xml.etree.ElementTree as ET
 from PIL import Image
 from addressables_catalog import load as load_catalog
+from asset_export_cache import ExportCache, managed_fingerprint
 
 
 def atlas_dependencies(catalog, atlas="Items"):
@@ -160,14 +160,29 @@ def main():
         if len(files) != 1:
             raise ValueError("Missing or ambiguous atlas dependency: " + name)
         shutil.copy2(files[0], stages / name)
-    exported.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    # Sprite PNGs and sprite dumps are two AssetStudio modes over the same
+    # staged bundles, so one process cannot produce both; the dump pass is
+    # what distinguishes Items-atlas members (m_AtlasTags) from same-name
+    # sprites in the duplicate-assets bundle, so it cannot be dropped for
+    # the asset list's Container field.  Route both passes through the
+    # shared export cache instead: they key on the same staged-bundle
+    # fingerprint (copy2 preserves bundle size/mtime), and the cache root
+    # beside the work folder is the importer's asset-export-cache when run
+    # from the importer, so a reimport of the same game version reuses both
+    # 587-asset exports instead of rerunning them.  Materialisation also
+    # replaces the destination folders, so stale sprites from a previous
+    # game version cannot leak into the index.
+    cache = ExportCache(
+        a.work.parent / "asset-export-cache",
+        config["dotnet"],
+        config["assetstudio"],
+        a.game / "Managed",
+        extra_fingerprint=managed_fingerprint(a.game / "Managed"),
+    )
+    cache.export(
+        stages,
+        exported,
         [
-            config["dotnet"],
-            config["assetstudio"],
-            str(stages),
-            "-o",
-            str(exported),
             "-t",
             "sprite",
             "-f",
@@ -178,16 +193,12 @@ def main():
             "--export-asset-list",
             "xml",
         ],
-        check=True,
     )
     dumps = a.work / "sprite-data"
-    subprocess.run(
+    cache.export(
+        stages,
+        dumps,
         [
-            config["dotnet"],
-            config["assetstudio"],
-            str(stages),
-            "-o",
-            str(dumps),
             "-m",
             "dump",
             "-t",
@@ -198,7 +209,6 @@ def main():
             "none",
             "-r",
         ],
-        check=True,
     )
     recipes = json.loads(a.recipes.read_text(encoding="utf-8-sig"))
     all_icons = export_atlas_icons(exported, a.output, dumps)

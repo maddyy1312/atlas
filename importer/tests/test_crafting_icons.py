@@ -1,9 +1,13 @@
 import base64
 import importlib.util
+import io
+import json
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from PIL import Image
 
 SPEC = importlib.util.spec_from_file_location(
@@ -56,6 +60,149 @@ class Icons(unittest.TestCase):
             (root / "assets.xml").write_text("<Assets>" + node + node + "</Assets>")
             with self.assertRaises(ValueError):
                 m.sprite_index(root)
+
+
+FAKE_ASSETSTUDIO = '''
+import base64, json, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(__file__).with_name("calls.jsonl").open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+destination = Path(args[args.index("-o") + 1])
+destination.mkdir(parents=True, exist_ok=True)
+sprites = [("Titanium", 9, ["Items"]), ("Fish", 10, ["Log"])]
+if "dump" in args:
+    for name, path_id, tags in sprites:
+        (destination / f"{name} @{path_id}.txt").write_text(
+            json.dumps({"m_AtlasTags": tags})
+        )
+else:
+    entries = "".join(
+        "<Asset><Name>%s</Name>"
+        "<Container>Assets/Atlases/Items.spriteatlas</Container>"
+        "<Type>Sprite</Type><PathID>%d</PathID></Asset>" % (name, path_id)
+        for name, path_id, _ in sprites
+    )
+    (destination / "assets.xml").write_text("<Assets>" + entries + "</Assets>")
+    png = base64.b64decode(PNG_B64)
+    for name, path_id, _ in sprites:
+        (destination / f"{name} @{path_id}.png").write_bytes(png)
+'''
+
+
+class CachedExportTests(unittest.TestCase):
+    def test_both_passes_cached_and_outputs_identical_on_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game"
+            aa = game / "StreamingAssets/aa"
+            (aa / "StandaloneOSX").mkdir(parents=True)
+            bundle = aa / "StandaloneOSX/atlas.bundle"
+            bundle.write_bytes(b"atlas bundle v1")
+            ids = [
+                "Assets/Atlases/Items.spriteatlas",
+                "/StandaloneOSX/atlas.bundle",
+            ]
+            entries = struct.pack(
+                "<i14i", 2, 0, 2, 0, 0, -1, 0, 2, 1, 0, -1, 0, 0, 0, 0
+            )
+            buckets = struct.pack("<4i", 1, 0, 1, 1)
+            (aa / "catalog.json").write_text(
+                json.dumps(
+                    dict(
+                        m_InternalIds=ids,
+                        m_EntryDataString=base64.b64encode(entries).decode(),
+                        m_BucketDataString=base64.b64encode(buckets).decode(),
+                    )
+                )
+            )
+            image = Image.new("RGBA", (2, 2), (250, 10, 20, 255))
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+            fake = root / "AssetStudioModCLI.dll"
+            fake.write_text(
+                "PNG_B64 = "
+                + repr(base64.b64encode(buffer.getvalue()).decode())
+                + "\n"
+                + FAKE_ASSETSTUDIO
+            )
+            config = root / "tools.json"
+            config.write_text(
+                json.dumps(
+                    dict(dotnet=sys.executable, assetstudio=str(fake))
+                )
+            )
+            recipes = root / "recipes.json"
+            output = root / "data"
+            output.mkdir()
+            work = root / "work/crafting-icons"
+            argv = [
+                "extract_crafting_icons.py",
+                "--game",
+                str(game),
+                "--tool-config",
+                str(config),
+                "--recipes",
+                str(recipes),
+                "--output",
+                str(output),
+                "--work",
+                str(work),
+            ]
+
+            def run():
+                recipes.write_text(
+                    json.dumps(
+                        [dict(tech_type="Titanium"), dict(tech_type="Fish")]
+                    )
+                )
+                with patch.object(sys, "argv", argv):
+                    m.main()
+                calls = [
+                    json.loads(line)
+                    for line in (root / "calls.jsonl")
+                    .read_text()
+                    .splitlines()
+                ]
+                index = json.loads(
+                    (output / "crafting-icons.json").read_text()
+                )
+                attached = json.loads(recipes.read_text())
+                icons = {
+                    path.name: path.read_bytes()
+                    for path in (output / "crafting-icons").glob("*.png")
+                }
+                return calls, index, attached, icons
+
+            calls, index, attached, icons = run()
+            # One sprite export and one sprite dump, both over the staged
+            # bundles, with the original options.
+            self.assertEqual(len(calls), 2)
+            self.assertNotIn("dump", calls[0])
+            self.assertIn("--export-asset-list", calls[0])
+            self.assertEqual(calls[1][calls[1].index("-m") + 1], "dump")
+            for call in calls:
+                self.assertEqual(call[call.index("-t") + 1], "sprite")
+                self.assertTrue(call[0].endswith("bundles"))
+            # Fish carries the Items container in the asset list but is not
+            # tagged Items, so the dump pass still decides membership.
+            self.assertEqual(set(index), {"titanium", "Titanium"})
+            self.assertIn("icon", attached[0])
+            self.assertNotIn("icon", attached[1])
+
+            # A rerun of the same game version reuses both cached exports
+            # and produces byte-identical outputs.
+            calls2, index2, attached2, icons2 = run()
+            self.assertEqual(len(calls2), 2)
+            self.assertEqual((index, attached, icons), (index2, attached2, icons2))
+            self.assertTrue((root / "work/asset-export-cache").is_dir())
+
+            # A changed bundle invalidates the shared fingerprint.
+            bundle.write_bytes(b"atlas bundle v2, longer")
+            calls3, index3, _, _ = run()
+            self.assertEqual(len(calls3), 4)
+            self.assertEqual(index3, index)
 
 
 if __name__ == "__main__":
