@@ -102,7 +102,13 @@ cargo test --locked
 
 Full-terrain import uses TerrainProbe, a small helper built against the game's assemblies. Source builds normally download the pinned helper automatically on first import, so you only need this after changing TerrainProbe's source (or if that download is stale). An existing `importer/TerrainProbe/published/` is used as-is and never refreshed automatically, so republish after pulling TerrainProbe changes.
 
-You need the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) and the game installed. `GameManaged` points at the game's `Managed` folder; on macOS with Steam that is:
+You need the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) and the game installed. The script finds the Subnautica and SubnauticaZero Steam installs (only those exact game folders, never other Unity games), builds both profiles, and checks the outputs:
+
+```sh
+python3 distribution/republish_terrain_probe.py
+```
+
+If a game is installed somewhere unusual, pass `--subnautica-managed PATH` or `--below-zero-managed PATH` with its `Managed` folder. To do it by hand instead, `GameManaged` points at the game's `Managed` folder; on macOS with Steam that is:
 
 - Subnautica: `~/Library/Application Support/Steam/steamapps/common/Subnautica/Subnautica.app/Contents/Resources/Data/Managed`
 - Below Zero: `~/Library/Application Support/Steam/steamapps/common/SubnauticaZero/SubnauticaZero.app/Contents/Resources/Data/Managed`
