@@ -123,14 +123,30 @@ pub(crate) fn read_mesh_data(path: &Path, clean_terrain: bool) -> Result<Mesh, S
     })
 }
 
-// A dropped profile receiver cannot leave another decoder competing for the memory budget.
-pub(crate) static TILE_DECODING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+// Count of live tile decoder threads. Full-detail mode runs several in
+// parallel; distance LOD runs one and must not compete with them.
+pub(crate) static TILE_DECODING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 pub(crate) struct TileDecodeGuard;
+impl TileDecodeGuard {
+    pub(crate) fn acquire() -> Self {
+        TILE_DECODING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self
+    }
+}
 impl Drop for TileDecodeGuard {
     fn drop(&mut self) {
-        TILE_DECODING.store(false, std::sync::atomic::Ordering::Release);
+        TILE_DECODING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
+}
+/// Decoder threads for full-detail loading: enough to saturate storage and
+/// zlib without starving the UI/render thread.
+pub(crate) fn tile_decode_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .saturating_sub(2)
+        .clamp(1, 6)
 }
 #[derive(Clone, serde::Deserialize)]
 pub(crate) struct TileEntry {

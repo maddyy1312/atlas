@@ -270,53 +270,51 @@ impl Viewer {
             };
             if !self.fixed_started {
                 self.fixed_started = true;
-                let (tx, rx) = mpsc::sync_channel(2);
+                let workers = tile_decode_workers();
+                let (tx, rx) = mpsc::sync_channel(workers * 2);
                 self.fixed_receiver = Some(rx);
-                let mut entries = self.tile_index.clone();
-                let priority = self.fixed_priority.clone();
-                let root = self.root.clone();
-                let cancel = self.fixed_cancel.clone();
-                let repaint = ctx.clone();
-                thread::spawn(move || {
-                    while TILE_DECODING
-                        .compare_exchange(
-                            false,
-                            true,
-                            std::sync::atomic::Ordering::AcqRel,
-                            std::sync::atomic::Ordering::Acquire,
-                        )
-                        .is_err()
-                    {
-                        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                            return;
+                // Shared priority queue: workers pop the nearest remaining tile,
+                // resorting only when the camera snapshot changes. Previously a
+                // single decoder thread loaded every full-detail tile serially.
+                let queue = Arc::new(Mutex::new((self.tile_index.clone(), None::<LoadPriority>)));
+                for _ in 0..workers {
+                    let tx = tx.clone();
+                    let queue = queue.clone();
+                    let priority = self.fixed_priority.clone();
+                    let root = self.root.clone();
+                    let cancel = self.fixed_cancel.clone();
+                    let repaint = ctx.clone();
+                    thread::spawn(move || {
+                        let _guard = TileDecodeGuard::acquire();
+                        loop {
+                            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                                break;
+                            }
+                            let entry = {
+                                let mut state = queue.lock().unwrap();
+                                let latest = *priority.lock().unwrap();
+                                if state.1 != Some(latest) {
+                                    state.0.sort_by_cached_key(|e| {
+                                        std::cmp::Reverse(latest.rank(e.bounds))
+                                    });
+                                    state.1 = Some(latest);
+                                }
+                                state.0.pop()
+                            };
+                            let Some(entry) = entry else { break };
+                            let result = read_detail(&root, &entry);
+                            if tx.send((entry, result)).is_err() {
+                                break;
+                            }
+                            repaint.request_repaint();
                         }
-                        thread::sleep(std::time::Duration::from_millis(5));
-                    }
-                    let _guard = TileDecodeGuard;
-                    let mut previous = None;
-                    while !entries.is_empty() {
-                        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                            break;
-                        }
-                        let latest = *priority.lock().unwrap();
-                        if previous != Some(latest) {
-                            entries
-                                .sort_by_cached_key(|e| std::cmp::Reverse(latest.rank(e.bounds)));
-                            previous = Some(latest);
-                        }
-                        let entry = entries.pop().unwrap();
-                        let result = read_detail(&root, &entry);
-                        if tx.send((entry, result)).is_err() {
-                            break;
-                        }
-                        repaint.request_repaint();
-                    }
-                });
+                    });
+                }
             }
             // Upload several ready chunks per frame without spawning thousands of
             // threads or decoding files on the UI thread. Prefetch remains bounded.
             let start = std::time::Instant::now();
-            for _ in 0..8 {
+            for _ in 0..32 {
                 let Some((entry, result)) =
                     self.fixed_receiver.as_ref().and_then(|r| r.try_recv().ok())
                 else {
@@ -339,7 +337,7 @@ impl Viewer {
                         self.detail_status = error;
                     }
                 }
-                if start.elapsed() >= std::time::Duration::from_millis(8) {
+                if start.elapsed() >= std::time::Duration::from_millis(12) {
                     break;
                 }
             }
@@ -410,7 +408,7 @@ impl Viewer {
         }
         g.tiles = keep;
         if self.tile_pending.is_none() {
-            if TILE_DECODING.load(std::sync::atomic::Ordering::Acquire) {
+            if TILE_DECODING.load(std::sync::atomic::Ordering::Acquire) > 0 {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
@@ -423,13 +421,13 @@ impl Viewer {
                 let (tx, rx) = mpsc::channel();
                 self.tile_receiver = Some(rx);
                 let ctx = ctx.clone();
-                if TILE_DECODING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                if TILE_DECODING.load(std::sync::atomic::Ordering::Acquire) > 0 {
                     self.tile_receiver = None;
                     self.tile_pending = None;
                     return;
                 }
                 thread::spawn(move || {
-                    let _decode_guard = TileDecodeGuard;
+                    let _decode_guard = TileDecodeGuard::acquire();
                     let mesh = read_detail(&root, &entry);
                     let _ = tx.send((entry, mesh));
                     ctx.request_repaint();
