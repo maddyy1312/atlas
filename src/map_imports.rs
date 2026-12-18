@@ -130,39 +130,124 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
         });
         ui.ctx().data_mut(|data| data.insert_temp(part_id, part));
         ui.weak("Importing all nine maps can take substantial time and disk space. Deleting a mesh also removes its textures.");
-        crate::ui_polish::stat_grid_columns(ui, "map_import_grid", 4, |ui| {
-            ui.strong("Source / detail");ui.strong("Mesh");ui.strong("Textures");ui.strong("Saved size");ui.end_row();
-            for status in statuses(root).into_iter().skip(1) {
-                    let option = options().into_iter().find(|o| o.id == status.id).expect("Catalogue row");
-                    ui.label(&status.label).on_hover_text(format!("Mesh spacing: {}/{} m ({:.6} m). Height grid: {} m.", option.detail_numerator, option.detail_denominator, option.cell_metres, 4096 / option.raster_resolution));
-                    for (part, ready, enabled) in [("mesh", status.mesh_ready, core_ready), ("textures", status.textures_ready, core_ready && status.mesh_ready)] {
-                        ui.vertical(|ui| {
-                            ui.label(if ready { "Imported" } else { "Not imported" });
-                            ui.horizontal(|ui| {
-                                let import = ui.add_enabled(!busy && enabled, egui::Button::new(if ready { "Reimport" } else { "Import" }));
-                                if busy {
-                                    import.on_disabled_hover_text("Wait for the current import to finish.");
-                                } else if !enabled {
-                                    import.on_disabled_hover_text(if part == "textures" { "Import the core map data and this mesh first." } else { "Import the core map data first." });
-                                } else if import.clicked() {
-                                    request = Some(Request { background, id: status.id.clone(), part: part.into(), action: if ready { "reimport" } else { "import" }.into() });
-                                }
-                                let delete = ui.add_enabled(!busy && ready, crate::ui_polish::danger_button("Delete\u{2026}"));
-                                if busy {
-                                    delete.on_disabled_hover_text("Wait for the current import to finish.");
-                                } else if !ready {
-                                    delete.on_disabled_hover_text("Nothing imported to delete.");
-                                } else if delete.clicked() {
-                                    request = Some(Request { background: false, id: status.id.clone(), part: part.into(), action: "delete".into() });
-                                }
-                            });
+        // Full-width rows with explicit column widths, not a grid:
+        // grid columns bootstrap from the previous frame inside the
+        // wrap-mode scroll areas and strand labels wrapping in a
+        // narrow left column (see data_manager rows). The source
+        // column takes the slack, saved size keeps room for the
+        // estimate line, and the mesh/textures button pairs are
+        // measured so they never wrap.
+        let gap = 16.0;
+        let pair_width = crate::ui_polish::button_width(ui, "Reimport")
+            + crate::ui_polish::button_width(ui, "Delete\u{2026}")
+            + ui.spacing().item_spacing.x;
+        let saved_width = (ui.available_width() * 0.30).clamp(220.0, 380.0);
+        let source_width =
+            (ui.available_width() - pair_width * 2.0 - saved_width - gap * 3.0).max(120.0);
+        let widths = [source_width, pair_width, pair_width, saved_width];
+        let header = |ui: &mut egui::Ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (width, title) in widths.into_iter().zip([
+                    "Source / detail",
+                    "Mesh",
+                    "Textures",
+                    "Saved size",
+                ]) {
+                    ui.add_sized(
+                        [width, crate::ui_polish::row_height(ui)],
+                        egui::Label::new(egui::RichText::new(title).strong()).truncate(),
+                    );
+                }
+            });
+        };
+        header(ui);
+        for status in statuses(root).into_iter().skip(1) {
+            let option = options()
+                .into_iter()
+                .find(|o| o.id == status.id)
+                .expect("Catalogue row");
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.add_sized(
+                    [source_width, crate::ui_polish::row_height(ui)],
+                    egui::Label::new(&status.label).truncate(),
+                )
+                .on_hover_text(format!(
+                    "Mesh spacing: {}/{} m ({:.6} m). Height grid: {} m.",
+                    option.detail_numerator,
+                    option.detail_denominator,
+                    option.cell_metres,
+                    4096 / option.raster_resolution
+                ));
+                for (part, ready, enabled) in [
+                    ("mesh", status.mesh_ready, core_ready),
+                    ("textures", status.textures_ready, core_ready && status.mesh_ready),
+                ] {
+                    ui.vertical(|ui| {
+                        ui.set_width(pair_width);
+                        ui.label(if ready { "Imported" } else { "Not imported" });
+                        ui.horizontal(|ui| {
+                            let import = ui.add_enabled(
+                                !busy && enabled,
+                                egui::Button::new(if ready { "Reimport" } else { "Import" }),
+                            );
+                            if busy {
+                                import
+                                    .on_disabled_hover_text("Wait for the current import to finish.");
+                            } else if !enabled {
+                                import.on_disabled_hover_text(if part == "textures" {
+                                    "Import the core map data and this mesh first."
+                                } else {
+                                    "Import the core map data first."
+                                });
+                            } else if import.clicked() {
+                                request = Some(Request {
+                                    background,
+                                    id: status.id.clone(),
+                                    part: part.into(),
+                                    action: if ready { "reimport" } else { "import" }.into(),
+                                });
+                            }
+                            let delete = ui.add_enabled(
+                                !busy && ready,
+                                crate::ui_polish::danger_button("Delete\u{2026}"),
+                            );
+                            if busy {
+                                delete
+                                    .on_disabled_hover_text("Wait for the current import to finish.");
+                            } else if !ready {
+                                delete.on_disabled_hover_text("Nothing imported to delete.");
+                            } else if delete.clicked() {
+                                request = Some(Request {
+                                    background: false,
+                                    id: status.id.clone(),
+                                    part: part.into(),
+                                    action: "delete".into(),
+                                });
+                            }
                         });
-                    }
-                    let (estimate_bytes, estimate_seconds) = crate::estimates::map(option.cell_metres, option.source == "full", true);
-                    ui.vertical(|ui| { ui.label(size(status.bytes)); ui.weak(crate::estimates::range(estimate_bytes, estimate_seconds)); }).response.on_hover_text(format!("Mesh and grids: {} · Textures: {}", size(status.mesh_bytes), size(status.textures_bytes)));
-                    ui.end_row();
-            }
-        });
+                    });
+                }
+                let (estimate_bytes, estimate_seconds) =
+                    crate::estimates::map(option.cell_metres, option.source == "full", true);
+                let estimate = crate::estimates::range(estimate_bytes, estimate_seconds);
+                ui.vertical(|ui| {
+                    ui.set_width(saved_width);
+                    ui.label(size(status.bytes));
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&estimate).weak()).truncate(),
+                    )
+                    .on_hover_text(&estimate);
+                })
+                .response
+                .on_hover_text(format!(
+                    "Mesh and grids: {} · Textures: {}",
+                    size(status.mesh_bytes),
+                    size(status.textures_bytes)
+                ));
+            });
+        }
     });
     request
 }

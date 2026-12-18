@@ -253,189 +253,191 @@ impl Manager {
         let snapshot = self.snapshot.as_ref().filter(|s| s.root == root);
         let (count, bytes) = self.cached_status(root, key);
         let mut action = None;
-        // Grid row: label / status / Import / Delete columns line up
-        // across every row in the section instead of wandering with
-        // each label's length.
-        ui.label(label);
-        ui.vertical(|ui| {
-            ui.weak(if snapshot.is_none() {
-                "Loading section sizes…".into()
-            } else if count == 0 {
-                "Not imported".into()
-            } else {
-                format!(
-                    "{}{} · {}",
-                    if owned(key).iter().any(|n| !n.ends_with("icons.json")
-                        && !n.ends_with("event-audio.json")
-                        && snapshot.is_some_and(|s| !s.present.contains(n)))
-                    {
-                        "Partial · "
-                    } else {
-                        ""
-                    },
-                    crate::format::plural(count, "file", "files"),
-                    amount(bytes)
-                )
-            });
-            if key == "terrain"
-                && count > 0
-                && let Some(terrain) = snapshot.and_then(|s| s.terrain.as_ref())
-            {
-                ui.weak(terrain);
-            }
-        });
+        let status = if snapshot.is_none() {
+            "Loading section sizes…".into()
+        } else if count == 0 {
+            "Not imported".into()
+        } else {
+            format!(
+                "{}{} · {}",
+                if owned(key).iter().any(|n| !n.ends_with("icons.json")
+                    && !n.ends_with("event-audio.json")
+                    && snapshot.is_some_and(|s| !s.present.contains(n)))
+                {
+                    "Partial · "
+                } else {
+                    ""
+                },
+                crate::format::plural(count, "file", "files"),
+                amount(bytes)
+            )
+        };
+        let terrain = (key == "terrain" && count > 0)
+            .then(|| snapshot.and_then(|s| s.terrain.clone()))
+            .flatten();
         let missing: Vec<_> = requires
             .iter()
             .filter(|n| snapshot.is_none_or(|s| !s.present.contains(*n)))
             .collect();
+        // Deliberately not an `egui::Grid`: a grid bootstraps column
+        // widths from the previous frame, so inside the wrap-mode
+        // scroll areas labels and statuses wrapped to the minimum
+        // column width on frame one and the columns never grew back,
+        // leaving a narrow column of two-line rows with the rest of
+        // the tab empty. Here the row spans the full available
+        // width: measured buttons pinned to the right edge, and the
+        // remaining width split between label and status so both fit
+        // on one line at a typical window width (truncating with
+        // hover recovery only when the window is genuinely narrow).
+        // Widths derive from the available width alone, so every row
+        // in a section lines up.
+        let gap = 16.0;
         let import_width = crate::ui_polish::button_width(ui, "Replace…");
-        let button = ui.add_enabled(
-            self.worker.is_none() && snapshot.is_some() && missing.is_empty(),
-            egui::Button::new(if count == 0 {
-                "Import…"
-            } else {
-                "Replace…"
-            })
-            .min_size(egui::vec2(import_width, crate::ui_polish::row_height(ui))),
-        );
-        if !missing.is_empty() {
-            button.on_disabled_hover_text("Import the parent entries or world data first.");
-        } else if snapshot.is_none() {
-            button.on_disabled_hover_text("Calculating imported sizes…");
-        } else if self.worker.is_some() {
-            button.on_disabled_hover_text("Wait for the current deletion to finish.");
-        } else if button.clicked() {
-            action = Some(Action::Import(key.into()));
-        }
-        let delete = ui.add_enabled(
-            self.worker.is_none() && !self.imports_busy && count > 0,
-            crate::ui_polish::danger_button("Delete…").min_size(egui::vec2(
-                crate::ui_polish::button_width(ui, "Delete…"),
-                crate::ui_polish::row_height(ui),
-            )),
-        );
-        if count == 0 {
-            delete.on_disabled_hover_text("Nothing imported to delete.");
-        } else if self.worker.is_some() || self.imports_busy {
-            delete.on_disabled_hover_text("Wait for the current import or deletion to finish.");
-        } else if delete.clicked() {
-            self.confirm = Some((key.into(), label.into()));
-        }
-        ui.end_row();
+        let delete_width = crate::ui_polish::button_width(ui, "Delete…");
+        let text_width =
+            (ui.available_width() - import_width - delete_width - gap * 3.0).max(200.0);
+        let label_width = (text_width * 0.55)
+            .clamp(140.0, 560.0)
+            .min((text_width - 120.0).max(80.0));
+        let status_width = text_width - label_width;
+        let row_height = crate::ui_polish::row_height(ui);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.add_sized(
+                [label_width, row_height],
+                egui::Label::new(label).truncate(),
+            )
+            .on_hover_text(label);
+            ui.vertical(|ui| {
+                ui.set_width(status_width);
+                ui.add(egui::Label::new(egui::RichText::new(&status).weak()).truncate())
+                    .on_hover_text(&status);
+                if let Some(terrain) = &terrain {
+                    ui.add(egui::Label::new(egui::RichText::new(terrain).weak()).truncate())
+                        .on_hover_text(terrain);
+                }
+            });
+            let button = ui.add_enabled(
+                self.worker.is_none() && snapshot.is_some() && missing.is_empty(),
+                egui::Button::new(if count == 0 {
+                    "Import…"
+                } else {
+                    "Replace…"
+                })
+                .min_size(egui::vec2(import_width, row_height)),
+            );
+            if !missing.is_empty() {
+                button.on_disabled_hover_text("Import the parent entries or world data first.");
+            } else if snapshot.is_none() {
+                button.on_disabled_hover_text("Calculating imported sizes…");
+            } else if self.worker.is_some() {
+                button.on_disabled_hover_text("Wait for the current deletion to finish.");
+            } else if button.clicked() {
+                action = Some(Action::Import(key.into()));
+            }
+            let delete = ui.add_enabled(
+                self.worker.is_none() && !self.imports_busy && count > 0,
+                crate::ui_polish::danger_button("Delete…")
+                    .min_size(egui::vec2(delete_width, row_height)),
+            );
+            if count == 0 {
+                delete.on_disabled_hover_text("Nothing imported to delete.");
+            } else if self.worker.is_some() || self.imports_busy {
+                delete.on_disabled_hover_text("Wait for the current import or deletion to finish.");
+            } else if delete.clicked() {
+                self.confirm = Some((key.into(), label.into()));
+            }
+        });
         action
     }
     pub fn ui(&mut self, ctx: &egui::Context, root: &Path, restart: bool) -> Option<Action> {
         self.refresh_status(ctx, root);
         let mut action = None;
         egui::CentralPanel::default().show(ctx, |ui| {
-            crate::ui_polish::reading_column(ui, |ui| {
-                crate::ui_polish::page_header(ui, "Import data");
-                ui.horizontal(|ui| {
-                    ui.weak(root.display().to_string());
-                    let refresh = ui.add_enabled(
-                        self.status_receiver.is_none(),
-                        egui::Button::new("Refresh sizes"),
-                    );
-                    if self.status_receiver.is_some() {
-                        refresh
-                            .clone()
-                            .on_disabled_hover_text("Already refreshing…");
-                    }
-                    if refresh.clicked() {
-                        self.invalidate();
-                        ctx.request_repaint();
-                    }
-                    if self.status_receiver.is_some() {
-                        ui.spinner();
-                    }
-                });
-                if let Some(message) = &self.message {
-                    ui.label(message);
+            crate::ui_polish::page_header(ui, "Import data");
+            ui.horizontal(|ui| {
+                ui.weak(root.display().to_string());
+                let refresh = ui.add_enabled(
+                    self.status_receiver.is_none(),
+                    egui::Button::new("Refresh sizes"),
+                );
+                if self.status_receiver.is_some() {
+                    refresh
+                        .clone()
+                        .on_disabled_hover_text("Already refreshing…");
                 }
-                if restart {
-                    ui.label("Restart Atlas to load changed map data.");
-                    let restart_button = ui.add_enabled(
-                        !self.is_busy() && !self.imports_busy,
-                        egui::Button::new("Restart Atlas"),
-                    );
-                    if self.is_busy() || self.imports_busy {
-                        restart_button
-                            .clone()
-                            .on_disabled_hover_text("Wait for imports and deletions to finish.");
-                    }
-                    if restart_button.clicked() {
-                        action = Some(Action::Restart);
-                    }
+                if refresh.clicked() {
+                    self.invalidate();
+                    ctx.request_repaint();
                 }
-                let mut sections_open = None;
-                crate::ui_polish::expand_collapse_all(ui, &mut sections_open);
-                crate::ui_polish::central_scroll(ui, "import-data-scroll", |ui| {
-                    egui::Grid::new("import-data-all")
-                        .num_columns(4)
-                        // First frame must not bootstrap columns at
-                        // the interact-size minimum (labels would
-                        // wrap per word and never recover).
-                        .min_col_width(110.0)
-                        .spacing([16.0, 6.0])
-                        .show(ui, |ui| {
-                            if let Some(a) = self.row(ui, root, "all", "All import data", &[]) {
+                if self.status_receiver.is_some() {
+                    ui.spinner();
+                }
+            });
+            if let Some(message) = &self.message {
+                ui.label(message);
+            }
+            if restart {
+                ui.label("Restart Atlas to load changed map data.");
+                let restart_button = ui.add_enabled(
+                    !self.is_busy() && !self.imports_busy,
+                    egui::Button::new("Restart Atlas"),
+                );
+                if self.is_busy() || self.imports_busy {
+                    restart_button
+                        .clone()
+                        .on_disabled_hover_text("Wait for imports and deletions to finish.");
+                }
+                if restart_button.clicked() {
+                    action = Some(Action::Restart);
+                }
+            }
+            let mut sections_open = None;
+            crate::ui_polish::expand_collapse_all(ui, &mut sections_open);
+            crate::ui_polish::central_scroll(ui, "import-data-scroll", |ui| {
+                if let Some(a) = self.row(ui, root, "all", "All import data", &[]) {
+                    action = Some(a)
+                }
+                // Display names match the tabs; internal group names
+                // and keys (e.g. "Planning"/"planning") stay as stored.
+                for (group, display) in [
+                    ("Map", "Map"),
+                    ("Encyclopedia", "Encyclopedia"),
+                    ("Crafting", "Crafting"),
+                    ("Events", "Events"),
+                    ("Base Planning", "Base Planning"),
+                    ("Planning", "Tools"),
+                ] {
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        &format!("game-data-{group}"),
+                        display,
+                        crate::ui_polish::SECTION_HEIGHT_LG,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
+                        // Primary group open by default, the rest closed.
+                        group == "Map",
+                        sections_open,
+                        |ui| {
+                            if group == "Map"
+                                && let Some(request) =
+                                    crate::map_imports::panel(ui, root, self.is_busy())
+                            {
+                                action = Some(Action::Profile(request));
+                            }
+                            let key = group.to_lowercase();
+                            if let Some(a) = self.row(ui, root, &key, "Entire section", &[]) {
                                 action = Some(a)
                             }
-                        });
-                    // Display names match the tabs; internal group names
-                    // and keys (e.g. "Planning"/"planning") stay as stored.
-                    for (group, display) in [
-                        ("Map", "Map"),
-                        ("Encyclopedia", "Encyclopedia"),
-                        ("Crafting", "Crafting"),
-                        ("Events", "Events"),
-                        ("Base Planning", "Base Planning"),
-                        ("Planning", "Tools"),
-                    ] {
-                        crate::ui_polish::resizable_section_state(
-                            ui,
-                            &format!("game-data-{group}"),
-                            display,
-                            crate::ui_polish::SECTION_HEIGHT_LG,
-                            crate::ui_polish::SECTION_MIN_HEIGHT,
-                            // Primary group open by default, the rest closed.
-                            group == "Map",
-                            sections_open,
-                            |ui| {
-                                if group == "Map"
-                                    && let Some(request) =
-                                        crate::map_imports::panel(ui, root, self.is_busy())
+                            for part in parts().into_iter().filter(|p| p.group == group) {
+                                if let Some(a) =
+                                    self.row(ui, root, &part.key, &part.label, &part.requires)
                                 {
-                                    action = Some(Action::Profile(request));
+                                    action = Some(a)
                                 }
-                                let key = group.to_lowercase();
-                                egui::Grid::new(format!("import-data-{key}"))
-                                    .num_columns(4)
-                                    .min_col_width(110.0)
-                                    .spacing([16.0, 6.0])
-                                    .show(ui, |ui| {
-                                        if let Some(a) =
-                                            self.row(ui, root, &key, "Entire section", &[])
-                                        {
-                                            action = Some(a)
-                                        }
-                                        for part in parts().into_iter().filter(|p| p.group == group)
-                                        {
-                                            if let Some(a) = self.row(
-                                                ui,
-                                                root,
-                                                &part.key,
-                                                &part.label,
-                                                &part.requires,
-                                            ) {
-                                                action = Some(a)
-                                            }
-                                        }
-                                    });
-                            },
-                        );
-                    }
-                });
+                            }
+                        },
+                    );
+                }
             });
         });
         if let Some((key, label)) = self.confirm.clone() {
@@ -587,6 +589,82 @@ mod tests {
                 .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Delete data"))
         );
         assert!(root.join("recipes.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn import_rows_span_the_tab_width_on_one_line() {
+        // Regression: rows sat in a narrow left column with labels
+        // and statuses wrapping to two lines and the rest of the tab
+        // empty. At a typical window width the label and status fit
+        // on one line and the Delete buttons reach the right edge.
+        let root = std::env::temp_dir().join(format!("atlas-manager-wide-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("recipes.json"), b"[]").unwrap();
+        let mut manager = Manager {
+            snapshot: Some(Snapshot::read(&root)),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1450.0, 930.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    manager.ui(ctx, &root, false);
+                },
+            ));
+        }
+        let texts: Vec<_> = output
+            .unwrap()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    text.pos,
+                    text.galley.size(),
+                    text.galley.rows.len(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let find = |wanted: &str| {
+            texts
+                .iter()
+                .find(|(text, ..)| text == wanted)
+                .unwrap_or_else(|| panic!("{wanted:?} not rendered: {texts:?}"))
+        };
+        // The "All import data" status is a single line starting well
+        // past the old narrow label column.
+        let partial = texts
+            .iter()
+            .find(|(text, ..)| text.starts_with("Partial"))
+            .expect("partial status rendered");
+        assert_eq!(partial.3, 1, "status wrapped: {:?}", partial.0);
+        assert!(
+            partial.1.x > 400.0,
+            "status starts at {} in a 1450px tab",
+            partial.1.x
+        );
+        // A long section label fits on one line too.
+        assert_eq!(find("Wreck, lifepod and static prop models").3, 1);
+        // Delete buttons are pinned to the right edge of the tab, not
+        // stranded beside a narrow column.
+        let delete_right = texts
+            .iter()
+            .filter(|(text, ..)| text == "Delete…")
+            .map(|(_, pos, size, _)| pos.x + size.x)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            delete_right > 1300.0,
+            "rightmost Delete text ends at {delete_right} in a 1450px tab"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
