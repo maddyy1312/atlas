@@ -426,7 +426,9 @@ class UniqueDirTests(unittest.TestCase):
         # raised FileExistsError (WinError 183) creating the uuid temp
         # directory; an existing directory must never be reused.
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            # _unique_dir resolves the parent; macOS temp dirs live
+            # under /var -> /private/var, so compare resolved paths.
+            root = Path(os.path.realpath(tmp))
             taken = uuid_module.UUID(int=1)
             fresh = uuid_module.UUID(int=2)
             (root / (".tmp-" + taken.hex)).mkdir()
@@ -461,7 +463,7 @@ class UniqueDirFallbackTests(unittest.TestCase):
         # name collision (seen creating through a Windows junction);
         # retrying uuid names cannot fix it.
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "asset-export-cache"
+            root = Path(os.path.realpath(tmp)) / "asset-export-cache"
             root.mkdir()
             calls = []
             real_mkdir = os.mkdir
