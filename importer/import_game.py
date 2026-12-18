@@ -931,6 +931,21 @@ class Importer:
             else self.output.name + ".import-work"
         )
         self.scratch.mkdir(parents=True, exist_ok=True)
+        # Background deletion from a previous import may not have
+        # finished before that process exited; sweep its trash and
+        # any previous-dataset backups now, off the critical path.
+        sections.sweep_deferred(
+            self.output.parent,
+            logger=lambda message: emit(
+                stage="Preparing import", message=message, progress=None
+            ),
+        )
+        sections.sweep_deferred(
+            self.scratch,
+            logger=lambda message: emit(
+                stage="Preparing import", message=message, progress=None
+            ),
+        )
         # Reuse exports only for the same game inputs; mixing versions would corrupt cross-file identifiers.
         fingerprint = {
             "game": str(self.game),
@@ -2824,6 +2839,26 @@ class Importer:
                 owned.append("tech-info.json")
         if "field-guide" in ids:
             self.field_guide()
+        # Setup groups defer publication so the whole group clones,
+        # checksums, validates and activates once (see _setup_addons).
+        # The job records its own build tree because isolated addons
+        # generate in parallel trees that outlive generation until the
+        # group publish has staged their owned entries.
+        deferred = self.__dict__.get("_deferred_publish_jobs")
+        if deferred is not None:
+            deferred.append(
+                dict(
+                    key=key,
+                    parts=parts,
+                    ids=set(ids),
+                    owned=list(owned),
+                    manifest=manifest,
+                    assembly=assembly,
+                    skip_textures=skip_textures,
+                    source=self.build / "data",
+                )
+            )
+            return
         # Merge only media links when replacing a subtype; preserve the other subtype.
         # Publication swaps the whole output tree, and the merges above it
         # read the current dataset; serialise that tail while generation
@@ -2831,17 +2866,190 @@ class Importer:
         with self.__dict__.setdefault("_publish_lock", threading.Lock()):
             return self._publish_addon(key, parts, ids, owned, manifest, assembly, skip_textures)
 
+    def _publish_phase(self, name, work):
+        """Run one publish subphase, labelled in the timing summary."""
+        started = time.monotonic()
+        try:
+            return work()
+        finally:
+            duration = time.monotonic() - started
+            self._timing().record("tool", "Publish: " + name, duration)
+            emit(
+                stage="Finalising import",
+                message=f"Publish {name} finished in {format_duration(duration)}",
+                progress=None,
+            )
+
     def _publish_addon(self, key, parts, ids, owned, manifest, assembly, skip_textures):
+        return self._publish_jobs(
+            [
+                dict(
+                    key=key,
+                    parts=parts,
+                    ids=set(ids),
+                    owned=list(owned),
+                    manifest=manifest,
+                    assembly=assembly,
+                    skip_textures=skip_textures,
+                    source=self.build / "data",
+                )
+            ]
+        )
+
+    def _publish_jobs(self, jobs):
+        """Publish one or more generated sections in a single swap.
+
+        All-or-nothing: merges read the pre-publish dataset, owned
+        entries stage into one ready tree, checksums cover only owned
+        (plus previously unrecorded) files, validation runs once per
+        validator in parallel, and activation is a single rename swap.
+        Any failure before activation leaves the previous dataset live
+        and says so; there is no silent partial group publish.
+        """
+        keys = [job["key"] for job in jobs]
+        if len(jobs) > 1:
+            emit(
+                stage="Finalising import",
+                message=(
+                    "Publishing "
+                    + ", ".join(keys)
+                    + " together; the previous dataset stays live until "
+                    "the whole group validates"
+                ),
+                progress=None,
+            )
+        ready = self.output.parent / (self.output.name + ".ready-" + uuid.uuid4().hex)
+        try:
+            for job in jobs:
+                self._merge_publish_job(job)
+            self.check_cancel()
+            self.finalising("Preparing updated data and retaining unchanged files", 0.0)
+            stats = {}
+
+            def clone():
+                if not self.output.exists():
+                    ready.mkdir(parents=True)
+                    return {}
+                def retained(count, name):
+                    self.check_cancel()
+                    self.finalising(f"Retaining unchanged files: {count:,}, {name}")
+
+                return sections.clone_unchanged(
+                    self.output, ready, retained, stats=stats
+                )
+
+            cloned = self._publish_phase("retain unchanged files", clone)
+            removed = []
+            if any(job["skip_textures"] and job["key"] == "map" for job in jobs):
+                removed.append("terrain-colours")
+                sections.remove_tree(ready / "terrain-colours", ignore_errors=True)
+
+            def stage():
+                def copied(fraction, detail):
+                    self.check_cancel()
+                    self.finalising("Copying " + detail, 0.4 * fraction)
+
+                return sections.stage_owned(ready, jobs, copied, stats=stats)
+
+            known = self._publish_phase("stage owned data", stage)
+            if stats.get("copied"):
+                emit(
+                    stage="Finalising import",
+                    message=(
+                        f"Hardlink fallback copied {stats['copied']:,} file(s), "
+                        f"{stats.get('copied_bytes', 0):,} bytes during publish"
+                    ),
+                    progress=None,
+                )
+            manifest = sections.read(self.output, "manifest.json", {}) or jobs[0]["manifest"]
+            manifest.update(
+                schema_version=SCHEMA_VERSION,
+                source_assembly_sha256=jobs[0]["assembly"],
+                source_game=str(self.game),
+                game_id=game_id(self.game),
+                created_unix=int(time.time()),
+            )
+            if any("terrain" in job["ids"] for job in jobs):
+                manifest["terrain"] = {
+                    "resolution": getattr(self.args, "terrain_resolution", 2048),
+                    "pixel_metres": 4096 / getattr(self.args, "terrain_resolution", 2048),
+                    "source": (
+                        "CompiledOctreesCache/LOD0"
+                        if getattr(self.args, "terrain_source", "mini2") == "full"
+                        else "WorldMeshes/Mini2"
+                    ),
+                }
+            owned = list(
+                dict.fromkeys(name for job in jobs for name in job["owned"])
+            )
+            retained, missing = sections.retained_hashes(
+                cloned, manifest.get("files", {}), owned, removed=removed
+            )
+            self.finalising("Calculating file checksums", 0.4)
+
+            def checksum():
+                def hashed(fraction, name):
+                    self.check_cancel()
+                    self.finalising("Checking " + name, 0.4 + 0.35 * fraction)
+
+                return sections.staged_hashes(
+                    ready,
+                    self.output,
+                    manifest.get("files", {}),
+                    hashed,
+                    known=known,
+                    retained=retained,
+                    owned=[*owned, *missing],
+                )
+
+            manifest["files"] = self._publish_phase("checksums", checksum)
+            (ready / "manifest.json").write_text(
+                json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            )
+            self.finalising("Validating imported data", 0.75)
+            self._publish_phase("validate", lambda: self._validate_publish(jobs, ready))
+            self.check_cancel()
+            self._publish_phase("activate", lambda: self.activate(ready))
+        except BaseException:
+            if ready.exists():
+                emit(
+                    stage="Finalising import",
+                    message=(
+                        "Publish of "
+                        + ", ".join(keys)
+                        + " did not complete; the previous dataset was retained"
+                    ),
+                    progress=None,
+                )
+                sections.defer_remove(
+                    ready,
+                    logger=lambda message: emit(
+                        stage="Finalising import", message=message, progress=None
+                    ),
+                )
+            raise
+        for key in keys:
+            emit(
+                event="complete",
+                stage="Complete",
+                message="Imported " + key + " data is ready.",
+                progress=1.0,
+                output=str(self.output),
+            )
+
+    def _merge_publish_job(self, job):
+        """Reconnect preserved media subtype links for one section."""
+        ids, owned, source = job["ids"], job["owned"], job["source"]
         if "recipes" in ids and "icons" not in ids:
             doc = sections.apply_icons(
-                sections.read(self.build / "data", "recipes.json"),
+                sections.read(source, "recipes.json"),
                 sections.icon_index(self.output),
                 self.output,
             )
-            (self.build / "data/recipes.json").write_text(
+            (source / "recipes.json").write_text(
                 json.dumps(doc) + "\n", encoding="utf-8"
             )
-        if "icons" in ids and "recipes" not in ids:
+        if "icons" in ids and "recipes" not in ids and "recipes.json" not in owned:
             owned.append("recipes.json")
         if "event-entries" in ids and "audio" not in ids:
             index = sections.read(
@@ -2850,125 +3058,88 @@ class Importer:
                 sections.read(self.output, "events.json", {"events": []})
             )
             doc = sections.apply_audio(
-                sections.read(self.build / "data", "events.json"), index, self.output
+                sections.read(source, "events.json"), index, self.output
             )
-            (self.build / "data/events.json").write_text(
+            (source / "events.json").write_text(
                 json.dumps(doc) + "\n", encoding="utf-8"
             )
-        if "audio" in ids and "event-entries" not in ids:
+        if "audio" in ids and "event-entries" not in ids and "events.json" not in owned:
             owned.append("events.json")
         if "encyclopedia-images" in ids and "encyclopedia-entries" not in ids:
             old = sections.read(self.output, "encyclopedia.json")
-            new = sections.read(self.build / "data", "encyclopedia.json")
+            new = sections.read(source, "encyclopedia.json")
             images = {e["id"]: e.get("image") for e in new["entries"]}
             for entry in old["entries"]:
                 entry["image"] = images.get(entry["id"])
-            (self.build / "data/encyclopedia.json").write_text(
+            (source / "encyclopedia.json").write_text(
                 json.dumps(old) + "\n", encoding="utf-8"
             )
-            owned.append("encyclopedia.json")
+            if "encyclopedia.json" not in owned:
+                owned.append("encyclopedia.json")
         if "encyclopedia-entries" in ids and "encyclopedia-images" not in ids:
-            doc = sections.read(self.build / "data", "encyclopedia.json")
+            doc = sections.read(source, "encyclopedia.json")
             for entry in doc["entries"]:
                 if entry.get("image") and not (self.output / entry["image"]).is_file():
                     entry["image"] = None
-            (self.build / "data/encyclopedia.json").write_text(
+            (source / "encyclopedia.json").write_text(
                 json.dumps(doc) + "\n", encoding="utf-8"
             )
-        self.check_cancel()
-        self.finalising("Preparing updated data and retaining unchanged files", 0.0)
-        ready = self.output.parent / (self.output.name + ".ready-" + uuid.uuid4().hex)
-        if self.output.exists():
 
-            def retained(count, name):
-                self.check_cancel()
-                self.finalising(f"Retaining unchanged files: {count:,}, {name}")
-
-            sections.clone_unchanged(self.output, ready, retained)
-        else:
-            ready.mkdir()
-        if skip_textures and key == "map":
-            shutil.rmtree(ready / "terrain-colours", ignore_errors=True)
-        for position, name in enumerate(owned):
-            self.finalising("Copying " + name, 0.4 * position / max(1, len(owned)))
-            source = self.build / "data" / name
-            target = ready / name
-            if target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                target.unlink()
-            if source.exists():
-
-                def copied(fraction, detail):
-                    self.check_cancel()
-                    self.finalising(
-                        "Copying " + name + ", " + detail,
-                        0.4 * (position + fraction) / max(1, len(owned)),
-                    )
-
-                sections.copy_progress(source, target, copied)
-            else:
-                raise ValueError("Import did not generate " + name)
-        manifest = sections.read(self.output, "manifest.json", {}) or manifest
-        manifest.update(
-            schema_version=SCHEMA_VERSION,
-            source_assembly_sha256=assembly,
-            source_game=str(self.game),
-            game_id=game_id(self.game),
-            created_unix=int(time.time()),
-        )
-        if "terrain" in ids:
-            manifest["terrain"] = {
-                "resolution": getattr(self.args, "terrain_resolution", 2048),
-                "pixel_metres": 4096 / getattr(self.args, "terrain_resolution", 2048),
-                "source": (
-                    "CompiledOctreesCache/LOD0"
-                    if getattr(self.args, "terrain_source", "mini2") == "full"
-                    else "WorldMeshes/Mini2"
-                ),
-            }
-        self.finalising("Calculating file checksums", 0.4)
-
-        def hashed(fraction, name):
-            self.check_cancel()
-            self.finalising("Checking " + name, 0.4 + 0.35 * fraction)
-
-        manifest["files"] = sections.staged_hashes(
-            ready, self.output, manifest.get("files", {}), hashed
-        )
-        (ready / "manifest.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-        )
-        self.finalising("Validating imported data", 0.75)
-        # An encyclopedia refresh does not alter or need to rescan multi-gigabyte terrain.
-        if any(p["group"] == "Map" for p in parts) and key not in (
-            "terrain-colours",
-            "aurora-models",
-            "base-models",
-            "object-models",
+    def _validate_publish(self, jobs, ready):
+        """Each validator once, independent validators in parallel."""
+        validators = []
+        # An encyclopedia refresh does not alter or need to rescan
+        # multi-gigabyte terrain. validate_data already validates the
+        # view mesh, so the standalone mesh check only runs when the
+        # full dataset check cannot.
+        if any(
+            any(p["group"] == "Map" for p in job["parts"])
+            and job["key"]
+            not in ("terrain-colours", "aurora-models", "base-models", "object-models")
+            for job in jobs
         ):
-            if (ready / "mesh3d").exists():
-                validate_view_mesh(ready / "mesh3d")
             if all(
                 (ready / name).is_file()
                 for name in required_files(getattr(self, "identity", "subnautica"))
             ):
-                validate_data(ready)
-        if "terrain-colours" in ids:
-            validate_terrain_colours(ready)
-        if any(p["group"] == "Encyclopedia" for p in parts):
-            validate_reference_data(ready)
-        if "base-planner" in ids:
-            validate_base_planner(ready)
-        self.check_cancel()
-        self.activate(ready)
-        emit(
-            event="complete",
-            stage="Complete",
-            message="Imported " + key + " data is ready.",
-            progress=1.0,
-            output=str(self.output),
-        )
+                validators.append(("dataset", lambda: validate_data(ready)))
+            elif (ready / "mesh3d").exists():
+                validators.append(
+                    ("view mesh", lambda: validate_view_mesh(ready / "mesh3d"))
+                )
+        if any("terrain-colours" in job["ids"] for job in jobs):
+            validators.append(
+                ("terrain colours", lambda: validate_terrain_colours(ready))
+            )
+        if any(
+            any(p["group"] == "Encyclopedia" for p in job["parts"]) for job in jobs
+        ):
+            validators.append(
+                ("encyclopedia reference", lambda: validate_reference_data(ready))
+            )
+        if any("base-planner" in job["ids"] for job in jobs):
+            validators.append(
+                ("base planner", lambda: validate_base_planner(ready))
+            )
+        if len(validators) <= 1:
+            for _, validate in validators:
+                validate()
+            return
+        errors = {}
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(4, len(validators))
+        ) as pool:
+            futures = {
+                pool.submit(validate): name for name, validate in validators
+            }
+            for future in concurrent.futures.as_completed(futures):
+                try:
+                    future.result()
+                except BaseException as error:  # noqa: BLE001 - re-raised below
+                    errors[futures[future]] = error
+        for name, _ in validators:
+            if name in errors:
+                raise errors[name]
 
     def copy_encyclopedia(self, ready):
         shutil.copy2(self.build / "data/encyclopedia.json", ready / "encyclopedia.json")
@@ -2989,21 +3160,30 @@ class Importer:
         "section-cache",
         "terrain-cache",
         "terrain-colours-materials",
+        # Map-stage capability dumps: the encyclopedia stage reuses
+        # them via --existing instead of re-exporting every prefab.
+        "capability-prefabs",
     )
 
-    def _addon_in_isolation(self, key):
+    def _addon_in_isolation(self, key, keep=False):
         """Run one setup addon in its own build tree (parallel-safe).
 
         Tools and schema evidence are copied (small); reusable work
-        caches are symlinked back to the main build so reimports keep
-        their hits. Where symlinks are unavailable (unprivileged
-        Windows) the addon simply starts with cold caches. Publication
-        is serialised by _publish_addon's lock.
+        caches are linked back to the main build so reimports keep
+        their hits. Symlinks fall back to Windows junctions (no
+        privilege needed); only when both fail does the addon start
+        with cold caches, and that is logged per directory instead of
+        silently losing every cache hit and paying full teardown.
+        Teardown renames the tree aside for background deletion and
+        never recurses through a link into the shared caches. With
+        ``keep`` the tree survives until the group publish has staged
+        its owned entries; the caller then tears it down.
         """
         main = self.__dict__.get("_build", self.build)
         isolated = self.scratch / ("build-" + key)
+        setup_started = time.monotonic()
         if isolated.exists() or isolated.is_symlink():
-            shutil.rmtree(isolated, ignore_errors=True)
+            sections.defer_remove(isolated)
         (isolated / "data").mkdir(parents=True)
         (isolated / "work").mkdir()
         for name in ("tools", "evidence"):
@@ -3016,21 +3196,59 @@ class Importer:
                 )
             else:
                 (isolated / name).mkdir()
+        cold = []
+        junctions = 0
         for name in self._SHARED_WORK:
             source = main / "work" / name
             source.mkdir(parents=True, exist_ok=True)
             try:
-                (isolated / "work" / name).symlink_to(
-                    source, target_is_directory=True
+                kind = sections.link_dir(source, isolated / "work" / name)
+                junctions += kind == "junction"
+            except OSError as error:
+                cold.append(name)
+                emit(
+                    stage=key,
+                    message=(
+                        f"Shared work link failed for {name} ({error}); "
+                        "this section starts with a cold cache for it"
+                    ),
+                    progress=None,
                 )
-            except OSError:
                 (isolated / "work" / name).mkdir()
+        if junctions:
+            emit(
+                stage=key,
+                message=(
+                    f"Symlinks unavailable; shared work caches linked with "
+                    f"{junctions} Windows junction(s)"
+                ),
+                progress=None,
+            )
+        self._timing().record(
+            "tool",
+            "Isolation setup: " + key,
+            time.monotonic() - setup_started,
+        )
         self.build = isolated
         try:
             self.execute_addon(key)
         finally:
             self.build = main
-            shutil.rmtree(isolated, ignore_errors=True)
+            if not keep:
+                self._teardown_isolation(key, isolated)
+        return isolated
+
+    def _teardown_isolation(self, key, isolated):
+        started = time.monotonic()
+        sections.defer_remove(
+            isolated,
+            logger=lambda message: emit(
+                stage=key, message=message, progress=None
+            ),
+        )
+        self._timing().record(
+            "tool", "Isolation teardown: " + key, time.monotonic() - started
+        )
 
     def _setup_addons(self, extra):
         """Selected setup addons in dependency groups, parallel within a group.
@@ -3040,6 +3258,13 @@ class Importer:
         and event outputs; field-guide reads encyclopedia and planning,
         so those two wait for the first group. Planning runs in the
         first group even when field-guide will consume it.
+
+        Each multi-addon group publishes once, after every section in
+        it has generated: one retained clone, one checksum pass over
+        owned files, one validation round and one activation swap
+        instead of one serial publish tail per addon. If generation
+        or publication fails, no section from the group is published
+        and the previous dataset stays live.
         """
         first = [
             key
@@ -3068,13 +3293,44 @@ class Importer:
                 continue
             if len(group) == 1:
                 self.execute_addon(group[0])
-            else:
-                self.parallel_stages(
-                    [
-                        (key, lambda key=key: self._addon_in_isolation(key))
-                        for key in group
-                    ]
-                )
+                continue
+            jobs = []
+            isolated = {}
+            self._deferred_publish_jobs = jobs
+            try:
+                try:
+                    self.parallel_stages(
+                        [
+                            (
+                                key,
+                                lambda key=key: isolated.__setitem__(
+                                    key, self._addon_in_isolation(key, keep=True)
+                                ),
+                            )
+                            for key in group
+                        ]
+                    )
+                except BaseException:
+                    emit(
+                        stage="Finalising import",
+                        message=(
+                            "Setup group "
+                            + ", ".join(group)
+                            + " did not finish generating; no section from "
+                            "this group was published and the previous "
+                            "dataset was retained"
+                        ),
+                        progress=None,
+                    )
+                    raise
+                order = {key: index for index, key in enumerate(group)}
+                jobs.sort(key=lambda job: order.get(job["key"], -1))
+                with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+                    self._publish_jobs(jobs)
+            finally:
+                self._deferred_publish_jobs = None
+                for key, tree in isolated.items():
+                    self._teardown_isolation(key, tree)
 
     def execute_setup(self, identities, addons, textures=None):
         """Build core data once, then retain only the explicitly selected map variants.
@@ -3179,7 +3435,17 @@ class Importer:
         self._setup_addons(extra)
         self.args.keep_work = keep_work
         if not keep_work:
-            sections.cleanup_import_work(self.scratch, self.build)
+            started = time.monotonic()
+            sections.cleanup_import_work(
+                self.scratch,
+                self.build,
+                logger=lambda message: emit(
+                    stage="Finalising import", message=message, progress=None
+                ),
+            )
+            self._timing().record(
+                "tool", "Cleanup import work", time.monotonic() - started
+            )
         emit(
             event="complete",
             stage="Setup complete",
@@ -3782,32 +4048,40 @@ class Importer:
             "event-audio",
         ]
         names = [name for name in names if (self.build / "data" / name).exists()]
-        known = {}
-        for index, name in enumerate(names):
+        stats = {}
 
+        def stage():
             def copied(fraction, detail):
                 self.check_cancel()
-                self.finalising(
-                    "Copying " + name + ", " + detail,
-                    0.4 * (index + fraction) / max(1, len(names)),
-                )
+                self.finalising("Copying " + detail, 0.4 * fraction)
 
-            copied_hashes = sections.copy_progress(
-                self.build / "data" / name, ready / name, copied
+            return sections.stage_owned(
+                ready,
+                [{"key": "all", "source": self.build / "data", "owned": names}],
+                copied,
+                stats=stats,
             )
-            for relative, entry in copied_hashes.items():
-                key = name if relative == name else name + "/" + relative
-                known[key] = entry
+
+        known = self._publish_phase("stage owned data", stage)
         self.finalising("Calculating file checksums", 0.4)
-
-        def hashed(fraction, name):
-            self.check_cancel()
-            self.finalising("Checking " + name, 0.4 + 0.35 * fraction)
-
         previous = sections.read(self.output, "manifest.json", {}) or {}
-        files = sections.staged_hashes(
-            ready, self.output, previous.get("files", {}), hashed, known=known
-        )
+
+        def checksum():
+            def hashed(fraction, name):
+                self.check_cancel()
+                self.finalising("Checking " + name, 0.4 + 0.35 * fraction)
+
+            return sections.staged_hashes(
+                ready,
+                self.output,
+                previous.get("files", {}),
+                hashed,
+                known=known,
+                retained={},
+                owned=names,
+            )
+
+        files = self._publish_phase("checksums", checksum)
         manifest = {
             "schema_version": SCHEMA_VERSION,
             "created_unix": int(time.time()),
@@ -3847,30 +4121,31 @@ class Importer:
 
     def activate(self, ready):
         self.finalising("Activating imported data", 0.85)
-        # Core refreshes keep independently saved maps; profile activation never enters this path.
+        # Core refreshes keep independently saved maps; profile
+        # activation never enters this path. Profiles are validated,
+        # then renamed into the ready tree by activate_tree instead
+        # of being hardlink-cloned on every publish.
         profiles = self.output / "map-imports"
         if profiles.is_dir() and not (ready / "map-imports").exists():
             from map_profiles import safe_tree
 
             safe_tree(profiles)
-            shutil.copytree(profiles, ready / "map-imports", copy_function=os.link)
-        backup = self.output.parent / (self.output.name + ".previous")
-        if backup.exists():
-            shutil.rmtree(backup)
-        if self.output.exists():
-            self.output.replace(backup)
-        try:
-            ready.replace(self.output)
-        except BaseException:
-            if backup.exists():
-                backup.replace(self.output)
-            raise
-        self.finalising("Removing the previous data version", 0.87)
-        if backup.exists():
-            shutil.rmtree(backup)
+
+        def log(message):
+            emit(stage="Finalising import", message=message, progress=None)
+
+        result = sections.activate_tree(ready, self.output, logger=log)
+        if result["deferred"]:
+            self.finalising(
+                "Previous data version queued for background removal", 0.87
+            )
         self.finalising("Cleaning up temporary import files", 0.9)
         if not self.args.keep_work:
-            sections.cleanup_import_work(self.scratch, self.build)
+            started = time.monotonic()
+            sections.cleanup_import_work(self.scratch, self.build, logger=log)
+            duration = time.monotonic() - started
+            self._timing().record("tool", "Cleanup import work", duration)
+            log(f"Cleanup of temporary import files queued in {format_duration(duration)}")
         self.finalising("Imported data is ready", 0.99)
 
 

@@ -681,6 +681,8 @@ def sweep_deferred(parent, logger=None, background=True):
     be the only copy of the dataset after a crashed activation and
     ``activate_tree`` restores it instead.
     """
+    import re
+
     parent = Path(parent)
     if not parent.is_dir():
         return []
@@ -689,7 +691,7 @@ def sweep_deferred(parent, logger=None, background=True):
         name = entry.name
         if name.startswith(".atlas-trash-") or name == ".atlas-trash":
             found.append(entry)
-        elif ".previous-" in name:
+        elif re.search(r"\.previous-[0-9a-f]{8}$", name):
             found.append(entry)
         elif name.endswith(".previous") and (parent / name[: -len(".previous")]).exists():
             found.append(entry)

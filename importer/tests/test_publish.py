@@ -216,3 +216,83 @@ class LinkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BatchPublishTests(unittest.TestCase):
+    def importer(self, root):
+        import argparse
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "import_game_publish", BASE / "import_game.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        imp = object.__new__(module.Importer)
+        imp.output = root / "data"
+        imp.build = root / "build"
+        imp.scratch = root / "data.import-work"
+        imp.game = root / "game"
+        (imp.game / "Managed").mkdir(parents=True)
+        (imp.game / "Managed/Assembly-CSharp.dll").write_bytes(b"assembly")
+        world = imp.game / "StreamingAssets/SNUnmanagedData/Build18"
+        world.mkdir(parents=True)
+        (world / "biomeMap.bin").touch()
+        imp.args = argparse.Namespace(keep_work=True, cancel_file=None)
+        imp.identity = "subnautica"
+        return imp
+
+    def test_group_publishes_once_and_failure_retains_previous(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = self.importer(root)
+            output = imp.output
+            (output / "map-imports/full").mkdir(parents=True)
+            (output / "map-imports/full/tile.bin").write_bytes(b"profile")
+            (output / "keep.json").write_bytes(b"keep")
+            (output / "manifest.json").write_text(
+                json.dumps({"files": {"keep.json": entry(b"keep")}})
+            )
+            jobs = []
+            for key, name, payload in [
+                ("crafting", "recipes.json", b"recipes"),
+                ("planning", "planning.json", b"planning"),
+            ]:
+                source = root / ("build-" + key) / "data"
+                source.mkdir(parents=True)
+                (source / name).write_bytes(payload)
+                jobs.append(
+                    dict(
+                        key=key,
+                        parts=[],
+                        ids=set(),
+                        owned=[name],
+                        manifest={},
+                        assembly="abc",
+                        skip_textures=False,
+                        source=source,
+                    )
+                )
+            imp._publish_jobs(jobs)
+            self.assertEqual((output / "recipes.json").read_bytes(), b"recipes")
+            self.assertEqual((output / "planning.json").read_bytes(), b"planning")
+            self.assertEqual(
+                (output / "map-imports/full/tile.bin").read_bytes(), b"profile"
+            )
+            manifest = json.loads((output / "manifest.json").read_text())
+            self.assertEqual(manifest["files"]["keep.json"], entry(b"keep"))
+            self.assertEqual(manifest["files"]["recipes.json"], entry(b"recipes"))
+            phases = [
+                record["name"]
+                for record in imp._timing().records
+                if record["name"].startswith("Publish:")
+            ]
+            self.assertIn("Publish: checksums", phases)
+            self.assertIn("Publish: activate", phases)
+
+            jobs[0]["owned"] = ["missing.json"]
+            with self.assertRaisesRegex(ValueError, "missing.json"):
+                imp._publish_jobs(jobs)
+            self.assertEqual((output / "recipes.json").read_bytes(), b"recipes")
