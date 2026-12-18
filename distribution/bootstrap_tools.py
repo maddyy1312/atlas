@@ -976,7 +976,18 @@ def _prepare_locked(args, reporter, cache):
                        str(source), "/Fe:" + str(helper),
                        "/Fo:" + str(helper.with_suffix(".obj"))]
         else:
-            command = [compiler, "-O3", "-std=c++17", str(source), "-o", str(helper)]
+            # -O3 like the packaged build; -pthread for the view
+            # builder's detail-tile workers (a no-op on macOS, required
+            # to link std::thread on older glibc).
+            command = [
+                compiler,
+                "-O3",
+                "-std=c++17",
+                *([] if os.name == "nt" else ["-pthread"]),
+                str(source),
+                "-o",
+                str(helper),
+            ]
         run(
             command,
             reporter,
