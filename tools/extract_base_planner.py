@@ -7,7 +7,8 @@ Base.LoadPieces' generator prefabs, rather than the rendererless builder ghosts.
 """
 
 from import_status import status
-import argparse, hashlib, json, math, os, re, shutil, struct, subprocess
+import argparse, concurrent.futures, contextlib, hashlib, json, math, os, re
+import shutil, struct, subprocess, threading
 from pathlib import Path
 import numpy as np
 from extract_recipes import jsonc, extract as recipes_from_game
@@ -16,17 +17,17 @@ from extract_encyclopedia_prefabs import (
     prefab_map,
     dependency_index,
     prefab_dependencies,
-    index,
+    index as _index_uncached,
     build_model,
-    source_links,
     prefab_root,
     read_components,
+    scalar,
 )
-from model_bundle_cache import BundleCache
+from model_bundle_cache import BundleCache, batches as _bundle_batches
 from game_layout import bundle_dir
 from addressables_catalog import load as load_catalog
 from base_planner_textures import write_bindings, combine_materials, export_textures
-from base_planner_skin import prepare_skin
+from base_planner_skin import prepare_skin as _prepare_skin
 
 GROUPS = {
     "BasePieces",
@@ -43,6 +44,228 @@ NORMALS = {
     "Above": [0, 1, 0],
     "Below": [0, -1, 0],
 }
+
+
+# --- Import-speed helpers -------------------------------------------------
+# A cold import builds ~263 per-model views over the same ~38 prepared
+# bundle batches.  BundleCache.view() rewrote the merged asset/mesh/render
+# JSON for every model and every consumer (build_model, physics, skin,
+# read_components, source_links, ...) re-parsed the multi-MB asset index:
+# roughly 1,600 parses.  The helpers below merge each distinct dependency
+# set once in memory, materialise the exact same view files as hard links
+# to one shared copy per distinct view, and serve index() from the merged
+# rows.  Consumers in sibling modules bind `index` at import time, so
+# extract() installs the cached function into those modules for its
+# duration and restores the originals afterwards; no sibling file changes.
+
+_index_lock = threading.Lock()
+_index_cache = {}
+_view_rows = {}
+
+
+def _index_stat(folder):
+    for name in ("asset-index.json", "assets.xml"):
+        try:
+            stat = (folder / name).stat()
+        except OSError:
+            continue
+        return (name, stat.st_mtime_ns, stat.st_size)
+    return None
+
+
+def index(folder):
+    """Cached extract_encyclopedia_prefabs.index; rows are read-only.
+
+    Keyed by folder plus the index file's mtime/size, so a rewritten view
+    is re-parsed.  Views merged by _ViewStore are registered up front and
+    never touch the JSON parser at all.
+    """
+    folder = Path(folder)
+    key = os.path.normpath(str(folder))
+    stat = _index_stat(folder)
+    if stat is not None:
+        with _index_lock:
+            hit = _view_rows.get(key) or _index_cache.get(key)
+            if hit is not None and hit[0] == stat:
+                return hit[1]
+    rows = _index_uncached(folder)
+    if stat is not None:
+        with _index_lock:
+            _index_cache[key] = (stat, rows)
+    return rows
+
+
+def _register_view_rows(folder, rows):
+    stat = _index_stat(folder)
+    if stat is not None:
+        with _index_lock:
+            _view_rows[os.path.normpath(str(folder))] = (stat, rows)
+
+
+@contextlib.contextmanager
+def _installed_index_cache():
+    import base_planner_physics
+    import base_planner_skin
+    import extract_encyclopedia_prefabs
+
+    # base_planner_textures imports index from extract_encyclopedia_prefabs
+    # at call time, so patching that module covers texture export too.
+    modules = [
+        extract_encyclopedia_prefabs,
+        base_planner_physics,
+        base_planner_skin,
+    ]
+    saved = [(module, module.index) for module in modules]
+    with _index_lock:
+        _index_cache.clear()
+        _view_rows.clear()
+    for module in modules:
+        module.index = index
+    try:
+        yield
+    finally:
+        for module, original in saved:
+            module.index = original
+        with _index_lock:
+            _index_cache.clear()
+            _view_rows.clear()
+
+
+def _link_or_copy(shared, destination):
+    try:
+        destination.unlink()
+    except FileNotFoundError:
+        pass
+    try:
+        os.link(shared, destination)
+    except OSError:
+        shutil.copy2(shared, destination)
+
+
+class _ViewStore:
+    """In-memory merged views, materialised as shared hard-linked files.
+
+    Merging replicates BundleCache.view() exactly (same batch de-dup by
+    identity, same overwrite order, same primary-first row order), so the
+    view files are byte-identical to the per-model writes they replace;
+    models sharing a dependency set and primary source share one copy.
+    """
+
+    def __init__(self, work):
+        self.root = work / "view-files"
+        # Shared files are keyed by in-process batch identity; never reuse
+        # a previous run's copies.  Unlinking them leaves hard-linked view
+        # folders from that run intact.
+        shutil.rmtree(self.root, ignore_errors=True)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._views = {}
+        self._converted = {}
+        self._counter = 0
+
+    def _converted_rows(self, data):
+        """Batch rows with Path objects, converted once per prepared batch."""
+        with self._lock:
+            hit = self._converted.get(id(data))
+            if hit is not None and hit[0] is data:
+                return hit[1]
+        rows = [
+            (ident, name, kind, source, Path(path) if path else None)
+            for ident, name, kind, source, path in data[0]
+        ]
+        with self._lock:
+            self._converted[id(data)] = (data, rows)
+        return rows
+
+    def materialise(self, cache, names, folder, prefab=None):
+        """Return (source_links, primary) for one model's view folder."""
+        assets = {}
+        meshes = {}
+        refs = {}
+        containers = {}
+        batch_ids = []
+        seen = set()
+        for name in names:
+            data = cache.entries.get(name)
+            if data is None or id(data) in seen:
+                continue
+            seen.add(id(data))
+            batch_ids.append(id(data))
+            _items, geometry, links, paths = data
+            containers.update(paths)
+            for row in self._converted_rows(data):
+                assets[(row[3], row[0])] = row
+            meshes.update(geometry)
+            refs.update(links)
+        primary = next(
+            (
+                src
+                for path, src in containers.items()
+                if prefab and path.endswith("/" + prefab.lower())
+            ),
+            None,
+        )
+        key = (tuple(batch_ids), primary)
+        with self._lock:
+            view = self._views.get(key)
+            if view is None:
+                ordered = sorted(assets.values(), key=lambda row: row[3] != primary)
+                self._counter += 1
+                stem = "view-%04d" % self._counter
+                files = {}
+                payloads = (
+                    (
+                        "asset-index.json",
+                        [
+                            (ident, name, kind, source, str(path) if path else None)
+                            for ident, name, kind, source, path in ordered
+                        ],
+                    ),
+                    ("mesh-index.json", meshes),
+                    (
+                        "render-state.json",
+                        {primary: cache.render_states.get(primary, {})},
+                    ),
+                )
+                for suffix, payload in payloads:
+                    shared = self.root / (stem + "-" + suffix)
+                    shared.write_text(json.dumps(payload), encoding="utf-8")
+                    files[suffix] = shared
+                view = (ordered, files, _source_links(ordered, refs), primary)
+                self._views[key] = view
+        ordered, files, links, primary = view
+        folder.mkdir(parents=True, exist_ok=True)
+        for suffix, shared in files.items():
+            _link_or_copy(shared, folder / suffix)
+        if primary:
+            (folder / "primary-source").write_text(primary, encoding="utf-8")
+        else:
+            # BundleCache.view() left a stale primary-source behind when a
+            # reused folder lost its primary; do not resurrect it.
+            try:
+                (folder / "primary-source").unlink()
+            except FileNotFoundError:
+                pass
+        _register_view_rows(folder, ordered)
+        return links, primary
+
+
+def _source_links(rows, document):
+    """source_links() over already-merged rows instead of a folder."""
+    sources = {row[3] for row in rows}
+    result = {}
+    byname = {}
+    for source in sources:
+        byname.setdefault(Path(source).name, []).append(source)
+    for source in sources:
+        for fileid, name in enumerate(document.get(Path(source).name, []), 1):
+            matches = byname.get(name, [])
+            if len(matches) == 1:
+                result[(source, fileid)] = matches[0]
+    return result
+
+
+prepare_skin = _prepare_skin
 
 
 def block(text, pattern):
@@ -264,7 +487,6 @@ def construction_root(folder, tech, numeric, hierarchy):
     assets = index(folder)
     source = (folder / "primary-source").read_text(encoding="utf-8-sig")
     primary = [row for row in assets if row[3] == source]
-    from extract_encyclopedia_prefabs import scalar
 
     for _, name, kind, _, path in primary:
         if (
@@ -465,7 +687,7 @@ def classify(tech, group, doc):
     return kind, occupancy
 
 
-def extract(args):
+def _extract(args):
     game = args.game
     work = args.work
     output = args.output
@@ -473,6 +695,7 @@ def extract(args):
     output.mkdir(parents=True, exist_ok=True)
     evidence = work / "evidence"
     evidence.mkdir(exist_ok=True)
+    view_store = _ViewStore(work)
 
     def run(command):
         with (work / "import.log").open("a", encoding="utf-8") as log:
@@ -957,18 +1180,10 @@ def extract(args):
         )
         for completed, (key, path) in enumerate(paths.items(), 1):
             folder = work / "views" / key
-            refs = cache.view(names[key], folder, path)
-            links = source_links(folder, refs)
-            primary = (
-                (folder / "primary-source").read_text(encoding="utf-8-sig")
-                if (folder / "primary-source").is_file()
-                else None
-            )
+            links, primary = view_store.materialise(cache, names[key], folder, path)
             roots = generator_roots(folder, generators[key], primary)
             target = work / "generator-models" / (key + ".bin")
             if key in ("RoomBioReactor", "RoomNuclearReactor"):
-                from extract_encyclopedia_prefabs import scalar
-
                 components = {}
                 for _, name, kind, src, p in index(folder):
                     if (
@@ -1039,10 +1254,12 @@ def extract(args):
         for completed, (tech, records) in enumerate(constructors.items(), 1):
             for record in records:
                 folder = work / "constructable-views" / tech / record["stem"]
-                refs = cache.view(
-                    construction_names[record["prefab"]], folder, record["prefab"]
+                links, _primary = view_store.materialise(
+                    cache,
+                    construction_names[record["prefab"]],
+                    folder,
+                    record["prefab"],
                 )
-                links = source_links(folder, refs)
                 root = construction_root(
                     folder,
                     tech,
@@ -1117,12 +1334,13 @@ def extract(args):
         args.schema_probe,
     )
     module_cache.prepare([name for values in module_names.values() for name in values])
-    from extract_encyclopedia_prefabs import scalar
-
     for tech, path in module_paths.items():
         folder = work / "power-module-views" / tech
-        module_cache.view(module_names[tech], folder, path)
-        primary = (folder / "primary-source").read_text(encoding="utf-8-sig")
+        _links, primary = view_store.materialise(
+            module_cache, module_names[tech], folder, path
+        )
+        if primary is None:
+            raise FileNotFoundError(folder / "primary-source")
         components = {}
         for _, name, kind, src, p in index(folder):
             if (
@@ -1791,6 +2009,11 @@ def extract(args):
         flush=True,
     )
     return result
+
+
+def extract(args):
+    with _installed_index_cache():
+        return _extract(args)
 
 
 def main():
