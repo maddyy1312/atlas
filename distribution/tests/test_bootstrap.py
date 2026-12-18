@@ -311,6 +311,8 @@ class TerrainProbeTests(unittest.TestCase):
     def archive(self, t, names=None):
         path = Path(t) / "Atlas-TerrainProbe.zip"
         with zipfile.ZipFile(path, "w") as z:
+            # Directory entries (as produced by zipping a folder) are not files.
+            z.writestr("below-zero/", "")
             for name in names or sorted(b.TERRAIN_PROBE_FILES):
                 z.writestr(name, b"helper")
         return path

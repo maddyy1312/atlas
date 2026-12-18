@@ -788,7 +788,8 @@ def ensure_terrain_probe(resource_root, cache, download_tools, reporter, explici
     shutil.rmtree(staging, ignore_errors=True)
     try:
         with zipfile.ZipFile(archive) as bundle:
-            if set(bundle.namelist()) != TERRAIN_PROBE_FILES:
+            names = {n for n in bundle.namelist() if not n.endswith("/")}
+            if names != TERRAIN_PROBE_FILES:
                 raise SetupError(
                     "Unexpected contents in the TerrainProbe helper archive."
                 )

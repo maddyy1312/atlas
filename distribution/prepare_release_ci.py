@@ -59,7 +59,7 @@ def main():
     terrain = tools / "terrain-probe"
     terrain.mkdir(exist_ok=True)
     with zipfile.ZipFile(archive) as z:
-        if set(z.namelist()) != allowed:
+        if {n for n in z.namelist() if not n.endswith("/")} != allowed:
             raise RuntimeError("Unexpected file in TerrainProbe helper archive")
     unpack(archive, terrain, Reporter())
     assetstudio = tools / "assetstudio"
