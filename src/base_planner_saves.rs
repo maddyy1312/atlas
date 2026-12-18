@@ -699,20 +699,18 @@ impl Planner {
                         .base
                         .and_then(|b| draft.plan.base_names.get(&b).cloned())
                         .unwrap_or_else(|| "Whole plan".into());
-                    egui::ComboBox::from_id_salt("saved-base-selection")
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut draft.base, None, "Whole plan");
-                            for (index, (id, _)) in groups.iter().enumerate() {
-                                let name = draft
-                                    .plan
-                                    .base_names
-                                    .get(id)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("Base {}", index + 1));
-                                ui.selectable_value(&mut draft.base, Some(*id), name);
-                            }
-                        });
+                    crate::ui_polish::combo_box(ui, "saved-base-selection", selected, |ui| {
+                        ui.selectable_value(&mut draft.base, None, "Whole plan");
+                        for (index, (id, _)) in groups.iter().enumerate() {
+                            let name = draft
+                                .plan
+                                .base_names
+                                .get(id)
+                                .cloned()
+                                .unwrap_or_else(|| format!("Base {}", index + 1));
+                            ui.selectable_value(&mut draft.base, Some(*id), name);
+                        }
+                    });
                     ui.weak("Adding places the loaded bases beside the current plan.");
                     ui.weak("Replacing discards unsaved changes to the current plan.");
                     ui.horizontal(|ui| {

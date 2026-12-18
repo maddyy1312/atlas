@@ -1,45 +1,258 @@
-//! Shared reading surfaces, compact states and aligned statistics.
+//! Shared design tokens and chrome helpers.
+//!
+//! One palette, one spacing/radius scale and one implementation of each
+//! repeated control (search field, badge, card, metric card, progress
+//! row, slider, combo box, stat grid, selectable frame, empty/loading/
+//! error states). Screens import these instead of redeclaring colours
+//! or hand-rolling frames, so the theme in `app::atlas_visuals` and the
+//! helpers here cannot drift apart. Map/data categorical colours are
+//! the one exemption: they live beside the data they encode, named
+//! `MAP_*`/`SITE_*`, muted toward this palette.
 use eframe::egui::{self, Color32, RichText};
+
+// ---------------------------------------------------------------- palette
+/// Primary text on the deep-blue panels.
+pub const TEXT: Color32 = Color32::from_rgb(220, 232, 239);
+/// The one muted/secondary text colour (weak text, hints, captions).
 pub const MUTED: Color32 = Color32::from_rgb(151, 176, 189);
+/// Interactive accent: links, selection ring, progress fill.
 pub const ACCENT: Color32 = Color32::from_rgb(65, 211, 223);
+/// Status: good / complete / known.
 pub const GREEN: Color32 = Color32::from_rgb(91, 220, 155);
+/// Status: warning / attention / manual.
 pub const GOLD: Color32 = Color32::from_rgb(248, 197, 95);
+/// Status: error / destructive / missing.
 pub const RED: Color32 = Color32::from_rgb(247, 124, 128);
-pub fn card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let result = egui::Frame::new()
-        .fill(Color32::from_rgb(6, 35, 48))
-        .stroke(egui::Stroke::new(1_f32, Color32::from_rgb(30, 64, 77)))
-        .inner_margin(12.)
-        .corner_radius(6.)
+
+/// Side/central panel background.
+pub const PANEL_FILL: Color32 = Color32::from_rgb(9, 28, 43);
+/// Window/dialog and popup background: a step lighter than the panel
+/// so dialogs read as floating above it.
+pub const WINDOW_FILL: Color32 = Color32::from_rgb(10, 36, 52);
+/// Card background and its stroke.
+pub const CARD_FILL: Color32 = Color32::from_rgb(6, 35, 48);
+pub const CARD_STROKE: Color32 = Color32::from_rgb(30, 64, 77);
+/// Unselected list-row background (selected rows use `SELECTED_FILL`).
+pub const ROW_FILL: Color32 = Color32::from_rgb(14, 37, 53);
+/// Selected row / selectable-label background, shared with the theme's
+/// selection colour so framed rows and plain selectable labels match.
+pub const SELECTED_FILL: Color32 = Color32::from_rgb(21, 63, 77);
+/// Button/control background at rest, on hover and while active.
+pub const WIDGET_FILL: Color32 = Color32::from_rgb(13, 44, 61);
+pub const WIDGET_HOVER_FILL: Color32 = Color32::from_rgb(17, 52, 68);
+pub const WIDGET_ACTIVE_FILL: Color32 = Color32::from_rgb(25, 74, 90);
+/// Control outline at rest and on hover.
+pub const WIDGET_STROKE: Color32 = Color32::from_rgb(38, 78, 94);
+pub const WIDGET_HOVER_STROKE: Color32 = Color32::from_rgb(70, 120, 140);
+/// Text-edit background: darker than the panel, still blue (egui's
+/// near-black default read as a hole in the panel).
+pub const TEXT_EDIT_FILL: Color32 = Color32::from_rgb(4, 24, 36);
+/// Barely-different background: striped grid rows, code.
+pub const FAINT_FILL: Color32 = Color32::from_rgb(12, 40, 56);
+/// Separator / noninteractive outline.
+pub const SEPARATOR: Color32 = Color32::from_rgb(30, 64, 77);
+
+// ------------------------------------------------------- spacing & shape
+pub const SPACE_XS: f32 = 4.;
+pub const SPACE_SM: f32 = 8.;
+pub const SPACE_MD: f32 = 12.;
+pub const SPACE_LG: f32 = 16.;
+/// Base widget spacing for the whole app, set by the theme (not by
+/// whichever screen happens to load first).
+pub const ITEM_SPACING: egui::Vec2 = egui::vec2(8., 6.);
+/// Gap between the parts of a one-line row (label/bar/status, spinner/text).
+pub const ROW_GAP: f32 = SPACE_SM;
+/// Extra measured-text padding so a label never touches its neighbour.
+pub const TEXT_PAD: f32 = SPACE_XS;
+/// Stat-grid column/row spacing.
+pub const GRID_SPACING: egui::Vec2 = egui::vec2(24., 8.);
+
+pub const CONTROL_RADIUS: u8 = 4;
+pub const CARD_RADIUS: u8 = 6;
+pub const ROW_RADIUS: u8 = 6;
+pub const BADGE_RADIUS: u8 = 4;
+pub const WINDOW_RADIUS: u8 = 8;
+pub const MENU_RADIUS: u8 = 6;
+pub const CARD_MARGIN: f32 = SPACE_MD;
+
+/// Inventory-icon slots. A slot is always allocated when icons are
+/// shown, even if the texture is missing, so row text never shifts.
+pub const ICON_SM: f32 = 36.;
+pub const ICON_MD: f32 = 42.;
+
+/// Progress-bar heights: inline meter, standard row, headline bar.
+pub const BAR_HEIGHT_SM: f32 = 8.;
+pub const BAR_HEIGHT: f32 = 14.;
+pub const BAR_HEIGHT_LG: f32 = 18.;
+pub const BAR_RADIUS: u8 = 3;
+/// Narrowest a flexing bar may shrink before its row truncates text.
+pub const BAR_MIN_WIDTH: f32 = 24.;
+/// Status-bar bar width: at most this, at most this fraction of the
+/// row, at least this much (shared with `status_bar`).
+pub const STATUS_BAR_WIDTH: f32 = 140.;
+pub const STATUS_BAR_FRACTION: f32 = 0.35;
+pub const STATUS_BAR_MIN_WIDTH: f32 = 60.;
+/// Reserved square for a spinner so it never paints over text.
+pub const SPINNER_SIZE: f32 = 18.;
+
+/// Slider rail limits when the helper flexes it to the available width.
+pub const SLIDER_MIN_WIDTH: f32 = 48.;
+pub const SLIDER_MAX_WIDTH: f32 = 640.;
+/// Default rail width for compact toolbar sliders that do not use
+/// the flexing helper, and default combo width outside sidebars.
+/// Both are set in the theme spacing.
+pub const SLIDER_WIDTH: f32 = 160.;
+pub const COMBO_WIDTH: f32 = 180.;
+
+/// Minimum content width of a metric card.
+pub const METRIC_MIN_WIDTH: f32 = 135.;
+
+/// A palette colour as an RGB multiplier tint for 3D ghost/preview
+/// meshes, so placement previews use the same green/red/accent as
+/// the chrome instead of pure saturated primaries.
+pub fn color_tint(color: Color32) -> [f32; 3] {
+    let [r, g, b, _] = color.to_array();
+    [r as f32 / 255., g as f32 / 255., b as f32 / 255.]
+}
+
+/// Font for painted diagram labels, derived from the user's text size
+/// (`fraction` of the body size: ~0.6 for captions, ~0.9 for titles)
+/// instead of an absolute point size that ignores the setting.
+pub fn diagram_font(ui: &egui::Ui, fraction: f32) -> egui::FontId {
+    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    egui::FontId::proportional((body * fraction).max(8.))
+}
+
+// ------------------------------------------------------------------ card
+fn card_frame<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(CARD_FILL)
+        .stroke(egui::Stroke::new(1_f32, CARD_STROKE))
+        .inner_margin(CARD_MARGIN)
+        .corner_radius(CARD_RADIUS)
         .show(ui, |ui| {
             // Frame margins sit outside this width; leave room for them.
-            ui.set_width((ui.available_width() - 24.).max(0.));
-            ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+            ui.set_width((ui.available_width() - 2. * CARD_MARGIN).max(0.));
+            ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
             content(ui)
         })
-        .inner;
-    ui.add_space(8.);
+        .inner
+}
+/// The one card frame, full width of its column, with trailing space.
+pub fn card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let result = card_frame(ui, content);
+    ui.add_space(SPACE_SM);
     result
 }
+/// A headline metric: weak title over a large coloured value, in the
+/// shared card frame. Sizes to its content (at least
+/// `METRIC_MIN_WIDTH`) so it works in a wrapped row and in columns;
+/// the value size derives from the user's text size.
+pub fn metric_card(ui: &mut egui::Ui, title: &str, value: &str, color: Color32) {
+    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    egui::Frame::new()
+        .fill(CARD_FILL)
+        .stroke(egui::Stroke::new(1_f32, CARD_STROKE))
+        .inner_margin(CARD_MARGIN)
+        .corner_radius(CARD_RADIUS)
+        .show(ui, |ui| {
+            ui.set_min_width(METRIC_MIN_WIDTH.min(ui.available_width().max(0.)));
+            ui.set_max_width((ui.available_width() - 2. * CARD_MARGIN).max(0.));
+            ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_XS);
+            ui.weak(title);
+            ui.label(RichText::new(value).size(body + 5.).color(color));
+        });
+}
+/// A row of accent metric cards, one per column.
+pub fn metric_row(ui: &mut egui::Ui, values: &[(&str, String)]) {
+    if values.is_empty() {
+        return;
+    }
+    ui.columns(values.len(), |cols| {
+        for (col, (name, value)) in cols.iter_mut().zip(values) {
+            metric_card(col, name, value, ACCENT);
+        }
+    });
+    ui.add_space(SPACE_SM);
+}
+
+// ----------------------------------------------------------------- badge
 /// Total horizontal padding a badge adds around its text.
 pub const BADGE_HORIZONTAL_PADDING: f32 = 14.0;
-pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
+/// The one badge visual: a tinted pill. Returns its response and
+/// shows the full text on hover, since rows may truncate around it.
+pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    let response = egui::Frame::new()
         .fill(color.gamma_multiply(0.12))
         .inner_margin(egui::Margin::symmetric(
             (BADGE_HORIZONTAL_PADDING / 2.0) as i8,
             3,
         ))
-        .corner_radius(4.)
+        .corner_radius(BADGE_RADIUS)
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().strong().color(color));
-        });
+        })
+        .response;
+    response.on_hover_text(text)
 }
+
+// ------------------------------------------------------------ search field
+/// The one search field: full width of its column, hint in `MUTED`.
+/// Callers pass the hint text unchanged ("Search X…").
+pub fn search_field(ui: &mut egui::Ui, query: &mut String, hint: &str) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(query)
+            .hint_text(RichText::new(hint).color(MUTED))
+            .desired_width(ui.available_width()),
+    )
+}
+
+// ------------------------------------------------------- empty/loading/error
+/// Empty-state line: weak text, same presentation on every screen.
+pub fn empty_state(ui: &mut egui::Ui, text: impl Into<RichText>) -> egui::Response {
+    ui.weak(text)
+}
+/// Loading line: spinner in its reserved square plus the label, so
+/// the spinner never paints over the text.
+pub fn loading_row(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
+    ui.horizontal(|ui| {
+        ui.add_sized([SPINNER_SIZE, SPINNER_SIZE], egui::Spinner::new());
+        ui.label(text);
+    });
+}
+/// Error line in the palette red.
+pub fn error_label(ui: &mut egui::Ui, text: impl Into<RichText>) -> egui::Response {
+    ui.colored_label(RED, text)
+}
+
+// ------------------------------------------------------------ selectable row
+/// Frame for a selectable list row: `SELECTED_FILL` and the shared
+/// row radius when selected, `unselected_fill` otherwise.
+pub fn selectable_frame<R>(
+    ui: &mut egui::Ui,
+    selected: bool,
+    unselected_fill: Color32,
+    margin: f32,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Frame::new()
+        .fill(if selected {
+            SELECTED_FILL
+        } else {
+            unselected_fill
+        })
+        .inner_margin(margin)
+        .corner_radius(ROW_RADIUS)
+        .show(ui, content)
+        .inner
+}
+
+// ------------------------------------------------------------------- stat
 pub fn stat(ui: &mut egui::Ui, label: &str, value: impl Into<String>, color: Color32) {
     let value = value.into();
     let width = ui.available_width();
     let height = ui.spacing().interact_size.y;
-    let gap = 8.;
+    let gap = ROW_GAP;
     // Value is measured and shown in full; the label takes whatever is
     // left and only truncates when genuinely out of room. (A fixed 45/55
     // split truncated "Total integrity" beside a short number.)
@@ -61,6 +274,47 @@ pub fn stat(ui: &mut egui::Ui, label: &str, value: impl Into<String>, color: Col
         RichText::new(value).strong().color(color),
         true,
     );
+}
+
+/// Two-column label/value grid with the shared spacing and striped
+/// rows (the stripe colour comes from the theme's faint background).
+pub fn stat_grid<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    stat_grid_columns(ui, id, 2, content)
+}
+/// `stat_grid` with an explicit column count (timelines, keybinds).
+pub fn stat_grid_columns<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    columns: usize,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Grid::new(id)
+        .num_columns(columns)
+        .striped(true)
+        .spacing(GRID_SPACING)
+        .show(ui, content)
+        .inner
+}
+
+/// `stat_grid` with a per-column width cap, for property lists whose
+/// values must wrap instead of widening the panel.
+pub fn stat_grid_capped<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    max_col_width: f32,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .striped(true)
+        .spacing(GRID_SPACING)
+        .max_col_width(max_col_width)
+        .show(ui, content)
+        .inner
 }
 
 /// Measure one line of body text without wrapping.
@@ -99,6 +353,7 @@ pub fn paint_truncated(ui: &egui::Ui, rect: egui::Rect, text: RichText, right: b
     ui.painter().galley(pos, galley, color);
 }
 
+// -------------------------------------------------------------- progress row
 /// Label, progress bar and status text on one row with exact rects.
 ///
 /// Percentage/status text sits outside the bar, never inside it: egui
@@ -112,9 +367,21 @@ pub fn bar_row(
     status: &str,
     bar_height: f32,
 ) {
+    bar_row_fill(ui, label, fraction, status, bar_height, None)
+}
+/// `bar_row` with an explicit fill colour (status-coloured meters);
+/// `None` uses the theme accent.
+pub fn bar_row_fill(
+    ui: &mut egui::Ui,
+    label: Option<&str>,
+    fraction: Option<f32>,
+    status: &str,
+    bar_height: f32,
+    fill: Option<Color32>,
+) {
     let width = ui.available_width();
     let height = bar_height.max(ui.spacing().interact_size.y);
-    let gap = 8.;
+    let gap = ROW_GAP;
     let status_width = (text_width(ui, status) + 2.).min(width * 0.4);
     let label_width = label.map_or(0., |_| {
         (width * 0.32)
@@ -122,7 +389,8 @@ pub fn bar_row(
             .min((width - status_width - gap * 2. - 80.).max(0.))
     });
     let bar_width =
-        (width - status_width - label_width - gap * if label.is_some() { 2. } else { 1. }).max(24.);
+        (width - status_width - label_width - gap * if label.is_some() { 2. } else { 1. })
+            .max(BAR_MIN_WIDTH);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let mut x = rect.left();
     if let Some(label) = label {
@@ -135,12 +403,14 @@ pub fn bar_row(
         egui::pos2(x, rect.center().y - bar_height / 2.),
         egui::vec2(bar_width, bar_height),
     );
-    ui.put(
-        bar_rect,
-        egui::ProgressBar::new(fraction.map_or(0., |f| f.clamp(0., 1.)))
-            .desired_width(bar_width)
-            .desired_height(bar_height),
-    );
+    // Explicit fill: egui's default is the selection colour, which
+    // is a row background here, far too dark for a progress fill.
+    let bar = egui::ProgressBar::new(fraction.map_or(0., |f| f.clamp(0., 1.)))
+        .desired_width(bar_width)
+        .desired_height(bar_height)
+        .corner_radius(BAR_RADIUS)
+        .fill(fill.unwrap_or(ACCENT));
+    ui.put(bar_rect, bar);
     let status_rect = egui::Rect::from_min_size(
         egui::pos2(rect.right() - status_width, rect.top()),
         egui::vec2(status_width, height),
@@ -148,14 +418,59 @@ pub fn bar_row(
     paint_truncated(ui, status_rect, RichText::new(status), true);
 }
 
-/// Slider whose rail flexes so rail + value + text fit the available width.
-pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>, text_chars: usize) -> egui::Response {
-    let reserved = 64. + text_chars as f32 * 7.5;
+// ------------------------------------------------------------------ slider
+/// Slider whose rail flexes so rail + value + text fit the available
+/// width. `text` is the slider's label and `value_sample` a widest-
+/// case rendering of its value including any suffix (e.g. `"2000 m"`);
+/// both are measured in the current font instead of hand-counting
+/// characters, so the reserve follows the user's text size. Units
+/// belong in the value suffix (`" m"`, `" m/s"`, `"×"`), not in
+/// parentheses in the label.
+pub fn slider(
+    ui: &mut egui::Ui,
+    slider: egui::Slider<'_>,
+    text: &str,
+    value_sample: &str,
+) -> egui::Response {
+    // Value box: measured text plus DragValue padding; label measured
+    // as-is. Two item gaps separate rail, value and label.
+    let reserved = if text.is_empty() && value_sample.is_empty() {
+        0.
+    } else {
+        text_width(ui, value_sample) + 16. + text_width(ui, text) + 2. * ui.spacing().item_spacing.x
+    };
     let previous = ui.spacing().slider_width;
-    ui.spacing_mut().slider_width = (ui.available_width() - reserved).clamp(48., 640.);
+    ui.spacing_mut().slider_width =
+        (ui.available_width() - reserved).clamp(SLIDER_MIN_WIDTH, SLIDER_MAX_WIDTH);
     let response = ui.add(slider);
     ui.spacing_mut().slider_width = previous;
     response
+}
+
+// ----------------------------------------------------------------- combo box
+/// Full-width combo box for sidebars and forms: the closed control
+/// spans its column instead of shrinking to the selected text.
+pub fn combo_box<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    selected_text: impl Into<egui::WidgetText>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    egui::ComboBox::from_id_salt(id)
+        .width(ui.available_width())
+        .selected_text(selected_text)
+        .show_ui(ui, content)
+}
+/// `combo_box` with the one label pattern: a weak label above it.
+/// The id is derived from the label, as `ComboBox::from_label` did.
+pub fn labelled_combo_box<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected_text: impl Into<egui::WidgetText>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    ui.weak(label);
+    combo_box(ui, label, selected_text, content)
 }
 pub fn section(ui: &mut egui::Ui, title: &str, body: &str) {
     if body.trim().is_empty() {
@@ -174,14 +489,14 @@ pub fn map_caption(
     text: &str,
     font: egui::FontId,
 ) {
-    let galley = painter.layout_no_wrap(text.into(), font, Color32::WHITE);
+    let galley = painter.layout_no_wrap(text.into(), font, TEXT);
     let rect = anchor.anchor_size(pos, galley.size());
     painter.rect_filled(
         rect.expand2(egui::vec2(5., 3.)),
         3.,
         Color32::from_rgba_unmultiplied(2, 17, 25, 205),
     );
-    painter.galley(rect.min, galley, Color32::WHITE);
+    painter.galley(rect.min, galley, TEXT);
 }
 pub fn coordinates(ui: &mut egui::Ui, p: [f32; 3]) {
     ui.horizontal_wrapped(|ui| {
@@ -234,7 +549,8 @@ pub fn sidebar_scroll_pill<R>(
             ui.set_max_width(width.max(24.));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.spacing_mut().text_edit_width = (width - 24.).max(24.);
-            ui.spacing_mut().slider_width = (width - 150.).clamp(32., 640.);
+            ui.spacing_mut().slider_width =
+                (width - 150.).clamp(SLIDER_MIN_WIDTH, SLIDER_MAX_WIDTH);
             let result = content(ui);
             if pill_overlaps {
                 // The floating game switcher overlays the bottom-right;
@@ -431,6 +747,198 @@ pub fn resizable_section_enabled<R>(
 mod tests {
     use super::*;
     #[test]
+    fn palette_tokens_are_distinct_and_tints_match() {
+        let palette = [TEXT, MUTED, ACCENT, GREEN, GOLD, RED];
+        for (i, a) in palette.iter().enumerate() {
+            for b in &palette[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // Ghost tints are the palette colours as multipliers, never
+        // pure primaries.
+        assert_eq!(color_tint(GREEN), [91. / 255., 220. / 255., 155. / 255.]);
+        assert!(color_tint(RED).iter().all(|v| *v < 1.));
+        assert!(color_tint(ACCENT).iter().all(|v| *v > 0.));
+    }
+
+    #[test]
+    fn helpers_render_headless_at_narrow_width() {
+        let ctx = egui::Context::default();
+        let mut query = String::new();
+        let mut choice = 0;
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 700.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        search_field(ui, &mut query, "Search items…");
+                        let badge_response = badge(ui, "Raw material", GOLD);
+                        assert!(badge_response.rect.width() > 40.);
+                        metric_card(ui, "Blueprints", "242", ACCENT);
+                        metric_row(ui, &[("Recorded", "12".into()), ("Remaining", "3".into())]);
+                        bar_row(ui, Some("Export"), Some(0.5), "50%", BAR_HEIGHT);
+                        bar_row_fill(ui, None, Some(1.2), "Done", BAR_HEIGHT_LG, Some(GREEN));
+                        empty_state(ui, "No matching items.");
+                        loading_row(ui, "Loading planning data…");
+                        error_label(ui, "Something failed");
+                        stat_grid(ui, "test-stats", |ui| {
+                            ui.weak("Energy per item");
+                            ui.label("500 power");
+                            ui.end_row();
+                        });
+                        selectable_frame(ui, true, ROW_FILL, 5., |ui| {
+                            ui.label("Selected row");
+                        });
+                        combo_box(ui, "test-combo", "Whole plan", |ui| {
+                            ui.selectable_value(&mut choice, 1, "Base 1");
+                        });
+                        labelled_combo_box(ui, "Terrain source", "Scanner mesh (Mini2)", |ui| {
+                            ui.selectable_value(&mut choice, 2, "Full-resolution terrain");
+                        });
+                    });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Raw material",
+            "Blueprints",
+            "242",
+            "50%",
+            "No matching items.",
+            "Loading planning data…",
+            "Something failed",
+            "Whole plan",
+            "Terrain source",
+        ] {
+            assert!(texts.contains(&expected), "missing {expected}: {texts:?}");
+        }
+        // Nothing paints past the narrow panel.
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert!(
+                    text.pos.x + text.galley.size().x <= 301.,
+                    "{:?} overflows",
+                    text.galley.text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn combo_box_width_follows_column_not_window() {
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::Window::new("Load base plan")
+                        .collapsible(false)
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            let response = combo_box(ui, "dialog-combo", "Whole plan", |ui| {
+                                ui.label("Base 1");
+                            });
+                            widths.push(response.response.rect.width());
+                            ui.weak("Adding places the loaded bases beside the current plan.");
+                        });
+                },
+            );
+        }
+        let width = *widths.last().unwrap();
+        assert!(width < 520., "dialog combo width {width}");
+    }
+
+    #[test]
+    fn diagram_font_scales_with_text_size() {
+        let ctx = egui::Context::default();
+        let mut sizes = Vec::new();
+        for body in [14., 26.] {
+            ctx.all_styles_mut(|style| {
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Body, egui::FontId::proportional(body));
+            });
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 200.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        sizes.push(diagram_font(ui, 0.61).size);
+                    });
+                },
+            );
+        }
+        assert!(sizes[1] > sizes[0] + 5., "sizes {sizes:?}");
+    }
+
+    #[test]
+    fn slider_reserve_measures_text_and_fits() {
+        let ctx = egui::Context::default();
+        let mut depth = 0f32;
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(280., 200.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        slider(
+                            ui,
+                            egui::Slider::new(&mut depth, 0.0..=2000.0)
+                                .text("Thermal plant temperature")
+                                .suffix(" °C"),
+                            "Thermal plant temperature",
+                            "200 °C",
+                        );
+                    });
+                },
+            ));
+        }
+        let output = output.unwrap();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert!(
+                    text.pos.x + text.galley.size().x <= 281.,
+                    "{:?} overflows",
+                    text.galley.text()
+                );
+            }
+        }
+    }
+    #[test]
     fn text_width_measures() {
         let ctx = egui::Context::default();
         let mut width = 0.;
@@ -475,7 +983,8 @@ mod tests {
                                 egui::Slider::new(&mut depth, 0.0..=2000.0)
                                     .text("Base depth")
                                     .suffix(" m"),
-                                10,
+                                "Base depth",
+                                "2000 m",
                             );
                             card(ui, |ui| {
                                 stat(ui, "Total integrity", "12.34", GREEN);

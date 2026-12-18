@@ -835,7 +835,7 @@ fn execute(
             expected_game(args)?;
             if let Some(n) = args["text_size"].as_f64() {
                 app.text_size = n as f32;
-                crate::app::configure_reading_text(ctx, app.text_size)
+                crate::app::apply_atlas_theme(ctx, app.text_size)
             }
             if let Some(n) = args["marker_scale"].as_f64() {
                 app.marker_scale = n as f32

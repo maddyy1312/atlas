@@ -1,5 +1,7 @@
 use super::*;
 use std::io::Read;
+/// Base-layout diagram room fill (diagram categorical, muted teal).
+const DIAGRAM_ROOM_FILL: Color32 = Color32::from_rgb(38, 99, 114);
 impl Dashboard {
     pub(super) fn poll_picker(&mut self) {
         let result = crate::worker::poll(&mut self.picker)
@@ -223,7 +225,11 @@ pub(super) fn base_diagram(ui: &mut egui::Ui, plan: &Value) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 180.), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6., Color32::from_rgb(3, 24, 35));
+    painter.rect_filled(
+        rect,
+        crate::ui_polish::CARD_RADIUS,
+        crate::ui_polish::TEXT_EDIT_FILL,
+    );
     let scale = ((rect.width() - 30.) / (maxx - minx + 15.))
         .min((rect.height() - 30.) / (maxz - minz + 15.));
     let center = [(minx + maxx) / 2., (minz + maxz) / 2.];
@@ -231,7 +237,7 @@ pub(super) fn base_diagram(ui: &mut egui::Ui, plan: &Value) {
         let p = rect.center() + egui::vec2((x - center[0]) * scale, -(z - center[1]) * scale);
         let r = (scale * 2.).clamp(2., 12.);
         if tech.contains("Room") || tech.contains("Moonpool") {
-            painter.circle_filled(p, r, Color32::from_rgb(38, 99, 114));
+            painter.circle_filled(p, r, DIAGRAM_ROOM_FILL);
             painter.circle_stroke(p, r, Stroke::new(1_f32, ACCENT));
         } else {
             painter.rect_filled(
@@ -245,7 +251,7 @@ pub(super) fn base_diagram(ui: &mut egui::Ui, plan: &Value) {
         rect.left_bottom() + egui::vec2(8., -8.),
         egui::Align2::LEFT_BOTTOM,
         "Layout preview · top down",
-        egui::FontId::proportional(11.),
+        crate::ui_polish::diagram_font(ui, 0.61),
         MUTED,
     );
 }

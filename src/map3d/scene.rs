@@ -104,7 +104,7 @@ impl Scene {
             let c = if kinds.len() == 1 {
                 kind_color(*kinds.first().unwrap())
             } else {
-                crate::GOLD
+                crate::ui_polish::GOLD
             };
             scene.point(slot.position, c, 3.0 * a.marker_scale, Some(Pick::Slot(i)));
         }
@@ -157,7 +157,7 @@ impl Scene {
                     if a.saved_position_visible(p, a.save_slot_layers[i], "Slot") {
                         scene.point(
                             p,
-                            egui::Color32::LIGHT_BLUE,
+                            crate::MAP_SLOT,
                             4.0 * a.marker_scale,
                             Some(Pick::SaveSlot(i)),
                         );
@@ -170,7 +170,7 @@ impl Scene {
                 scene.sphere(
                     saved_position(rad),
                     rad["current_radius"].as_f64().unwrap_or_default() as f32,
-                    egui::Color32::LIGHT_GREEN,
+                    crate::ui_polish::GREEN,
                 );
             }
         }
@@ -231,11 +231,7 @@ impl Scene {
             for segment in &a.crater_lines {
                 let p = crate::maps::contour_world(&a.meta, segment[0]);
                 let q = crate::maps::contour_world(&a.meta, segment[1]);
-                scene.line(
-                    [p[0], 0.0, p[1]],
-                    [q[0], 0.0, q[1]],
-                    egui::Color32::LIGHT_GRAY,
-                );
+                scene.line([p[0], 0.0, p[1]], [q[0], 0.0, q[1]], crate::MAP_CRATER);
             }
         }
         if a.biome_borders {
@@ -258,7 +254,7 @@ impl Scene {
                     pin.height.unwrap_or_else(|| terrain_y(pin.position)),
                     pin.position[1],
                 ],
-                crate::GOLD,
+                crate::ui_polish::GOLD,
                 -12.0,
                 None,
             );
@@ -276,16 +272,8 @@ impl Scene {
         if a.grid {
             for n in (-2000..=2000).step_by(500) {
                 let n = n as f32;
-                scene.line(
-                    [n, 0.0, -2048.0],
-                    [n, 0.0, 2048.0],
-                    egui::Color32::DARK_GRAY,
-                );
-                scene.line(
-                    [-2048.0, 0.0, n],
-                    [2048.0, 0.0, n],
-                    egui::Color32::DARK_GRAY,
-                );
+                scene.line([n, 0.0, -2048.0], [n, 0.0, 2048.0], crate::MAP_GRID);
+                scene.line([-2048.0, 0.0, n], [2048.0, 0.0, n], crate::MAP_GRID);
             }
         }
         if a.start_area && a.layer == 1 {
@@ -298,7 +286,7 @@ impl Scene {
                     let i = z * side + x;
                     if mask.get(i).is_some_and(|v| *v > 0) {
                         let p = north_mask_point(&a.meta, side, x, z);
-                        scene.point(p, egui::Color32::from_rgb(255, 100, 170), 2.0, None);
+                        scene.point(p, crate::map_category::LIFEPOD, 2.0, None);
                     }
                 }
             }

@@ -267,16 +267,17 @@ impl Planner {
         id
     }
     fn icon(&mut self, ui: &mut egui::Ui, piece: &Piece) {
-        if !self.show_icons || piece.icon.is_empty() {
+        if !self.show_icons {
             return;
         }
-        let path = Path::new(&piece.icon);
-        if !(path.starts_with("base-planner-models") || path.starts_with("crafting-icons")) {
-            return;
-        }
-        let size = egui::vec2(36., 36.);
+        // Always allocate the slot, even without a usable icon, so
+        // row text does not shift between pieces.
+        let size = egui::vec2(crate::ui_polish::ICON_SM, crate::ui_polish::ICON_SM);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if ui.is_rect_visible(rect)
+        let path = Path::new(&piece.icon);
+        if !piece.icon.is_empty()
+            && (path.starts_with("base-planner-models") || path.starts_with("crafting-icons"))
+            && ui.is_rect_visible(rect)
             && let Some(texture) = self.icons.get(ui.ctx(), &self.root, &piece.icon, 0)
         {
             egui::Image::new(&texture)
@@ -311,64 +312,57 @@ impl Planner {
     fn row(&mut self, ui: &mut egui::Ui, index: usize, interior: bool) {
         let piece = self.data.pieces[index].clone();
         let active = self.selected_piece.as_deref() == Some(piece.key());
-        egui::Frame::new()
-            .fill(if active {
-                Color32::from_rgb(24, 62, 75)
-            } else {
-                Color32::TRANSPARENT
-            })
-            .inner_margin(5.)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    self.icon(ui, &piece);
-                    ui.vertical(|ui| {
-                        if ui.selectable_label(active, &piece.name).clicked() {
-                            if self.selected_piece.as_deref() != Some(piece.key()) {
-                                self.auto_slot = true;
-                                self.slot = 0;
-                            }
-                            self.selected_piece = Some(piece.key().into());
-                            self.yaw %= rules::rotation_count(&piece).max(1);
-                            self.inspect = false;
-                            self.message = None;
+        crate::ui_polish::selectable_frame(ui, active, Color32::TRANSPARENT, 5., |ui| {
+            ui.horizontal(|ui| {
+                self.icon(ui, &piece);
+                ui.vertical(|ui| {
+                    if ui.selectable_label(active, &piece.name).clicked() {
+                        if self.selected_piece.as_deref() != Some(piece.key()) {
+                            self.auto_slot = true;
+                            self.slot = 0;
                         }
-                        ui.weak(RichText::new(self.compact_cost(&piece)).small());
-                        if piece.mesh.is_empty() {
-                            ui.weak(RichText::new("No imported model available").small());
-                        }
-                        let integrity =
-                            crate::base_planner_energy::piece_integrity(&self.data.rules, &piece);
-                        if integrity != 0. {
-                            ui.weak(RichText::new(format!("Integrity {integrity:+.2}")).small());
-                        }
-                    });
+                        self.selected_piece = Some(piece.key().into());
+                        self.yaw %= rules::rotation_count(&piece).max(1);
+                        self.inspect = false;
+                        self.message = None;
+                    }
+                    ui.weak(RichText::new(self.compact_cost(&piece)).small());
+                    if piece.mesh.is_empty() {
+                        ui.weak(RichText::new("No imported model available").small());
+                    }
+                    let integrity =
+                        crate::base_planner_energy::piece_integrity(&self.data.rules, &piece);
+                    if integrity != 0. {
+                        ui.weak(RichText::new(format!("Integrity {integrity:+.2}")).small());
+                    }
                 });
-                if interior {
-                    let parent = self.selected;
-                    let target_slot = self.component_slot(&piece, parent);
-                    let allowed = parent
-                        .ok_or_else(|| "Select a base piece".to_string())
-                        .and_then(|id| {
-                            rules::interior_allowed(
-                                &self.data.pieces,
-                                &self.plan.placements,
-                                &self.plan.attachments,
-                                id,
-                                &piece,
-                                target_slot,
-                            )
-                        });
-                    let button = ui.add_enabled(allowed.is_ok(), egui::Button::new("Add"));
-                    if button.clicked()
-                        && let Some(parent) = parent
-                    {
-                        self.add_attachment(parent, &piece, target_slot);
-                    }
-                    if let Err(reason) = allowed {
-                        button.on_disabled_hover_text(reason);
-                    }
-                }
             });
+            if interior {
+                let parent = self.selected;
+                let target_slot = self.component_slot(&piece, parent);
+                let allowed = parent
+                    .ok_or_else(|| "Select a base piece".to_string())
+                    .and_then(|id| {
+                        rules::interior_allowed(
+                            &self.data.pieces,
+                            &self.plan.placements,
+                            &self.plan.attachments,
+                            id,
+                            &piece,
+                            target_slot,
+                        )
+                    });
+                let button = ui.add_enabled(allowed.is_ok(), egui::Button::new("Add"));
+                if button.clicked()
+                    && let Some(parent) = parent
+                {
+                    self.add_attachment(parent, &piece, target_slot);
+                }
+                if let Err(reason) = allowed {
+                    button.on_disabled_hover_text(reason);
+                }
+            }
+        });
     }
     fn categories(&mut self, ui: &mut egui::Ui, branch: &Branch, path: &str, interior: bool) {
         for (name, child) in &branch.children {
@@ -931,13 +925,13 @@ impl Planner {
             {
                 Ok(value) => value,
                 Err(error) => {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    crate::ui_polish::error_label(ui, error);
                     return;
                 }
             };
         let nodes = &calculation.nodes;
         if nodes.is_empty() {
-            ui.weak("No base pieces.");
+            crate::ui_polish::empty_state(ui, "No base pieces.");
         }
         if self.material_steps {
             let levels = &calculation.levels;
@@ -1004,7 +998,7 @@ impl Planner {
             .and_then(|id| self.plan.placements.iter().find(|p| p.id == id))
             .cloned()
         else {
-            ui.weak("No base piece selected.");
+            crate::ui_polish::empty_state(ui, "No base piece selected.");
             return;
         };
         let Some(owner) = rules::find_piece(&self.data.pieces, &parent.tech).cloned() else {
@@ -1033,13 +1027,15 @@ impl Planner {
                     .map(|p| rules::slot_label(&owner, p, slot))
                     .unwrap_or_else(|| format!("Wall {}", slot + 1))
             };
-            egui::ComboBox::from_id_salt("base-component-slot")
-                .selected_text(if self.auto_slot {
+            crate::ui_polish::combo_box(
+                ui,
+                "base-component-slot",
+                if self.auto_slot {
                     "Placement · Automatic".into()
                 } else {
                     label(self.slot)
-                })
-                .show_ui(ui, |ui| {
+                },
+                |ui| {
                     ui.selectable_value(&mut self.auto_slot, true, "Automatic · first available");
                     for slot in 0..count {
                         let allowed = component.as_ref().map(|p| {
@@ -1072,7 +1068,8 @@ impl Planner {
                             response.on_hover_text(reason);
                         }
                     }
-                });
+                },
+            );
         }
         let mut remove = None;
         for attachment in self
@@ -1155,7 +1152,8 @@ impl Planner {
                     egui::Slider::new(&mut self.plan.depth, 0.0..=2000.0)
                         .text("Base depth")
                         .suffix(" m"),
-                    10,
+                    "Base depth",
+                    "2000 m",
                 )
                 .changed();
                 let summary = self.summary();
@@ -1175,9 +1173,9 @@ impl Planner {
                     for (i, network) in summary.networks.iter().enumerate() {
                         ui.colored_label(
                             if network.integrity >= 0. {
-                                Color32::GRAY
+                                crate::ui_polish::MUTED
                             } else {
-                                Color32::LIGHT_RED
+                                crate::ui_polish::RED
                             },
                             format!(
                                 "Base {} · {} pieces · {:.2} integrity",
@@ -1197,7 +1195,8 @@ impl Planner {
             self.dirty |= crate::ui_polish::slider(
                 ui,
                 egui::Slider::new(&mut self.plan.daylight, 0.0..=1.0).text("Sunlight"),
-                8,
+                "Sunlight",
+                "1.00",
             )
             .changed();
             if self.data.rules["energy"]["room_power_control"].as_bool() == Some(true) {
@@ -1266,7 +1265,8 @@ impl Planner {
                                 egui::Slider::new(&mut temperature, 0.0..=200.0)
                                     .text("Temperature")
                                     .suffix(" °C"),
-                                11,
+                                "Temperature",
+                                "200 °C",
                             )
                             .changed()
                         })
@@ -1288,7 +1288,8 @@ impl Planner {
                                 egui::Slider::new(&mut temperature, 0.0..=200.0)
                                     .text("Thermal plant temperature")
                                     .suffix(" °C"),
-                                25,
+                                "Thermal plant temperature",
+                                "200 °C",
                             )
                             .changed()
                         })
@@ -1397,7 +1398,7 @@ impl Planner {
         let mut instances = self.build_instances();
         for instance in &mut instances {
             if self.selected_ids.contains(&instance.id) {
-                instance.color = [0.35, 0.85, 1.];
+                instance.color = crate::ui_polish::color_tint(crate::ui_polish::ACCENT);
             }
         }
         let instances: Arc<[Instance]> = instances.into();
@@ -1858,9 +1859,7 @@ impl Planner {
             420.,
             100.,
             |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search).hint_text("Search base pieces…"),
-                );
+                crate::ui_polish::search_field(ui, &mut self.search, "Search base pieces…");
                 let query = self.search.to_lowercase();
                 let mut tree = Branch::default();
                 for (i, piece) in self.data.pieces.iter().enumerate() {
@@ -2128,9 +2127,9 @@ impl Planner {
                                 yaw,
                                 bounds: piece.bounds,
                                 color: if valid.is_ok() {
-                                    [0.1, 1., 0.2]
+                                    crate::ui_polish::color_tint(crate::ui_polish::GREEN)
                                 } else {
-                                    [1., 0.1, 0.1]
+                                    crate::ui_polish::color_tint(crate::ui_polish::RED)
                                 },
                             });
                         }
@@ -2266,9 +2265,9 @@ impl Planner {
                                 yaw: candidate.yaw as f32 * 90.,
                                 bounds: piece.bounds,
                                 color: if valid.is_ok() {
-                                    [0.1, 1., 0.2]
+                                    crate::ui_polish::color_tint(crate::ui_polish::GREEN)
                                 } else {
-                                    [1., 0.1, 0.1]
+                                    crate::ui_polish::color_tint(crate::ui_polish::RED)
                                 },
                             });
                         }
@@ -2306,8 +2305,8 @@ impl Planner {
                     input.rect.left_bottom() + egui::vec2(12., -32.),
                     egui::Align2::LEFT_BOTTOM,
                     message,
-                    egui::FontId::proportional(16.),
-                    Color32::LIGHT_RED,
+                    crate::ui_polish::diagram_font(ui, 0.89),
+                    crate::ui_polish::RED,
                 );
             }
         });
@@ -2523,7 +2522,7 @@ mod tests {
         let mut app = Planner::new(root.join("data"), root.join("state"));
         let ctx = egui::Context::default();
         ctx.style_mut(|s| s.animation_time = 0.);
-        crate::configure_reading_text(&ctx, 26.);
+        crate::apply_atlas_theme(&ctx, 26.);
         draw(&mut app, &ctx, vec![]);
         draw(&mut app, &ctx, vec![]);
         let left = panel(&ctx, "base-options");
@@ -2578,9 +2577,9 @@ mod tests {
             egui::pos2(1400. - 280., 200.),
         );
         // The chosen widths persist through redraws and changes in reading size.
-        crate::configure_reading_text(&ctx, 18.);
+        crate::apply_atlas_theme(&ctx, 18.);
         draw(&mut app, &ctx, vec![]);
-        crate::configure_reading_text(&ctx, 26.);
+        crate::apply_atlas_theme(&ctx, 26.);
         draw(&mut app, &ctx, vec![]);
         assert!((panel(&ctx, "base-options").width() - 240.).abs() <= 1.);
         assert!((panel(&ctx, "base-requirements").width() - 280.).abs() <= 1.);
@@ -2613,7 +2612,11 @@ mod tests {
         // Unchanged selection shares the cached Arc, no per-frame clone.
         assert!(Arc::ptr_eq(&selected, &app.instances()));
         assert_eq!(app.derived.borrow().geometry_key, key);
-        assert!(selected.iter().all(|i| i.color == [0.35, 0.85, 1.]));
+        assert!(
+            selected
+                .iter()
+                .all(|i| i.color == crate::ui_polish::color_tint(crate::ui_polish::ACCENT))
+        );
         app.plan.depth = 300.;
         app.instances();
         assert_eq!(app.derived.borrow().geometry_key, key);

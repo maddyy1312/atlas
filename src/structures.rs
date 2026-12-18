@@ -65,11 +65,12 @@ impl Record {
         }
     }
     pub fn colour(&self) -> egui::Color32 {
+        // Same muted categorical palette as the map categories.
         match self.category.as_str() {
-            "alien" => egui::Color32::from_rgb(68, 214, 189),
-            "lifepod" => egui::Color32::from_rgb(245, 95, 159),
-            "prop" => egui::Color32::from_rgb(158, 176, 185),
-            _ => egui::Color32::from_rgb(240, 173, 99),
+            "alien" => crate::map_category::PRECURSOR,
+            "lifepod" => crate::map_category::LIFEPOD,
+            "prop" => crate::ui_polish::MUTED,
+            _ => crate::map_category::LARGE_WRECK,
         }
     }
     pub fn triangles(&self) -> &[[[f32; 2]; 3]] {

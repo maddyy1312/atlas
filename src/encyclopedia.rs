@@ -277,14 +277,7 @@ impl Encyclopedia {
             .default_width(310.0)
             .width_range(220.0..=480.0)
             .show(ctx, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text(
-                            egui::RichText::new("Search entries…")
-                                .color(egui::Color32::from_rgb(144, 164, 176)),
-                        )
-                        .desired_width(f32::INFINITY),
-                );
+                crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
                 // A one-frame override updates each header's own persistent state.
                 let mut panel_open = (query_changed && !query.is_empty()).then_some(true);
                 ui.horizontal(|ui| {
@@ -312,7 +305,7 @@ impl Encyclopedia {
                     panel_open,
                     |ui| {
                         if !pda_matches.iter().any(|m| *m) {
-                            ui.weak("No matching PDA entries.");
+                            crate::ui_polish::empty_state(ui, "No matching PDA entries.");
                         }
                         tree_ui(
                             ui,
@@ -335,7 +328,10 @@ impl Encyclopedia {
                     panel_open,
                     |ui| {
                         if !reference_matches.iter().any(|m| *m) {
-                            ui.weak("No matching game reference entries.");
+                            crate::ui_polish::empty_state(
+                                ui,
+                                "No matching game reference entries.",
+                            );
                         }
                         for node in &self.tree {
                             let nodes = match node {
@@ -431,7 +427,7 @@ impl Encyclopedia {
                                                 self.enlarged = true;
                                                 self.fit = true;
                                             }
-                                            ui.add_space(12.0);
+                                            ui.add_space(crate::ui_polish::SPACE_MD);
                                         }
                                         Err(error) => {
                                             ui.colored_label(
@@ -474,7 +470,7 @@ impl Encyclopedia {
                                         });
                                     });
                             }
-                            ui.add_space(12.0);
+                            ui.add_space(crate::ui_polish::SPACE_MD);
                             ui.push_id(&entry.id, |ui| {
                                 acquisition_ui(
                                     ui,
@@ -492,7 +488,7 @@ impl Encyclopedia {
                                 }
                             });
                             if let Some(status) = &self.details_status {
-                                ui.add_space(12.0);
+                                ui.add_space(crate::ui_polish::SPACE_MD);
                                 ui.weak(status);
                                 if ui.small_button("Import encyclopedia details…").clicked() {
                                     import = true;
@@ -519,9 +515,15 @@ impl Encyclopedia {
                             self.fit = false;
                             self.zoom = 1.0;
                         }
-                        if ui
-                            .add(egui::Slider::new(&mut self.zoom, 0.25..=4.0).text("Zoom"))
-                            .changed()
+                        if crate::ui_polish::slider(
+                            ui,
+                            egui::Slider::new(&mut self.zoom, 0.25..=4.0)
+                                .text("Zoom")
+                                .suffix("×"),
+                            "Zoom",
+                            "4.00×",
+                        )
+                        .changed()
                         {
                             self.fit = false;
                         }
@@ -768,12 +770,11 @@ fn sections_ui(
             .id_salt(("entry_details", index))
             .default_open(true)
             .show(ui, |ui| {
-                egui::Grid::new(("entry_detail_rows", index))
-                    .num_columns(2)
-                    .max_col_width((ui.available_width() - 24.0) * 0.5)
-                    .striped(true)
-                    .spacing([24.0, 7.0])
-                    .show(ui, |ui| {
+                crate::ui_polish::stat_grid_capped(
+                    ui,
+                    ("entry_detail_rows", index),
+                    (ui.available_width() - 24.0) * 0.5,
+                    |ui| {
                         for row in &section.rows {
                             if !display.allows_field(&row.label, &row.value) {
                                 continue;
@@ -790,7 +791,8 @@ fn sections_ui(
                             }
                             ui.end_row();
                         }
-                    });
+                    },
+                );
                 for note in &section.notes {
                     ui.add_space(5.0);
                     let response = ui.label(&note.text);
@@ -802,7 +804,7 @@ fn sections_ui(
                     source_label(ui, section.source.as_deref());
                 }
             });
-        ui.add_space(8.0);
+        ui.add_space(crate::ui_polish::SPACE_SM);
     }
 }
 
@@ -1013,9 +1015,9 @@ fn tree_ui(
                 let entry = &entries[*index];
                 let label = if let Some(save) = save.filter(|_| !entry.id.starts_with("tech:")) {
                     let color = if crate::saves::contains(save, "encyclopedia", &entry.id) {
-                        egui::Color32::LIGHT_GREEN
+                        crate::ui_polish::GREEN
                     } else {
-                        egui::Color32::LIGHT_RED
+                        crate::ui_polish::RED
                     };
                     RichText::new(&entry.title).color(color)
                 } else {

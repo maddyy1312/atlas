@@ -33,7 +33,7 @@ mod tests {
     fn planner_canvas_stays_inside_sidebars_after_controls_expand_layout() {
         for (width, text_size) in [(1200., 18.), (900., 26.), (760., 26.)] {
             let ctx = egui::Context::default();
-            crate::configure_reading_text(&ctx, text_size);
+            crate::apply_atlas_theme(&ctx, text_size);
             let mut view = planner::View::new(PathBuf::new());
             let _ = ctx.run(
                 egui::RawInput {

@@ -24,11 +24,8 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
 };
-const ACCENT: Color32 = Color32::from_rgb(65, 211, 223);
-const MUTED: Color32 = Color32::from_rgb(143, 171, 186);
-const GREEN: Color32 = Color32::from_rgb(91, 220, 155);
-const GOLD: Color32 = Color32::from_rgb(248, 197, 95);
-const RED: Color32 = Color32::from_rgb(247, 124, 128);
+// Shared palette and chrome helpers; submodules see them via `super::*`.
+use crate::ui_polish::{ACCENT, GOLD, GREEN, MUTED, RED, badge, card, metric_row as metrics};
 #[derive(Default, Clone, Copy, PartialEq)]
 pub enum View {
     #[default]
@@ -282,8 +279,7 @@ impl Dashboard {
                 });
             }
             if !self.cache.ready || !rules_reference.ready {
-                ui.spinner();
-                ui.label("Loading reference data…");
+                crate::ui_polish::loading_row(ui, "Loading reference data…");
                 return;
             }
             match self.view {
@@ -303,12 +299,8 @@ impl Dashboard {
         action
     }
     fn search(&mut self, ui: &mut egui::Ui, hint: &str) {
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text(hint)
-                .desired_width(ui.available_width()),
-        );
-        ui.add_space(8.);
+        crate::ui_polish::search_field(ui, &mut self.search, hint);
+        ui.add_space(crate::ui_polish::SPACE_SM);
     }
     fn import_hint(
         ui: &mut egui::Ui,
@@ -395,9 +387,10 @@ impl Dashboard {
                         egui::CollapsingHeader::new("Details")
                             .id_salt(("renewal", &r.tech, &r.rule))
                             .show(ui, |ui| {
-                                egui::Grid::new(("renewal-stats", &r.tech, &r.rule))
-                                    .striped(true)
-                                    .show(ui, |ui| {
+                                crate::ui_polish::stat_grid(
+                                    ui,
+                                    ("renewal-stats", &r.tech, &r.rule),
+                                    |ui| {
                                         for (key, value) in &r.statistics {
                                             let name = match key.as_str() {
                                                 "growth_seconds" => "Growth time".into(),
@@ -423,7 +416,8 @@ impl Dashboard {
                                             });
                                             ui.end_row();
                                         }
-                                    });
+                                    },
+                                );
                             });
                     }
                 });
@@ -445,17 +439,20 @@ impl Dashboard {
             return;
         };
         if bases.is_empty() {
-            ui.weak("No player-built bases were found in this save.");
+            crate::ui_polish::empty_state(ui, "No player-built bases were found in this save.");
             return;
         }
         self.base_index = self.base_index.min(bases.len() - 1);
-        egui::ComboBox::from_id_salt("saved-base-choice")
-            .selected_text(label(&bases[self.base_index], "name"))
-            .show_ui(ui, |ui| {
+        crate::ui_polish::combo_box(
+            ui,
+            "saved-base-choice",
+            label(&bases[self.base_index], "name"),
+            |ui| {
                 for (i, b) in bases.iter().enumerate() {
                     ui.selectable_value(&mut self.base_index, i, label(b, "name"));
                 }
-            });
+            },
+        );
         let base = &bases[self.base_index];
         let plan = &base["plan"];
         let rooms = plan["placements"].as_array().map(Vec::len).unwrap_or(0);
@@ -496,31 +493,6 @@ impl Dashboard {
             });
         });
     }
-}
-fn card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(Color32::from_rgb(6, 35, 48))
-        .stroke(Stroke::new(1_f32, Color32::from_rgb(32, 65, 79)))
-        .corner_radius(6.)
-        .inner_margin(12.)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            contents(ui);
-        });
-    ui.add_space(8.);
-}
-fn metrics(ui: &mut egui::Ui, values: &[(&str, String)]) {
-    ui.columns(values.len(), |cols| {
-        for (col, (name, value)) in cols.iter_mut().zip(values) {
-            card(col, |ui| {
-                ui.weak(*name);
-                ui.label(RichText::new(value).size(23.).color(ACCENT));
-            });
-        }
-    });
-}
-fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    ui.label(RichText::new(text).small().color(color));
 }
 fn amount(value: Option<f64>, suffix: &str) -> String {
     value

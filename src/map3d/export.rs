@@ -438,7 +438,13 @@ impl Queue {
                             ui.label(job.destination.display().to_string());
                             cancel_active = ui.button("Cancel").clicked();
                         });
-                        ui.add(egui::ProgressBar::new(job.progress).show_percentage());
+                        crate::ui_polish::bar_row(
+                            ui,
+                            None,
+                            Some(job.progress),
+                            &format!("{}%", (job.progress.clamp(0., 1.) * 100.) as usize),
+                            crate::ui_polish::BAR_HEIGHT,
+                        );
                         ui.weak(crate::estimates::remaining(job.started, job.progress));
                     }
                     ui.separator();
@@ -621,9 +627,11 @@ impl Viewer {
                     let selected = statuses
                         .iter()
                         .find(|s| s.id == self.export_options.profile);
-                    egui::ComboBox::from_label("Resolution")
-                        .selected_text(selected.map(|s| s.label.as_str()).unwrap_or("Selected map"))
-                        .show_ui(ui, |ui| {
+                    crate::ui_polish::labelled_combo_box(
+                        ui,
+                        "Resolution",
+                        selected.map(|s| s.label.as_str()).unwrap_or("Selected map"),
+                        |ui| {
                             for status in &statuses {
                                 if status.id == "legacy" && !status.mesh_ready {
                                     continue;
@@ -644,7 +652,8 @@ impl Viewer {
                                     );
                                 });
                             }
-                        });
+                        },
+                    );
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut self.export_options.grid, "Gridlines (100 m)");
                         ui.checkbox(&mut self.export_options.subgrid, "Sub-gridlines (20 m)");
@@ -763,14 +772,19 @@ impl Viewer {
                     });
                 }
                 ExportState::Loading(_) => {
-                    ui.spinner();
-                    ui.label("Preparing terrain textures…");
+                    crate::ui_polish::loading_row(ui, "Preparing terrain textures…");
                     close = ui.button("Cancel").clicked();
                 }
                 ExportState::Rendering(job) => {
                     let progress = job.progress();
                     ui.label(format!("{} × {} pixels", job.size, job.size));
-                    ui.add(egui::ProgressBar::new(progress).show_percentage());
+                    crate::ui_polish::bar_row(
+                        ui,
+                        None,
+                        Some(progress),
+                        &format!("{}%", (progress.clamp(0., 1.) * 100.) as usize),
+                        crate::ui_polish::BAR_HEIGHT,
+                    );
                     ui.weak(format!(
                         "Rendering section · mesh {} / {}",
                         job.next,

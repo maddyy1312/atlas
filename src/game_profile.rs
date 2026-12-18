@@ -144,7 +144,7 @@ pub fn switch_ui(
             painter.rect_stroke(
                 outer,
                 geo::OUTER_RADIUS,
-                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 64, 77)),
+                egui::Stroke::new(1.0_f32, crate::ui_polish::CARD_STROKE),
                 egui::StrokeKind::Inside,
             );
             for (index, game) in [Game::Subnautica, Game::BelowZero].into_iter().enumerate() {
@@ -167,7 +167,7 @@ pub fn switch_ui(
                 // SN in deep-sea teal, BZ in Sector Zero ice; the import
                 // placeholder sits on a muted dark disc.
                 let base = if not_imported {
-                    egui::Color32::from_rgb(16, 48, 64)
+                    crate::ui_polish::WIDGET_HOVER_FILL
                 } else {
                     match game {
                         Game::Subnautica => egui::Color32::from_rgb(10, 110, 130),
@@ -341,7 +341,7 @@ mod tests {
             result
         }
         for size in [14.0, 18.0, 26.0] {
-            crate::app::configure_reading_text(&ctx, size);
+            crate::app::apply_atlas_theme(&ctx, size);
             for width in [500.0, 1450.0] {
                 let (_, rects) = frame(&ctx, Game::Subnautica, false, width, vec![]);
                 // Pill hugs the bottom-right corner with the design margin,

@@ -373,14 +373,13 @@ impl Dashboard {
                         if let Some(seconds) =
                             save.and_then(|s| crate::saves::scheduled_remaining(s, &self.selected))
                         {
-                            card(ui, |ui| {
-                                ui.weak("Remaining on the saved game clock");
-                                ui.label(
-                                    RichText::new(duration(Some(seconds)))
-                                        .size(23.)
-                                        .color(ACCENT),
-                                );
-                            });
+                            crate::ui_polish::metric_card(
+                                ui,
+                                "Remaining on the saved game clock",
+                                &duration(Some(seconds)),
+                                ACCENT,
+                            );
+                            ui.add_space(crate::ui_polish::SPACE_SM);
                         }
                         card(ui, |ui| {
                             ui.strong(if alternative {
@@ -540,7 +539,7 @@ impl Dashboard {
                 ui.painter().arrow(
                     a,
                     b - a,
-                    Stroke::new(1_f32, Color32::from_rgb(59, 101, 116)),
+                    Stroke::new(1_f32, crate::ui_polish::WIDGET_HOVER_STROKE),
                 );
             }
         }
@@ -559,13 +558,23 @@ impl Dashboard {
             } else {
                 MUTED
             };
-            ui.painter()
-                .rect_filled(r, 5., Color32::from_rgb(6, 35, 48));
-            ui.painter()
-                .rect_stroke(r, 5., Stroke::new(1_f32, color), egui::StrokeKind::Inside);
-            let galley = ui
-                .painter()
-                .layout(name, egui::FontId::proportional(13.), color, w - 12.);
+            ui.painter().rect_filled(
+                r,
+                crate::ui_polish::CARD_RADIUS,
+                crate::ui_polish::CARD_FILL,
+            );
+            ui.painter().rect_stroke(
+                r,
+                crate::ui_polish::CARD_RADIUS,
+                Stroke::new(1_f32, color),
+                egui::StrokeKind::Inside,
+            );
+            let galley = ui.painter().layout(
+                name,
+                crate::ui_polish::diagram_font(ui, 0.72),
+                color,
+                w - 12.,
+            );
             ui.painter().with_clip_rect(r.shrink(4.)).galley(
                 r.min + egui::vec2(6., 5.),
                 galley,
@@ -587,7 +596,7 @@ impl Dashboard {
             rect.left_bottom(),
             egui::Align2::LEFT_BOTTOM,
             "Triggers / Selected / Next",
-            egui::FontId::proportional(11.),
+            crate::ui_polish::diagram_font(ui, 0.61),
             MUTED,
         );
     }

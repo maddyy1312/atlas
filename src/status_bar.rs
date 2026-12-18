@@ -1,4 +1,10 @@
 //! Shared single-line job layout: left-hand progress and right-hand actions.
+//! Width allocation shares `ui_polish` bar-row constants so this row
+//! and `bar_row` cannot drift apart.
+use crate::ui_polish::{
+    BAR_HEIGHT, BAR_RADIUS, SPINNER_SIZE, STATUS_BAR_FRACTION, STATUS_BAR_MIN_WIDTH,
+    STATUS_BAR_WIDTH, TEXT_PAD,
+};
 use eframe::egui;
 pub fn row(
     ui: &mut egui::Ui,
@@ -22,15 +28,15 @@ pub fn row(
                 |ui| {
                     // Reserved square: the spinner must never paint over text.
                     if running {
-                        ui.add_sized([18., 18.], egui::Spinner::new());
+                        ui.add_sized([SPINNER_SIZE, SPINNER_SIZE], egui::Spinner::new());
                     } else {
-                        ui.add_sized([18., 18.], egui::Label::new("•"));
+                        ui.add_sized([SPINNER_SIZE, SPINNER_SIZE], egui::Label::new("•"));
                     }
                     // Status sized to its text and left-aligned, percentage
                     // outside the bar: fixed centred boxes left "Stopped"
                     // and "0%" cramped against each other at the left edge.
                     let status_width =
-                        (crate::ui_polish::text_width(ui, status) + 4.).clamp(48., 150.);
+                        (crate::ui_polish::text_width(ui, status) + TEXT_PAD).clamp(48., 150.);
                     ui.allocate_ui_with_layout(
                         egui::vec2(status_width, height),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -44,16 +50,21 @@ pub fn row(
                         // Unknown work is active, not a stalled numeric estimate.
                         "Working…".to_owned()
                     };
-                    let bar_width = 140f32.min((ui.available_width() * 0.35).max(60.));
+                    let bar_width = STATUS_BAR_WIDTH.min(
+                        (ui.available_width() * STATUS_BAR_FRACTION).max(STATUS_BAR_MIN_WIDTH),
+                    );
                     ui.add(
                         egui::ProgressBar::new(if progress.is_finite() {
                             progress.clamp(0., 1.)
                         } else {
                             0.
                         })
-                        .desired_width(bar_width),
+                        .desired_width(bar_width)
+                        .desired_height(BAR_HEIGHT)
+                        .corner_radius(BAR_RADIUS)
+                        .fill(crate::ui_polish::ACCENT),
                     );
-                    let pct_width = crate::ui_polish::text_width(ui, &status_text) + 4.;
+                    let pct_width = crate::ui_polish::text_width(ui, &status_text) + TEXT_PAD;
                     ui.allocate_ui_with_layout(
                         egui::vec2(pct_width, height),
                         egui::Layout::left_to_right(egui::Align::Center),

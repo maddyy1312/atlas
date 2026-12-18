@@ -335,9 +335,13 @@ impl Dashboard {
                 changed = true
             }
             ui.label("Search radius");
-            changed |= ui
-                .add(egui::Slider::new(&mut self.site_radius, 50.0..=1000.).suffix(" m"))
-                .changed();
+            changed |= crate::ui_polish::slider(
+                ui,
+                egui::Slider::new(&mut self.site_radius, 50.0..=1000.).suffix(" m"),
+                "",
+                "1000 m",
+            )
+            .changed();
         });
         let mut remove = None;
         egui::CollapsingHeader::new("Site coordinates")
@@ -384,8 +388,7 @@ impl Dashboard {
                 self.begin_compare(ctx, atlas.unwrap(), rules, data, save);
             }
             if self.site_receiver.is_some() {
-                ui.spinner();
-                ui.weak("Comparing nearby resources…");
+                crate::ui_polish::loading_row(ui, "Comparing nearby resources…");
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         });
@@ -394,7 +397,7 @@ impl Dashboard {
             return;
         }
         if let Some(error) = &self.site_error {
-            ui.colored_label(RED, error);
+            crate::ui_polish::error_label(ui, error);
         }
         let Some(comparison) = &self.comparison else {
             if self.sites.is_empty() {
@@ -544,20 +547,20 @@ fn radar(ui: &mut egui::Ui, counts: [f64; 4], maximum: f64) {
         let edge = center + dir * radius;
         ui.painter().line_segment(
             [center, edge],
-            Stroke::new(1_f32, Color32::from_rgb(43, 78, 91)),
+            Stroke::new(1_f32, crate::ui_polish::WIDGET_STROKE),
         );
         ui.painter().text(
             center + dir * (radius + 15.),
             egui::Align2::CENTER_CENTER,
             format!("{}\n{}", names[i], floor_count(*n)),
-            egui::FontId::proportional(10.),
+            crate::ui_polish::diagram_font(ui, 0.56),
             MUTED,
         );
         points.push(center + dir * (radius * (*n as f32 / max).sqrt()).max(2.));
     }
     ui.painter().add(egui::Shape::convex_polygon(
         points,
-        Color32::from_rgba_unmultiplied(65, 211, 223, 40),
+        ACCENT.gamma_multiply(0.16),
         Stroke::new(1.5_f32, ACCENT),
     ));
 }

@@ -638,7 +638,7 @@ impl Setup {
             || "Preparing…".to_owned(),
             |fraction| format!("{}%", (fraction * 100.) as usize),
         );
-        crate::ui_polish::bar_row(ui, None, fraction, &status, 18.);
+        crate::ui_polish::bar_row(ui, None, fraction, &status, crate::ui_polish::BAR_HEIGHT_LG);
     }
     /// Per-step bars grouped by state: active steps get a labelled bar each,
     /// finished steps collapse to a checklist, pending steps are dimmed.
@@ -670,12 +670,12 @@ impl Setup {
                 Some(label),
                 Some(*fraction),
                 &format!("{}%", (fraction * 100.) as usize),
-                14.,
+                crate::ui_polish::BAR_HEIGHT,
             );
         }
         if self.error.is_some() && !pending.is_empty() {
             ui.colored_label(
-                egui::Color32::LIGHT_RED,
+                crate::ui_polish::RED,
                 format!(
                     "Import stopped — {} step{} did not run.",
                     pending.len(),
@@ -692,10 +692,7 @@ impl Setup {
     }
     /// Spinner with its own reserved square so it can never paint over text.
     fn spinner_row(&self, ui: &mut egui::Ui, text: &str) {
-        ui.horizontal(|ui| {
-            ui.add_sized([18., 18.], egui::Spinner::new());
-            ui.label(text);
-        });
+        crate::ui_polish::loading_row(ui, text);
     }
     /// The complete log for copying: the uncapped file once it belongs to
     /// this import, otherwise whatever the capped view holds.
@@ -786,7 +783,13 @@ impl Setup {
                 || "Working…".to_owned(),
                 |fraction| format!("{}%", (fraction * 100.) as usize),
             );
-            crate::ui_polish::bar_row(ui, Some("Current operation"), fraction, &status, 14.);
+            crate::ui_polish::bar_row(
+                ui,
+                Some("Current operation"),
+                fraction,
+                &status,
+                crate::ui_polish::BAR_HEIGHT,
+            );
             if let Some(message) = self.logs.back() {
                 ui.add(egui::Label::new(message.as_str()).truncate());
             }
@@ -800,7 +803,7 @@ impl Setup {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            crate::ui_polish::error_label(ui, error);
         }
         if !self.running && ui.button("Change options / import again").clicked() {
             self.show_options = true;
@@ -881,7 +884,7 @@ impl Setup {
                 ui.label(format!("{} installation", crate::game_profile::active().label()));
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width((ui.available_width() - 110.).clamp(120., 650.)).hint_text(egui::RichText::new("Game installation folder or game application").color(egui::Color32::from_rgb(144, 164, 176))));
+                        ui.add(egui::TextEdit::singleline(&mut self.game).desired_width((ui.available_width() - 110.).clamp(120., 650.)).hint_text(egui::RichText::new("Game installation folder or game application").color(crate::ui_polish::MUTED)));
                         if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
                             thread::spawn(move || {let _=tx.send(Message::Folder(crate::dialogs::pick(crate::dialogs::Kind::GameFolder).ok().flatten()));ctx.request_repaint();});
@@ -924,16 +927,20 @@ impl Setup {
                         }
                         ui.separator();
                     } else if matches!(&self.mode, ImportMode::Section(key) if ["terrain", "mesh3d", "map", "all"].contains(&key.as_str())) {
-                        egui::ComboBox::from_label("Terrain source")
-                            .selected_text(if self.terrain_full { "Full-resolution terrain" } else { "Scanner mesh (Mini2)" })
-                            .show_ui(ui, |ui| {
+                        crate::ui_polish::labelled_combo_box(
+                            ui,
+                            "Terrain source",
+                            if self.terrain_full { "Full-resolution terrain" } else { "Scanner mesh (Mini2)" },
+                            |ui| {
                                 if crate::game_profile::active() == crate::game_profile::Game::Subnautica { ui.selectable_value(&mut self.terrain_full, false, "Scanner mesh (Mini2)"); }
                                 ui.selectable_value(&mut self.terrain_full, true, "Full-resolution terrain");
                             });
                         if !matches!(&self.mode, ImportMode::Section(key) if key == "mesh3d") {
-                        egui::ComboBox::from_label("Terrain import detail")
-                            .selected_text(match self.terrain_resolution { 4096 => "Ultra · 1 m", 2048 => "High · 2 m", _ => "Standard · 4 m" })
-                            .show_ui(ui, |ui| {
+                        crate::ui_polish::labelled_combo_box(
+                            ui,
+                            "Terrain import detail",
+                            match self.terrain_resolution { 4096 => "Ultra · 1 m", 2048 => "High · 2 m", _ => "Standard · 4 m" },
+                            |ui| {
                                 ui.selectable_value(&mut self.terrain_resolution, 1024, "Standard · 1024 × 1024 · 4 m");
                                 ui.selectable_value(&mut self.terrain_resolution, 2048, "High · 2048 × 2048 · 2 m");
                                 ui.selectable_value(&mut self.terrain_resolution, 4096, "Ultra · 4096 × 4096 · 1 m");
@@ -980,7 +987,7 @@ impl Setup {
                     if ui.button(action).clicked() { self.start(ctx); }
 
                 });
-                if let Some(error)=&self.error { ui.colored_label(egui::Color32::LIGHT_RED,error); }
+                if let Some(error)=&self.error { crate::ui_polish::error_label(ui,error); }
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Imported data folder: {}",crate::storage::data_dir().display())).small().weak());
                 ui.label(egui::RichText::new("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.").small().weak());

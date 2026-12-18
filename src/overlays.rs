@@ -71,9 +71,18 @@ impl BrinePool {
         std::array::from_fn(|i| self.corners_xyz.iter().map(|p| p[i]).sum::<f32>() / 8.0)
     }
 }
-const ARCH_COLOR: Color32 = Color32::from_rgb(188, 133, 255);
-const BRINE_COLOR: Color32 = Color32::from_rgb(125, 235, 80);
-const BLUE_BRINE_COLOR: Color32 = Color32::from_rgb(70, 200, 240);
+/// Muted categorical overlay colours (map data, exempt from the
+/// chrome palette; desaturated toward it like `map_category`).
+pub(crate) const ARCH_COLOR: Color32 = Color32::from_rgb(178, 150, 222);
+pub(crate) const BRINE_COLOR: Color32 = Color32::from_rgb(140, 214, 110);
+pub(crate) const BLUE_BRINE_COLOR: Color32 = Color32::from_rgb(110, 190, 222);
+const VISITED_COLOR: Color32 = Color32::from_rgb(140, 155, 165);
+const RADIATION_COLOR: Color32 = Color32::from_rgb(216, 150, 216);
+const EXPLOSION_COLOR: Color32 = Color32::from_rgb(232, 140, 124);
+const TREADER_COLORS: [Color32; 2] = [
+    Color32::from_rgb(238, 212, 140),
+    Color32::from_rgb(232, 176, 128),
+];
 #[derive(Deserialize)]
 pub struct Site {
     pub id: String,
@@ -99,10 +108,10 @@ impl Site {
     }
 }
 const SITE_COLORS: [Color32; 6] = [
-    Color32::from_rgb(255, 140, 70),
-    Color32::from_rgb(90, 200, 255),
-    Color32::from_rgb(120, 200, 255),
-    Color32::from_rgb(255, 215, 110),
+    crate::map_category::THERMAL_VENT,
+    crate::map_category::GEYSER,
+    crate::map_category::PDA,
+    crate::map_category::DATA_BOX,
     ARCH_COLOR,
     BRINE_COLOR,
 ];
@@ -237,7 +246,7 @@ impl Overlays {
                 if *v > 0 {
                     Color32::TRANSPARENT
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 90, 110, 90)
+                    Color32::from_rgba_unmultiplied(247, 124, 128, 90)
                 }
             })
             .collect();
@@ -368,20 +377,20 @@ impl Overlays {
             scene.sphere(
                 self.hazards.radiation.center_xyz,
                 self.radiation_radius,
-                Color32::from_rgb(100, 230, 100),
+                crate::ui_polish::GREEN,
             );
         }
         if self.explosion && layer <= 1 {
             scene.sphere(
                 self.hazards.explosion.center_xyz,
                 self.hazards.explosion.damage_radius,
-                Color32::from_rgb(255, 100, 90),
+                EXPLOSION_COLOR,
             );
         }
         if self.treaders && layer == 1 {
             for route in &self.routes.paths {
                 for p in route.points_xyz.windows(2) {
-                    scene.line(p[0], p[1], Color32::from_rgb(255, 220, 100));
+                    scene.line(p[0], p[1], TREADER_COLORS[0]);
                 }
             }
         }
@@ -404,10 +413,10 @@ impl Overlays {
                         ]
                     };
                     if x + 1 < m.width && mask[i + 1] > 0 {
-                        scene.line(point(x + 1, z), point(x + 1, z + 1), Color32::LIGHT_RED);
+                        scene.line(point(x + 1, z), point(x + 1, z + 1), crate::ui_polish::RED);
                     }
                     if z + 1 < m.height && mask[i + m.width] > 0 {
-                        scene.line(point(x, z + 1), point(x + 1, z + 1), Color32::LIGHT_RED);
+                        scene.line(point(x, z + 1), point(x + 1, z + 1), crate::ui_polish::RED);
                     }
                 }
             }
@@ -507,12 +516,15 @@ impl Overlays {
         if self.hazards_available {
             ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Manual preview of the radiation sphere's horizontal reach across all depths. Actual exposure depends on depth, protection and game state; this does not read your save. Shown on islands / surface layers.");
             if self.radiation {
-                ui.add(
+                crate::ui_polish::slider(
+                    ui,
                     egui::Slider::new(
                         &mut self.radiation_radius,
                         0.0..=self.hazards.radiation.max_radius,
                     )
                     .suffix(" m"),
+                    "",
+                    "2000 m",
                 );
                 ui.horizontal(|ui| {
                     if ui.button("Initial").clicked() {
@@ -538,7 +550,7 @@ impl Overlays {
             ui.checkbox(&mut self.build_area,"Vehicle Bay exclusion zone").on_hover_text("Exact Cyclops / rocket spawn-position mask: red excluded. The spawn point is offset from the bay and rotates with it. This is not a bay deployment guarantee. Seamoth and Prawn bypass this mask. Surface layer.");
             if self.build_area {
                 ui.horizontal(|ui| {
-                    ui.colored_label(Color32::from_rgb(255, 90, 110), "Excluded");
+                    ui.colored_label(crate::ui_polish::RED, "Excluded");
                 });
             }
         }
@@ -646,7 +658,7 @@ impl Overlays {
                 placements.insert(index);
             }
             let color = if visited.contains(&site.visit_key()) {
-                Color32::GRAY
+                VISITED_COLOR
             } else {
                 if index == 5 && site.properties.get("Acidic").is_some_and(|v| v == "false") {
                     BLUE_BRINE_COLOR
@@ -705,13 +717,13 @@ impl Overlays {
                     self.radiation,
                     self.hazards.radiation.center_xyz,
                     self.radiation_radius,
-                    Color32::from_rgb(240, 130, 240),
+                    RADIATION_COLOR,
                 ),
                 (
                     self.explosion,
                     self.hazards.explosion.center_xyz,
                     self.hazards.explosion.damage_radius,
-                    Color32::from_rgb(255, 100, 90),
+                    EXPLOSION_COLOR,
                 ),
             ] {
                 if !enabled || radius <= 0.0 {
@@ -726,9 +738,9 @@ impl Overlays {
         if self.treaders && layer == 1 {
             for (index, route) in self.routes.paths.iter().enumerate() {
                 let color = if index == 0 {
-                    Color32::from_rgb(255, 220, 100)
+                    TREADER_COLORS[0]
                 } else {
-                    Color32::from_rgb(255, 155, 90)
+                    TREADER_COLORS[1]
                 };
                 let points: Vec<_> = route
                     .points_xyz

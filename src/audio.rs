@@ -123,9 +123,12 @@ impl Player {
             let position = sink.get_pos().as_secs_f64();
             if let Some(duration) = self.duration {
                 let mut seek = position.min(duration.as_secs_f64());
-                let response = ui.add(
+                let response = crate::ui_polish::slider(
+                    ui,
                     egui::Slider::new(&mut seek, 0.0..=duration.as_secs_f64().max(0.001))
                         .show_value(false),
+                    "",
+                    "",
                 );
                 if response.changed()
                     && let Err(error) = sink.try_seek(Duration::from_secs_f64(seek))
@@ -142,9 +145,13 @@ impl Player {
                     .weak(),
                 );
             }
-            if ui
-                .add(egui::Slider::new(&mut self.volume, 0.0..=1.0).text("Volume"))
-                .changed()
+            if crate::ui_polish::slider(
+                ui,
+                egui::Slider::new(&mut self.volume, 0.0..=1.0).text("Volume"),
+                "Volume",
+                "1.00",
+            )
+            .changed()
             {
                 sink.set_volume(self.volume);
             }
@@ -153,7 +160,7 @@ impl Player {
             }
         }
         if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            crate::ui_polish::error_label(ui, error);
         }
         ui.add_space(10.0);
     }

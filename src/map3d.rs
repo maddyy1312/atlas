@@ -1004,14 +1004,16 @@ impl Viewer {
                         self.camera.set_first_person(fp);
                     }
                     if fp {
-                        ui.add(egui::Slider::new(&mut self.speed, 5.0..=400.0).text("Speed (m/s)"));
+                        ui.add(egui::Slider::new(&mut self.speed, 5.0..=400.0).text("Speed").suffix(" m/s"));
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut self.cave_cutaway, "Cave opening");
                     if self.cave_cutaway {
                         ui.add(
-                            egui::Slider::new(&mut self.cut_radius, 20.0..=600.0).text("Width (m)"),
+                            egui::Slider::new(&mut self.cut_radius, 20.0..=600.0)
+                                .text("Width")
+                                .suffix(" m"),
                         );
                     }
                     ui.checkbox(&mut self.cutaway, "Height cut");
@@ -1219,8 +1221,8 @@ impl Viewer {
                         rect.left_top() + egui::vec2(10.0, 10.0),
                         egui::Align2::LEFT_TOP,
                         "Inside cave",
-                        egui::FontId::proportional(14.0),
-                        egui::Color32::LIGHT_GRAY,
+                        crate::ui_polish::diagram_font(ui, 0.78),
+                        crate::ui_polish::TEXT,
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1233,8 +1235,7 @@ impl Viewer {
             } else {
                 ui.heading("3D Map");
                 if self.receiver.is_some() {
-                    ui.spinner();
-                    ui.label("Loading terrain mesh…");
+                    crate::ui_polish::loading_row(ui, "Loading terrain mesh…");
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 } else {
                     if let Some(status) = &self.status {

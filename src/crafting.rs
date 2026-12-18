@@ -1,10 +1,9 @@
 //! Crafting screen: item selection, icon caching, and two views of one material plan.
 use crate::crafting_model::{Catalog, Item, Node, Plan};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use std::{path::PathBuf, sync::Arc};
 mod cache;
-const CYAN: Color32 = Color32::from_rgb(73, 218, 225);
-const MUTED: Color32 = Color32::from_rgb(143, 172, 192);
+use crate::ui_polish::{ACCENT, GOLD, MUTED};
 #[derive(Default)]
 struct CategoryNode {
     children: std::collections::BTreeMap<String, CategoryNode>,
@@ -231,15 +230,12 @@ impl Crafting {
         if !self.show_icons {
             return;
         }
-        let Some(name) = name else {
-            return;
-        };
-        if !crate::crafting_model::valid_icon_path(name) {
-            return;
-        }
+        // Always allocate the slot, even without a usable icon, so
+        // row text does not shift between items.
         let size = egui::vec2(size, size);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if ui.is_rect_visible(rect)
+        if let Some(name) = name.filter(|name| crate::crafting_model::valid_icon_path(name))
+            && ui.is_rect_visible(rect)
             && let Some(texture) = self.icons.get(ui.ctx(), &self.data_dir, name, 0)
         {
             egui::Image::new(&texture)
@@ -250,17 +246,14 @@ impl Crafting {
     fn item_row(&mut self, ui: &mut egui::Ui, item: &Item) {
         let mut count = self.plan.selected.get(&item.id).copied().unwrap_or(0);
         ui.push_id(&item.id, |ui| {
-            egui::Frame::new()
-                .fill(if count > 0 {
-                    Color32::from_rgb(21, 63, 77)
-                } else {
-                    Color32::from_rgb(14, 37, 53)
-                })
-                .inner_margin(10.0)
-                .corner_radius(6)
-                .show(ui, |ui| {
+            crate::ui_polish::selectable_frame(
+                ui,
+                count > 0,
+                crate::ui_polish::ROW_FILL,
+                10.,
+                |ui| {
                     ui.horizontal(|ui| {
-                        self.icon(ui, item.icon.as_deref(), 44.0);
+                        self.icon(ui, item.icon.as_deref(), crate::ui_polish::ICON_MD);
                         ui.vertical(|ui| {
                             ui.set_width((ui.available_width() - 145.0).max(90.0));
                             ui.label(RichText::new(&item.name).strong());
@@ -282,7 +275,8 @@ impl Crafting {
                             count = count.saturating_add(1).min(9999);
                         }
                     });
-                });
+                },
+            );
         });
         if count == 0 {
             self.plan.selected.remove(&item.id);
@@ -334,12 +328,12 @@ impl Crafting {
         if node.children.is_empty() {
             ui.horizontal(|ui| {
                 if root {
-                    self.icon(ui, item.icon.as_deref(), 36.);
+                    self.icon(ui, item.icon.as_deref(), crate::ui_polish::ICON_SM);
                 }
                 self.check_item(ui, &node.id, &item.name);
                 ui.label(
                     RichText::new(format!("× {}", node.quantity))
-                        .color(CYAN)
+                        .color(ACCENT)
                         .strong(),
                 );
                 crate::ui_polish::badge(
@@ -350,7 +344,7 @@ impl Crafting {
                         "Ready to craft"
                     },
                     if item.ingredients.is_empty() {
-                        CYAN
+                        GOLD
                     } else {
                         crate::ui_polish::GREEN
                     },
@@ -365,7 +359,7 @@ impl Crafting {
             state
                 .show_header(ui, |ui| {
                     if root {
-                        self.icon(ui, item.icon.as_deref(), 36.);
+                        self.icon(ui, item.icon.as_deref(), crate::ui_polish::ICON_SM);
                     }
                     self.check_item(
                         ui,
@@ -443,7 +437,7 @@ impl Crafting {
                     return;
                 }
                 if let Some(error) = &self.error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    crate::ui_polish::error_label(ui, error);
                 }
             });
             return import;
@@ -476,13 +470,10 @@ impl Crafting {
                     ui.selectable_value(&mut self.categories, false, "All items");
                     ui.selectable_value(&mut self.categories, true, "By category");
                 });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text(
-                            egui::RichText::new("Search items or categories…")
-                                .color(egui::Color32::from_rgb(144, 164, 176)),
-                        )
-                        .desired_width(f32::INFINITY),
+                crate::ui_polish::search_field(
+                    ui,
+                    &mut self.search,
+                    "Search items or categories…",
                 );
                 ui.checkbox(&mut self.selected_only, "Show selected only");
                 ui.checkbox(&mut self.show_legacy, "Show legacy recipes");
@@ -502,7 +493,7 @@ impl Crafting {
                 crate::ui_polish::resizable_section_state(
                     ui, "crafting-items", "Items", 560., 120., true, None, |ui| {
                         if items.is_empty() {
-                            ui.label("No matching items.");
+                            crate::ui_polish::empty_state(ui, "No matching items.");
                         }
                         if self.categories {
                             self.category_tree(ui,&browse.tree,"categories",!query.is_empty());
@@ -521,7 +512,7 @@ impl Crafting {
             self.refresh_stock();
             self.checklist.refresh(&self.catalog,&self.plan);
             let calculation=match self.calculation.get(&self.catalog,&self.plan,&self.stock,self.stock_revision,use_stock) {
-                Ok(value)=>value,Err(error)=>{ui.colored_label(Color32::LIGHT_RED,error);return;}
+                Ok(value)=>value,Err(error)=>{crate::ui_polish::error_label(ui,error);return;}
             };
             let nodes=&calculation.nodes;
             if use_stock{
@@ -640,7 +631,7 @@ mod tests {
         assert_eq!(titanium.batches, 2);
         assert_eq!(titanium.children.iter().map(|n| n.quantity).sum::<u64>(), 2);
         let ctx = egui::Context::default();
-        crate::configure_reading_text(&ctx, 22.0);
+        crate::apply_atlas_theme(&ctx, 22.0);
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

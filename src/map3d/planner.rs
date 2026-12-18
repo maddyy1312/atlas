@@ -2,6 +2,8 @@
 //! owns material resources and a depth buffer independent of terrain.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+/// Viewport water backdrop behind the planner scene.
+const VIEWPORT_FILL: egui::Color32 = egui::Color32::from_rgb(12, 70, 104);
 
 #[derive(Clone)]
 pub(crate) struct Instance {
@@ -232,7 +234,11 @@ impl View {
                 self.camera.set_first_person(first);
             }
             if first {
-                ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text("Speed"));
+                ui.add(
+                    egui::Slider::new(&mut self.speed, 1.0..=40.0)
+                        .text("Speed")
+                        .suffix(" m/s"),
+                );
             }
             ui.menu_button("Keybinds", |ui| {
                 let key = if cfg!(target_os = "macos") {
@@ -245,49 +251,47 @@ impl View {
                 let copy = format!("{key} + C");
                 let paste = format!("{key} + V");
                 let cut = format!("{key} + X");
-                egui::Grid::new("base-planner-keybinds")
-                    .spacing(egui::vec2(18., 7.))
-                    .show(ui, |ui| {
-                        for (key, action) in [
-                            (undo.as_str(), "Undo the last plan change"),
-                            (redo.as_str(), "Redo the last undone change"),
-                            (copy.as_str(), "Copy selected components and their contents"),
-                            (
-                                paste.as_str(),
-                                "Paste components; select a room for interior pieces",
-                            ),
-                            (cut.as_str(), "Cut selected components and their contents"),
-                            ("Left click", "Place a piece; select in Inspect mode"),
-                            ("Right click", "Remove the piece under the cursor"),
-                            (
-                                "Double left click",
-                                "Inspect a piece and manage its interior",
-                            ),
-                            ("R", "Rotate the selected catalog piece"),
-                            ("Up / Down", "Increase / decrease the building layer"),
-                            ("Escape", "Cancel placement and clear selection"),
-                            ("Shift + click", "Add or remove components from selection"),
-                            (
-                                "Delete / Backspace",
-                                "Remove selected components and their contents",
-                            ),
-                            ("Left drag · Orbit", "Rotate the camera around the base"),
-                            ("Right / middle drag · Orbit", "Pan the camera"),
-                            ("Shift + left drag · Orbit", "Pan the camera"),
-                            ("Mouse wheel · Orbit", "Zoom in / out"),
-                            ("Left drag · First person", "Look around"),
-                            (
-                                "W / A / S / D",
-                                "Move the camera forward / left / back / right",
-                            ),
-                            ("Space / C", "Move the camera up / down"),
-                            ("Shift", "Move the camera faster"),
-                        ] {
-                            ui.strong(key);
-                            ui.label(action);
-                            ui.end_row();
-                        }
-                    });
+                crate::ui_polish::stat_grid(ui, "base-planner-keybinds", |ui| {
+                    for (key, action) in [
+                        (undo.as_str(), "Undo the last plan change"),
+                        (redo.as_str(), "Redo the last undone change"),
+                        (copy.as_str(), "Copy selected components and their contents"),
+                        (
+                            paste.as_str(),
+                            "Paste components; select a room for interior pieces",
+                        ),
+                        (cut.as_str(), "Cut selected components and their contents"),
+                        ("Left click", "Place a piece; select in Inspect mode"),
+                        ("Right click", "Remove the piece under the cursor"),
+                        (
+                            "Double left click",
+                            "Inspect a piece and manage its interior",
+                        ),
+                        ("R", "Rotate the selected catalog piece"),
+                        ("Up / Down", "Increase / decrease the building layer"),
+                        ("Escape", "Cancel placement and clear selection"),
+                        ("Shift + click", "Add or remove components from selection"),
+                        (
+                            "Delete / Backspace",
+                            "Remove selected components and their contents",
+                        ),
+                        ("Left drag · Orbit", "Rotate the camera around the base"),
+                        ("Right / middle drag · Orbit", "Pan the camera"),
+                        ("Shift + left drag · Orbit", "Pan the camera"),
+                        ("Mouse wheel · Orbit", "Zoom in / out"),
+                        ("Left drag · First person", "Look around"),
+                        (
+                            "W / A / S / D",
+                            "Move the camera forward / left / back / right",
+                        ),
+                        ("Space / C", "Move the camera up / down"),
+                        ("Shift", "Move the camera faster"),
+                    ] {
+                        ui.strong(key);
+                        ui.label(action);
+                        ui.end_row();
+                    }
+                });
             });
         });
     }
@@ -542,8 +546,7 @@ impl View {
         if !input.rect.is_positive() {
             return;
         }
-        ui.painter()
-            .rect_filled(input.rect, 0., egui::Color32::from_rgb(12, 70, 104));
+        ui.painter().rect_filled(input.rect, 0., VIEWPORT_FILL);
         let Some(gl) = gl else {
             return;
         };
@@ -582,8 +585,8 @@ impl View {
                 input.rect.left_top() + egui::vec2(12., 12.),
                 egui::Align2::LEFT_TOP,
                 "Loading models…",
-                egui::FontId::proportional(15.),
-                egui::Color32::GRAY,
+                crate::ui_polish::diagram_font(ui, 0.83),
+                crate::ui_polish::MUTED,
             );
         }
         if let Some(error) = self.error.as_ref().or_else(|| self.failed.values().next()) {
@@ -591,8 +594,8 @@ impl View {
                 input.rect.left_bottom() + egui::vec2(12., -12.),
                 egui::Align2::LEFT_BOTTOM,
                 error,
-                egui::FontId::proportional(14.),
-                egui::Color32::LIGHT_RED,
+                crate::ui_polish::diagram_font(ui, 0.78),
+                crate::ui_polish::RED,
             );
         }
     }
@@ -1353,7 +1356,13 @@ mod native_tests {
                 color: [1.; 3],
             };
             let mut colors = Vec::new();
-            for tint in [None, Some([1., 0.1, 0.1]), None, Some([0.1, 1., 0.2]), None] {
+            for tint in [
+                None,
+                Some(crate::ui_polish::color_tint(crate::ui_polish::RED)),
+                None,
+                Some(crate::ui_polish::color_tint(crate::ui_polish::GREEN)),
+                None,
+            ] {
                 let mut instances = vec![base.clone()];
                 if let Some(color) = tint {
                     instances.push(Instance {

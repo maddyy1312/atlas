@@ -1,5 +1,9 @@
 //! Pure planning calculations and compact tools using locally imported rules.
 //! Missing rules stay unknown; estimates never become live-save claims.
+use crate::ui_polish::{ACCENT, GOLD, GREEN, MUTED, RED};
+/// Temperature-overlay legend endpoints (data scale, muted).
+const TEMP_COLD: Color32 = Color32::from_rgb(90, 140, 220);
+const TEMP_HOT: Color32 = Color32::from_rgb(232, 130, 90);
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use serde::Deserialize;
 use serde_json::Value;
@@ -242,20 +246,6 @@ pub enum ToolPage {
     Blueprints,
     Fuel,
 }
-const TOOL_ACCENT: Color32 = Color32::from_rgb(65, 211, 223);
-const TOOL_GREEN: Color32 = Color32::from_rgb(91, 220, 155);
-const TOOL_GOLD: Color32 = Color32::from_rgb(248, 197, 95);
-fn tool_card(ui: &mut egui::Ui, title: &str, value: String, color: Color32) {
-    egui::Frame::new()
-        .fill(Color32::from_rgb(6, 35, 48))
-        .corner_radius(6.)
-        .inner_margin(12.)
-        .show(ui, |ui| {
-            ui.set_min_width(135.);
-            ui.weak(title);
-            ui.label(RichText::new(value).size(23.).color(color));
-        });
-}
 /// A compact left-to-right route diagram, with geometric arrows that work with every font.
 fn tool_route(ui: &mut egui::Ui, nodes: &[(String, String)], color: Color32) {
     if nodes.is_empty() {
@@ -273,10 +263,14 @@ fn tool_route(ui: &mut egui::Ui, nodes: &[(String, String)], color: Color32) {
             rect.min + egui::vec2(i as f32 * (cell + gap), 5.),
             egui::vec2(cell, 66.),
         );
-        p.rect_filled(r, 5., Color32::from_rgb(6, 35, 48));
+        p.rect_filled(
+            r,
+            crate::ui_polish::CARD_RADIUS,
+            crate::ui_polish::CARD_FILL,
+        );
         p.rect_stroke(
             r,
-            5.,
+            crate::ui_polish::CARD_RADIUS,
             Stroke::new(1_f32, color.gamma_multiply(0.6)),
             egui::StrokeKind::Inside,
         );
@@ -284,18 +278,17 @@ fn tool_route(ui: &mut egui::Ui, nodes: &[(String, String)], color: Color32) {
             r.center_top() + egui::vec2(0., 18.),
             egui::Align2::CENTER_CENTER,
             title,
-            egui::FontId::proportional(16.),
+            crate::ui_polish::diagram_font(ui, 0.89),
             color,
         );
         let galley = p.layout(
             detail.clone(),
-            egui::FontId::proportional(13.),
-            Color32::from_rgb(143, 171, 186),
+            crate::ui_polish::diagram_font(ui, 0.72),
+            MUTED,
             (cell - 12.).max(1.),
         );
         let pos = r.center_bottom() - egui::vec2(galley.size().x / 2., galley.size().y + 6.);
-        p.with_clip_rect(r.shrink(4.))
-            .galley(pos, galley, Color32::from_rgb(143, 171, 186));
+        p.with_clip_rect(r.shrink(4.)).galley(pos, galley, MUTED);
         if i + 1 < count {
             let start = r.right_center() + egui::vec2(3., 0.);
             p.arrow(start, egui::vec2(gap - 6., 0.), Stroke::new(1.5_f32, color));
@@ -326,8 +319,7 @@ impl Tools {
                 });
             }
             if !reference.ready {
-                ui.spinner();
-                ui.label("Loading planning data…");
+                crate::ui_polish::loading_row(ui, "Loading planning data…");
                 return;
             }
             ui.add_space(10.);
@@ -362,8 +354,8 @@ impl Tools {
         all.sort_by_key(|t| data.name(t).to_lowercase());
         let unlocked = all.iter().filter(|t| data.known(save, t)).count();
         ui.horizontal_wrapped(|ui| {
-            tool_card(ui, "Blueprints", all.len().to_string(), TOOL_ACCENT);
-            tool_card(ui, "Available", unlocked.to_string(), TOOL_GREEN);
+            crate::ui_polish::metric_card(ui, "Blueprints", &all.len().to_string(), ACCENT);
+            crate::ui_polish::metric_card(ui, "Available", &unlocked.to_string(), GREEN);
             if save.is_none() {
                 ui.weak("Load a save for your unlock progress");
             }
@@ -375,11 +367,7 @@ impl Tools {
                 egui::vec2(left, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Search blueprints…")
-                            .desired_width(left),
-                    );
+                    crate::ui_polish::search_field(ui, &mut self.search, "Search blueprints…");
                     ui.add_space(6.);
                     let query = self.search.to_lowercase();
                     egui::ScrollArea::vertical()
@@ -391,7 +379,7 @@ impl Tools {
                             {
                                 let known = data.known(save, tech);
                                 let label = RichText::new(data.name(tech)).color(if known {
-                                    TOOL_GREEN
+                                    GREEN
                                 } else {
                                     ui.visuals().text_color()
                                 });
@@ -419,7 +407,7 @@ impl Tools {
                 let routes = data.blueprints.get(&self.selected);
                 ui.heading(data.name(&self.selected));
                 ui.colored_label(
-                    if known { TOOL_GREEN } else { TOOL_GOLD },
+                    if known { GREEN } else { GOLD },
                     if known {
                         "Available to craft"
                     } else {
@@ -450,11 +438,14 @@ impl Tools {
                                     },
                                 ),
                             ],
-                            TOOL_ACCENT,
+                            ACCENT,
                         );
-                        ui.add(
-                            egui::ProgressBar::new(done as f32 / required as f32)
-                                .text(format!("{done} of {required} scans")),
+                        crate::ui_polish::bar_row(
+                            ui,
+                            None,
+                            Some(done as f32 / required as f32),
+                            &format!("{done} of {required} scans"),
+                            crate::ui_polish::BAR_HEIGHT,
                         );
                         ui.add_space(10.);
                     }
@@ -550,18 +541,23 @@ impl Tools {
                 let items = fuel_required(self.load, self.hours, *energy).unwrap_or(0.);
                 let supply = items * energy;
                 ui.horizontal_wrapped(|ui| {
-                    tool_card(ui, "Fuel needed", format!("{items:.0} items"), TOOL_ACCENT);
-                    tool_card(
+                    crate::ui_polish::metric_card(
+                        ui,
+                        "Fuel needed",
+                        &format!("{items:.0} items"),
+                        ACCENT,
+                    );
+                    crate::ui_polish::metric_card(
                         ui,
                         "Energy required",
-                        format!("{required:.0} power"),
-                        TOOL_GOLD,
+                        &format!("{required:.0} power"),
+                        GOLD,
                     );
-                    tool_card(
+                    crate::ui_polish::metric_card(
                         ui,
                         "Energy remaining",
-                        format!("{:.0} power", (supply - required).max(0.)),
-                        TOOL_GREEN,
+                        &format!("{:.0} power", (supply - required).max(0.)),
+                        GREEN,
                     );
                 });
                 ui.add_space(14.);
@@ -572,55 +568,51 @@ impl Tools {
                         ("Reactors".into(), self.reactors.to_string()),
                         ("Base".into(), format!("{:.2} power/s", self.load)),
                     ],
-                    TOOL_ACCENT,
+                    ACCENT,
                 );
                 ui.add_space(10.);
-                egui::Grid::new("fuel-statistics")
-                    .num_columns(2)
-                    .striped(true)
-                    .spacing([30., 10.])
-                    .show(ui, |ui| {
-                        for (name, value) in [
-                            ("Energy per item", format!("{energy:.0} power")),
-                            ("Duration", format!("{:.1} hours", self.hours)),
-                            (
-                                "One item lasts",
-                                if self.load > 0. {
-                                    format!("{:.1} minutes", energy / self.load / 60.)
-                                } else {
-                                    "No demand".into()
-                                },
-                            ),
-                        ] {
-                            ui.weak(name);
-                            ui.label(value);
-                            ui.end_row();
-                        }
-                    });
+                crate::ui_polish::stat_grid(ui, "fuel-statistics", |ui| {
+                    for (name, value) in [
+                        ("Energy per item", format!("{energy:.0} power")),
+                        ("Duration", format!("{:.1} hours", self.hours)),
+                        (
+                            "One item lasts",
+                            if self.load > 0. {
+                                format!("{:.1} minutes", energy / self.load / 60.)
+                            } else {
+                                "No demand".into()
+                            },
+                        ),
+                    ] {
+                        ui.weak(name);
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
                 if let Some(Some(rate)) = data.reactor_rates.get(&self.fuel_kind) {
                     let max = rate * self.reactors as f64;
                     ui.add_space(12.);
                     ui.colored_label(
-                        if self.load > max {
-                            Color32::LIGHT_RED
-                        } else {
-                            TOOL_GREEN
-                        },
+                        if self.load > max { RED } else { GREEN },
                         format!("Generation capacity: {max:.2} power/s"),
                     );
-                    ui.add(
-                        egui::ProgressBar::new(if max > 0. {
+                    crate::ui_polish::bar_row_fill(
+                        ui,
+                        None,
+                        Some(if max > 0. {
                             (self.load / max).clamp(0., 1.) as f32
                         } else {
                             1.
-                        })
-                        .text(format!(
+                        }),
+                        &format!(
                             "{:.0}% load",
                             if max > 0. { self.load / max * 100. } else { 0. }
-                        )),
+                        ),
+                        crate::ui_polish::BAR_HEIGHT,
+                        Some(if self.load > max { RED } else { GREEN }),
                     );
                     if self.load > max {
-                        ui.colored_label(Color32::LIGHT_RED, "Add reactors or reduce power use");
+                        ui.colored_label(RED, "Add reactors or reduce power use");
                     }
                 }
                 ui.add_space(10.);
@@ -643,11 +635,11 @@ fn blueprint_ui(
     }
     let known = data.known(save, tech);
     egui::CollapsingHeader::new(RichText::new(data.name(tech)).color(if known {
-        Color32::LIGHT_GREEN
+        GREEN
     } else if save.is_some() {
-        Color32::LIGHT_RED
+        RED
     } else {
-        Color32::WHITE
+        crate::ui_polish::TEXT
     }))
     .id_salt(("unlock", tech))
     .default_open(true)
@@ -711,7 +703,10 @@ fn blueprint_ui(
                 }
             }
         } else {
-            ui.weak("No unlock route was present in the imported tables.");
+            crate::ui_polish::empty_state(
+                ui,
+                "No unlock route was present in the imported tables.",
+            );
         }
     });
     seen.remove(tech);
@@ -810,19 +805,18 @@ impl MapTools {
        |tech| data.name(tech).to_owned(),
        &self.target_search,
    );
-   egui::ComboBox::from_id_salt("scanner-target")
-       .width(ui.available_width())
-       .selected_text(if self.target.is_empty() {
-           "Select resource / object"
-       } else {
-           data.name(&self.target)
-       })
-       .show_ui(ui, |ui| {
-           let search = ui.add(
-               egui::TextEdit::singleline(&mut self.target_search)
-                   .hint_text("Search…")
-                   .desired_width(240.),
-           );
+   let selected_target = if self.target.is_empty() {
+       "Select resource / object".to_owned()
+   } else {
+       data.name(&self.target).to_owned()
+   };
+   crate::ui_polish::combo_box(
+       ui,
+       "scanner-target",
+       selected_target,
+       |ui| {
+           let search =
+               crate::ui_polish::search_field(ui, &mut self.target_search, "Search…");
            if search.changed() {
                // Keep the popup open while typing.
                ui.ctx().request_repaint();
@@ -848,7 +842,7 @@ impl MapTools {
                        }
                    }
                    if targets.is_empty() {
-                       ui.weak("No matches.");
+                       crate::ui_polish::empty_state(ui, "No matches.");
                    }
                });
        });
@@ -859,8 +853,8 @@ impl MapTools {
     scanner.range=scanner.range.min(capacity);
     ui.horizontal(|ui|{ui.label(format!("Scanner {}",i+1));if ui.small_button("Remove").clicked(){remove=Some(i);}});
     ui.horizontal(|ui|{for axis in 0..3{ui.label(["X","Y","Z"][axis]);self.dirty|=ui.add(egui::DragValue::new(&mut scanner.position[axis]).speed(1.)).changed();}});
-    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades"), 14).changed();
-    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades"), 14).changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
+    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades"), "Range upgrades", "100").changed();
+    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades"), "Speed upgrades", "100").changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
     if let Some((range,seconds))=data.scan_rules(scanner.range,scanner.speed){ui.weak(format!("{range:.0} m range · {seconds:.0}s scan interval"));}
    });}
    if let Some(i)=remove{self.scanners.remove(i);self.dirty=true;}
@@ -870,11 +864,11 @@ impl MapTools {
         egui::CollapsingHeader::new("Temperature").show(ui,|ui|{
    ui.checkbox(&mut self.temperature,"Temperature overlay")
        .on_hover_text("Estimated water temperature at this layer's terrain height. Local heat sources and Perlin variation are excluded.");
-   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.hour,0.0..=24.).text("Time of day"), 11);
-   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.opacity,0.1..=0.9).text("Opacity"), 7);
+   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.hour,0.0..=24.).text("Time of day"), "Time of day", "24.00");
+   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.opacity,0.1..=0.9).text("Opacity"), "Opacity", "0.90");
    if let Some(a)=data.temperature["noise_amplitude"].as_f64(){ui.weak(format!("±{:.1}°C local variation",a/2.));}
    if data.temperature["depth"].as_array().is_none_or(|v|v.is_empty()){ui.weak("Environment curves unavailable: showing biome baseline temperature.");}
-   ui.horizontal(|ui|{ui.colored_label(Color32::from_rgb(35,95,230),"Cold");ui.label("0°C → 100°C");ui.colored_label(Color32::from_rgb(255,65,20),"Hot");});
+   ui.horizontal(|ui|{ui.colored_label(TEMP_COLD,"Cold");ui.label("0°C → 100°C");ui.colored_label(TEMP_HOT,"Hot");});
   });
     }
     #[allow(clippy::too_many_arguments)] // render entry point mirroring caller state
@@ -1024,13 +1018,9 @@ impl MapTools {
                 painter.circle_filled(
                     center,
                     r * scale,
-                    Color32::from_rgba_unmultiplied(50, 200, 230, 18),
+                    Color32::from_rgba_unmultiplied(65, 211, 223, 18),
                 );
-                painter.circle_stroke(
-                    center,
-                    r * scale,
-                    Stroke::new(1.5_f32, Color32::from_rgb(70, 210, 230)),
-                );
+                painter.circle_stroke(center, r * scale, Stroke::new(1.5_f32, ACCENT));
                 painter.circle_filled(center, 4., Color32::WHITE);
             }
         }
@@ -1038,11 +1028,7 @@ impl MapTools {
             painter.circle_filled(
                 screen(p[0], p[2]),
                 if *slot { 1.5 } else { 2.5 },
-                if *slot {
-                    Color32::LIGHT_YELLOW
-                } else {
-                    Color32::LIGHT_GREEN
-                },
+                if *slot { GOLD } else { GREEN },
             );
         }
     }
@@ -1136,18 +1122,18 @@ impl PowerSimulation {
         egui::CollapsingHeader::new("Day/night power simulation").show(ui,|ui|{
    let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import Planning rules in Import data.");return};
    let (Some(rise),Some(set))=(data.day["sunrise"].as_f64(),data.day["sunset"].as_f64()) else{ui.weak("Day/night timing unavailable.");return};
-   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"), 15);crate::ui_polish::slider(ui, egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"), 10);crate::ui_polish::slider(ui, egui::Slider::new(&mut self.days,1..=10).text("Game days"), 9);
+   crate::ui_polish::slider(ui, egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"), "Starting charge", "1.00");crate::ui_polish::slider(ui, egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"), "Start time", "24.00");crate::ui_polish::slider(ui, egui::Slider::new(&mut self.days,1..=10).text("Game days"), "Game days", "10");
    ui.weak("Estimate only.").on_hover_text("Smooth sunrise-to-sunset solar profile, constant loads, fuelled reactors; each disconnected base separately. Weather, lighting and charging order may change results.");
    for (name,dark,light) in networks{
     ui.strong(name);
     let result=forecast(dark.production,(light.production-dark.production).max(0.),dark.consumption,light.capacity,self.initial,self.start/24.,self.days,seconds as f32,rise as f32,set as f32);
     let max=light.capacity.max(1.);let (rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),90.),egui::Sense::hover());let painter=ui.painter_at(rect);
-    painter.rect_filled(rect,3.,Color32::from_rgb(4,24,34));
+    painter.rect_filled(rect,crate::ui_polish::BAR_RADIUS,crate::ui_polish::TEXT_EDIT_FILL);
     let points:Vec<_>=result.stored.iter().enumerate().map(|(i,v)|Pos2::new(rect.left()+rect.width()*i as f32/(result.stored.len()-1).max(1) as f32,rect.bottom()-rect.height()*(v/max))).collect();
-    painter.add(egui::Shape::line(points,Stroke::new(1.5_f32,Color32::from_rgb(60,215,230))));
+    painter.add(egui::Shape::line(points,Stroke::new(1.5_f32,ACCENT)));
     ui.label(format!("Stored: {:.0} → {:.0} / {:.0} power",result.stored[0],result.stored.last().unwrap_or(&0.),light.capacity));
-    if let Some(t)=result.first_empty{ui.colored_label(Color32::LIGHT_RED,format!("Insufficient power after {:.1} minutes of unpaused play · {:.0} unmet power",t/60.,result.unmet));}else{ui.colored_label(Color32::LIGHT_GREEN,"No power shortage in this forecast");}
-    if !dark.unknown.is_empty()||!light.unknown.is_empty(){ui.colored_label(Color32::LIGHT_YELLOW,"Incomplete: some components have missing power rules.");}
+    if let Some(t)=result.first_empty{ui.colored_label(RED,format!("Insufficient power after {:.1} minutes of unpaused play · {:.0} unmet power",t/60.,result.unmet));}else{ui.colored_label(GREEN,"No power shortage in this forecast");}
+    if !dark.unknown.is_empty()||!light.unknown.is_empty(){ui.colored_label(GOLD,"Incomplete: some components have missing power rules.");}
    }
   });
     }

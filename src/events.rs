@@ -174,13 +174,10 @@ impl Events {
                         "Refresh events…"
                     })
                     .clicked();
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text(
-                            egui::RichText::new("Search events, messages or triggers…")
-                                .color(egui::Color32::from_rgb(144, 164, 176)),
-                        )
-                        .desired_width(f32::INFINITY),
+                crate::ui_polish::search_field(
+                    ui,
+                    &mut self.search,
+                    "Search events, messages or triggers…",
                 );
                 ui.horizontal(|ui| {
                     if ui.small_button("Expand all").clicked() {
@@ -194,7 +191,7 @@ impl Events {
                 crate::ui_polish::bounded_list_scroll(ui, "events_list_scroll", None, |ui| {
                     // Bottom padding is added after the categories below.
                     if groups.is_empty() {
-                        ui.label("No matching events.");
+                        crate::ui_polish::empty_state(ui, "No matching events.");
                     }
                     for (category, indices) in &groups {
                         let open = !self.closed.contains(category);
@@ -369,7 +366,7 @@ impl Events {
                             }
                             if let Some(delay) = event.delay_seconds {
                                 ui.label(format!("Delay: {}", duration(delay)));
-                                ui.add_space(8.0);
+                                ui.add_space(crate::ui_polish::SPACE_SM);
                             }
                             if !event.effects.is_empty() {
                                 crate::ui_polish::card(ui, |ui| {
@@ -462,13 +459,13 @@ fn event_row(
 fn event_badge(save: &serde_json::Value, id: &str) -> (String, egui::Color32) {
     let status = crate::saves::event_status(save, id);
     let (label, color) = match status {
-        "Played" => ("Played", egui::Color32::LIGHT_GREEN),
-        "Recorded in PDA" => ("PDA", egui::Color32::LIGHT_GREEN),
-        "Goal completed" => ("Complete", egui::Color32::LIGHT_GREEN),
-        "Queued on radio" => ("Queued", egui::Color32::YELLOW),
-        "Scheduled" => ("Scheduled", egui::Color32::YELLOW),
-        "Not tracked" => ("Unknown", egui::Color32::GRAY),
-        _ => ("Not recorded", egui::Color32::LIGHT_RED),
+        "Played" => ("Played", crate::ui_polish::GREEN),
+        "Recorded in PDA" => ("PDA", crate::ui_polish::GREEN),
+        "Goal completed" => ("Complete", crate::ui_polish::GREEN),
+        "Queued on radio" => ("Queued", crate::ui_polish::GOLD),
+        "Scheduled" => ("Scheduled", crate::ui_polish::GOLD),
+        "Not tracked" => ("Unknown", crate::ui_polish::MUTED),
+        _ => ("Not recorded", crate::ui_polish::RED),
     };
     let text = crate::saves::scheduled_remaining(save, id)
         .map(|seconds| {
@@ -807,7 +804,7 @@ mod tests {
             .position(|e| e.id == "world:aurora-explosion");
         assert!(app.selected.is_some());
         let ctx = egui::Context::default();
-        crate::configure_reading_text(&ctx, 22.0);
+        crate::apply_atlas_theme(&ctx, 22.0);
         let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

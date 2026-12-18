@@ -185,7 +185,7 @@ impl DistributionApp {
     }
     pub(crate) fn from_context(ctx: &egui::Context) -> Self {
         game_profile::activate(game_profile::active());
-        apply_atlas_theme(ctx);
+        apply_atlas_theme(ctx, 18.0);
         let preferences = std::fs::read(game_profile::state_dir().join("preferences.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -202,7 +202,7 @@ impl DistributionApp {
             .clamp(0.5, 3.0) as f32;
         let unfinished: Unfinished =
             serde_json::from_value(preferences["unfinished"].clone()).unwrap_or_default();
-        configure_reading_text(ctx, text_size);
+        apply_atlas_theme(ctx, text_size);
         let data = storage::data_dir();
         // Read and parse the manifest once, with a size cap; it is small
         // metadata, never a dataset.
@@ -559,7 +559,7 @@ impl DistributionApp {
                         }
                     });
                 if let Some(error) = &self.map_error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    crate::ui_polish::error_label(ui, error);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Manage map imports").clicked() {
@@ -635,32 +635,37 @@ impl DistributionApp {
                     }
                 },
             );
-            ui.add_space(12.0);
+            ui.add_space(crate::ui_polish::SPACE_MD);
             restart = self.storage.ui(ui, busy);
-            ui.add_space(16.0);
+            ui.add_space(crate::ui_polish::SPACE_LG);
             ui.strong("Appearance");
-            ui.add(
+            crate::ui_polish::slider(
+                ui,
                 egui::Slider::new(&mut self.marker_scale, 0.5..=3.0)
                     .text("Map marker size")
                     .suffix("×"),
+                "Map marker size",
+                "3.00×",
             );
-            if ui
-                .add(
-                    egui::Slider::new(&mut self.text_size, 14.0..=26.0)
-                        .step_by(1.0)
-                        .text("Text size"),
-                )
-                .changed()
+            if crate::ui_polish::slider(
+                ui,
+                egui::Slider::new(&mut self.text_size, 14.0..=26.0)
+                    .step_by(1.0)
+                    .text("Text size"),
+                "Text size",
+                "26",
+            )
+            .changed()
             {
-                configure_reading_text(ctx, self.text_size);
+                apply_atlas_theme(ctx, self.text_size);
             }
-            ui.add_space(16.0);
+            ui.add_space(crate::ui_polish::SPACE_LG);
             ui.strong("Object information");
             ui.checkbox(&mut self.display.tech_name, "Show TechType Name");
             ui.checkbox(&mut self.display.tech_id, "Show TechType ID");
             ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
             ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
-            ui.add_space(16.0);
+            ui.add_space(crate::ui_polish::SPACE_LG);
             crate::ui_polish::resizable_section_state(
                 ui, "settings-about", "About and licenses", 140., 60., false, None, |ui| {
                 ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
@@ -758,7 +763,7 @@ impl eframe::App for DistributionApp {
         // light style, leaving bright panels and black text mixed with
         // Atlas's dark blue panels.
         if ctx.theme() != egui::Theme::Dark {
-            apply_atlas_theme(ctx);
+            apply_atlas_theme(ctx, self.text_size);
         }
         #[cfg(all(debug_assertions, feature = "game-data-tests"))]
         if let Some(path) = std::env::var_os("ATLAS_REVIEW_STATE") {
@@ -841,7 +846,7 @@ impl eframe::App for DistributionApp {
                 self.settings(ctx);
             } else {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    crate::ui_polish::error_label(ui, error);
                     if ui.button("Choose another data folder").clicked() {
                         self.screen = AppScreen::Settings;
                     }
@@ -1101,42 +1106,74 @@ impl eframe::App for DistributionApp {
         persistence::report_errors();
     }
 }
-/// The one Atlas colour scheme: egui's dark visuals with the deep-blue
-/// panel fill and pale text used across every screen.
+/// The one Atlas colour scheme, built entirely from `ui_polish`
+/// tokens: deep-blue panels, pale text, and every surface egui would
+/// otherwise leave at its grey dark defaults (windows, popups, text
+/// edits, selection, widget states, hyperlinks, striped rows) in the
+/// same palette, so dialogs and menus match the panels behind them.
 pub(crate) fn atlas_visuals() -> egui::Visuals {
+    use crate::ui_polish as ui;
+    let widget =
+        |fill: Color32, stroke: Color32, fg: Color32, expansion: f32| egui::style::WidgetVisuals {
+            bg_fill: fill,
+            weak_bg_fill: fill,
+            bg_stroke: egui::Stroke::new(1_f32, stroke),
+            corner_radius: egui::CornerRadius::same(ui::CONTROL_RADIUS),
+            fg_stroke: egui::Stroke::new(1_f32, fg),
+            expansion,
+        };
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(9, 28, 43);
+    visuals.dark_mode = true;
     visuals.override_text_color = None;
-    visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
-    visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
-    visuals.weak_text_alpha = 0.8;
+    visuals.weak_text_color = Some(ui::MUTED);
+    // Ignored while weak_text_color is set; kept explicit so removing
+    // the colour could not silently change weak-text contrast.
+    visuals.weak_text_alpha = 1.0;
+    visuals.widgets.noninteractive = widget(ui::PANEL_FILL, ui::SEPARATOR, ui::TEXT, 0.);
+    visuals.widgets.inactive = widget(ui::WIDGET_FILL, ui::WIDGET_STROKE, ui::TEXT, 0.);
+    visuals.widgets.hovered = widget(ui::WIDGET_HOVER_FILL, ui::WIDGET_HOVER_STROKE, ui::TEXT, 1.);
+    visuals.widgets.active = widget(ui::WIDGET_ACTIVE_FILL, ui::ACCENT, ui::TEXT, 1.);
+    visuals.widgets.open = widget(ui::WIDGET_HOVER_FILL, ui::WIDGET_STROKE, ui::TEXT, 0.);
+    // Selection matches the framed selectable rows (SELECTED_FILL).
+    visuals.selection.bg_fill = ui::SELECTED_FILL;
+    visuals.selection.stroke = egui::Stroke::new(1_f32, ui::TEXT);
+    visuals.hyperlink_color = ui::ACCENT;
+    visuals.faint_bg_color = ui::FAINT_FILL;
+    visuals.extreme_bg_color = ui::TEXT_EDIT_FILL;
+    visuals.text_edit_bg_color = Some(ui::TEXT_EDIT_FILL);
+    visuals.code_bg_color = ui::TEXT_EDIT_FILL;
+    visuals.warn_fg_color = ui::GOLD;
+    visuals.error_fg_color = ui::RED;
+    visuals.window_fill = ui::WINDOW_FILL;
+    visuals.window_stroke = egui::Stroke::new(1_f32, ui::CARD_STROKE);
+    visuals.window_corner_radius = egui::CornerRadius::same(ui::WINDOW_RADIUS);
+    visuals.menu_corner_radius = egui::CornerRadius::same(ui::MENU_RADIUS);
+    visuals.panel_fill = ui::PANEL_FILL;
+    visuals.text_cursor.stroke = egui::Stroke::new(2_f32, ui::ACCENT);
+    visuals.slider_trailing_fill = true;
     // No indent guide lines under collapsing headers, anywhere.
     visuals.indent_has_left_vline = false;
     visuals
 }
-/// Pin the Atlas scheme regardless of the OS appearance. The theme
-/// preference is forced to dark (not `System`), and both style slots get
-/// the Atlas visuals so no path can surface egui's light palette.
-pub(crate) fn apply_atlas_theme(ctx: &egui::Context) {
+/// Pin the Atlas scheme regardless of the OS appearance, and set the
+/// shared text scale and base spacing. The theme preference is forced
+/// to dark (not `System`), and both style slots get the full Atlas
+/// theme so no path can surface egui's light palette or grey defaults.
+/// Base item spacing lives here, so the whole app has one density
+/// from startup instead of changing when map data loads.
+pub(crate) fn apply_atlas_theme(ctx: &egui::Context, text_size: f32) {
     ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| style.visuals = atlas_visuals());
-}
-// Centralize font sizes and secondary text contrast so tabs share the same preferences.
-pub(crate) fn configure_reading_text(ctx: &egui::Context, size: f32) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.style_mut(|style| {
-        style.visuals.override_text_color = None;
-        style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(220, 232, 239);
-        style.visuals.weak_text_color = Some(Color32::from_rgb(144, 164, 176));
-        style.visuals.weak_text_alpha = 0.8;
-        // No indent guide lines under collapsing headers, anywhere.
-        style.visuals.indent_has_left_vline = false;
+    ctx.all_styles_mut(|style| {
+        style.visuals = atlas_visuals();
+        style.spacing.item_spacing = crate::ui_polish::ITEM_SPACING;
+        style.spacing.slider_width = crate::ui_polish::SLIDER_WIDTH;
+        style.spacing.combo_width = crate::ui_polish::COMBO_WIDTH;
         for (kind, points) in [
-            (egui::TextStyle::Body, size),
-            (egui::TextStyle::Button, size),
-            (egui::TextStyle::Small, size - 2.0),
-            (egui::TextStyle::Heading, size + 8.0),
-            (egui::TextStyle::Monospace, size - 1.0),
+            (egui::TextStyle::Body, text_size),
+            (egui::TextStyle::Button, text_size),
+            (egui::TextStyle::Small, text_size - 2.0),
+            (egui::TextStyle::Heading, text_size + 8.0),
+            (egui::TextStyle::Monospace, text_size - 1.0),
         ] {
             if let Some(font) = style.text_styles.get_mut(&kind) {
                 font.size = points;
@@ -1159,28 +1196,60 @@ mod game_parity_tests {
         ctx.set_theme(egui::ThemePreference::System);
         let _ = ctx.run(light_input(), |_| {});
         assert_eq!(ctx.theme(), egui::Theme::Light);
-        apply_atlas_theme(&ctx);
+        apply_atlas_theme(&ctx, 18.0);
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         // Even if something flips the preference back, both style slots
         // carry the Atlas palette, never egui's light one.
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             let visuals = &ctx.style_of(theme).visuals;
             assert!(visuals.dark_mode);
-            assert_eq!(visuals.panel_fill, Color32::from_rgb(9, 28, 43));
+            // Full theme from tokens, not egui's grey defaults:
+            // windows/popups, text edits, selection, widgets, links.
+            assert_eq!(visuals.panel_fill, crate::ui_polish::PANEL_FILL);
+            assert_eq!(visuals.window_fill, crate::ui_polish::WINDOW_FILL);
+            assert_eq!(
+                visuals.text_edit_bg_color,
+                Some(crate::ui_polish::TEXT_EDIT_FILL)
+            );
+            assert_eq!(visuals.extreme_bg_color, crate::ui_polish::TEXT_EDIT_FILL);
+            assert_eq!(visuals.selection.bg_fill, crate::ui_polish::SELECTED_FILL);
+            assert_eq!(visuals.hyperlink_color, crate::ui_polish::ACCENT);
+            assert_eq!(visuals.faint_bg_color, crate::ui_polish::FAINT_FILL);
+            assert_eq!(visuals.weak_text_color, Some(crate::ui_polish::MUTED));
+            assert_eq!(visuals.error_fg_color, crate::ui_polish::RED);
+            assert_eq!(visuals.warn_fg_color, crate::ui_polish::GOLD);
             assert_eq!(
                 visuals.widgets.noninteractive.fg_stroke.color,
-                Color32::from_rgb(220, 232, 239)
+                crate::ui_polish::TEXT
+            );
+            assert_eq!(
+                visuals.widgets.inactive.bg_fill,
+                crate::ui_polish::WIDGET_FILL
+            );
+            assert_eq!(
+                visuals.widgets.hovered.bg_fill,
+                crate::ui_polish::WIDGET_HOVER_FILL
+            );
+            assert_eq!(
+                visuals.widgets.active.bg_fill,
+                crate::ui_polish::WIDGET_ACTIVE_FILL
+            );
+            // Base spacing comes from the theme in both style slots,
+            // so density cannot depend on map data loading.
+            assert_eq!(
+                ctx.style_of(theme).spacing.item_spacing,
+                crate::ui_polish::ITEM_SPACING
             );
         }
         // A later system appearance change cannot resurface light mode.
         let _ = ctx.run(light_input(), |_| {});
         assert_eq!(ctx.theme(), egui::Theme::Dark);
-        assert_eq!(ctx.style().visuals.panel_fill, Color32::from_rgb(9, 28, 43));
+        assert_eq!(ctx.style().visuals.panel_fill, crate::ui_polish::PANEL_FILL);
     }
     #[test]
     fn collapsing_headers_have_no_indent_guide_line() {
         let ctx = egui::Context::default();
-        configure_reading_text(&ctx, 18.0);
+        apply_atlas_theme(&ctx, 18.0);
         assert!(!ctx.style().visuals.indent_has_left_vline);
     }
     #[test]

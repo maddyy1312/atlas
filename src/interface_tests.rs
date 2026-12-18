@@ -332,7 +332,7 @@ fn top_tabs_switch_screens_and_preserve_map_state() {
         storage: Default::default(),
         game_icons: Default::default(),
     };
-    configure_reading_text(&ctx, 22.0);
+    apply_atlas_theme(&ctx, 22.0);
     app.show_setup = true;
     let mut render = |events| {
         let output = ctx.run(

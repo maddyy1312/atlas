@@ -184,10 +184,13 @@ impl Dashboard {
                 ("Remaining", (total - done).to_string()),
             ],
         );
-        ui.add(
-            egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                .fill(ACCENT)
-                .text(format!("{done} / {total}")),
+        crate::ui_polish::bar_row_fill(
+            ui,
+            None,
+            Some(done as f32 / total.max(1) as f32),
+            &format!("{done} / {total}"),
+            crate::ui_polish::BAR_HEIGHT,
+            Some(ACCENT),
         );
         ui.horizontal(|ui|{ui.checkbox(&mut self.only_missing,"Show remaining only");if group=="Data boxes"{ui.weak("Visited checkmarks are manual; an unlocked blueprint does not prove a particular box was opened.");}});
         self.search(ui, "Search progress…");

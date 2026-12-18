@@ -1,7 +1,42 @@
 //! Map state, saved-object indexes and inspection.
 use super::*;
 mod interaction;
-pub(crate) const GOLD: Color32 = Color32::from_rgb(255, 193, 87);
+/// Muted map-category palette. These are categorical data colours
+/// (one hue per object kind, also used as legend label colours), so
+/// they are exempt from the chrome palette — but desaturated toward
+/// it, keeping hues distinguishable without the rainbow saturation
+/// the category list used to have. Lifepod and Landmark, formerly
+/// the same pink, are now rose vs magenta.
+pub(crate) mod map_category {
+    use eframe::egui::Color32;
+    pub(crate) const GEYSER: Color32 = Color32::from_rgb(104, 176, 222);
+    pub(crate) const THERMAL_VENT: Color32 = Color32::from_rgb(220, 146, 102);
+    pub(crate) const PDA: Color32 = Color32::from_rgb(150, 196, 228);
+    pub(crate) const DATA_BOX: Color32 = Color32::from_rgb(238, 215, 154);
+    pub(crate) const TIME_CAPSULE: Color32 = Color32::from_rgb(155, 224, 216);
+    pub(crate) const EGGS: Color32 = Color32::from_rgb(240, 214, 191);
+    pub(crate) const TABLETS: Color32 = Color32::from_rgb(196, 178, 226);
+    pub(crate) const PRECURSOR: Color32 = Color32::from_rgb(135, 231, 193);
+    pub(crate) const TERRAIN: Color32 = Color32::from_rgb(150, 168, 176);
+    pub(crate) const EQUIPMENT: Color32 = Color32::from_rgb(138, 164, 224);
+    pub(crate) const FOOD: Color32 = Color32::from_rgb(221, 201, 160);
+    pub(crate) const FAUNA: Color32 = Color32::from_rgb(224, 146, 130);
+    pub(crate) const FLORA: Color32 = Color32::from_rgb(135, 213, 155);
+    pub(crate) const MATERIAL: Color32 = Color32::from_rgb(110, 208, 214);
+    pub(crate) const OUTCROP: Color32 = Color32::from_rgb(236, 202, 120);
+    pub(crate) const FRAGMENT: Color32 = Color32::from_rgb(172, 138, 218);
+    pub(crate) const BASE: Color32 = crate::ui_polish::TEXT;
+    pub(crate) const LIFEPOD: Color32 = Color32::from_rgb(218, 122, 158);
+    pub(crate) const LARGE_WRECK: Color32 = Color32::from_rgb(222, 178, 128);
+    pub(crate) const WRECK: Color32 = Color32::from_rgb(196, 138, 104);
+    pub(crate) const LANDMARK: Color32 = Color32::from_rgb(198, 118, 196);
+    pub(crate) const OTHER: Color32 = crate::ui_polish::MUTED;
+}
+/// Non-category map marker colours, named for what they encode.
+pub(crate) const MAP_SLOT: Color32 = Color32::from_rgb(130, 180, 224);
+pub(crate) const MAP_VISITED: Color32 = Color32::from_rgb(140, 155, 165);
+pub(crate) const MAP_CRATER: Color32 = Color32::from_rgb(170, 185, 195);
+pub(crate) const MAP_GRID: Color32 = Color32::from_rgb(70, 90, 100);
 #[derive(Clone, Copy)]
 pub(crate) enum Pick {
     Object(usize),
@@ -202,29 +237,30 @@ pub(crate) fn color(i: usize) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 pub(crate) fn kind_color(k: Kind) -> Color32 {
+    use map_category as c;
     match k {
-        Kind::Geyser => Color32::from_rgb(90, 200, 255),
-        Kind::ThermalVent => Color32::from_rgb(255, 140, 70),
-        Kind::PDA => Color32::from_rgb(120, 200, 255),
-        Kind::DataBox => Color32::from_rgb(255, 215, 110),
-        Kind::TimeCapsule => Color32::from_rgb(120, 240, 225),
-        Kind::Eggs => Color32::from_rgb(255, 210, 170),
-        Kind::Tablets => Color32::from_rgb(195, 160, 255),
-        Kind::Precursor => Color32::from_rgb(90, 255, 190),
-        Kind::Terrain => Color32::from_rgb(150, 170, 180),
-        Kind::Equipment => Color32::from_rgb(130, 175, 255),
-        Kind::Food => Color32::from_rgb(235, 200, 130),
-        Kind::Fauna => Color32::from_rgb(255, 140, 95),
-        Kind::Flora => Color32::from_rgb(100, 235, 135),
-        Kind::Material => Color32::from_rgb(80, 220, 255),
-        Kind::Outcrop => Color32::from_rgb(255, 205, 80),
-        Kind::Fragment => Color32::from_rgb(195, 140, 255),
-        Kind::Base => Color32::from_rgb(245, 245, 245),
-        Kind::Lifepod => Color32::from_rgb(255, 100, 170),
-        Kind::LargeWreck => Color32::from_rgb(255, 180, 90),
-        Kind::Wreck => Color32::from_rgb(240, 140, 85),
-        Kind::Landmark => Color32::from_rgb(255, 100, 170),
-        Kind::Other => Color32::from_rgb(190, 205, 215),
+        Kind::Geyser => c::GEYSER,
+        Kind::ThermalVent => c::THERMAL_VENT,
+        Kind::PDA => c::PDA,
+        Kind::DataBox => c::DATA_BOX,
+        Kind::TimeCapsule => c::TIME_CAPSULE,
+        Kind::Eggs => c::EGGS,
+        Kind::Tablets => c::TABLETS,
+        Kind::Precursor => c::PRECURSOR,
+        Kind::Terrain => c::TERRAIN,
+        Kind::Equipment => c::EQUIPMENT,
+        Kind::Food => c::FOOD,
+        Kind::Fauna => c::FAUNA,
+        Kind::Flora => c::FLORA,
+        Kind::Material => c::MATERIAL,
+        Kind::Outcrop => c::OUTCROP,
+        Kind::Fragment => c::FRAGMENT,
+        Kind::Base => c::BASE,
+        Kind::Lifepod => c::LIFEPOD,
+        Kind::LargeWreck => c::LARGE_WRECK,
+        Kind::Wreck => c::WRECK,
+        Kind::Landmark => c::LANDMARK,
+        Kind::Other => c::OTHER,
     }
 }
 pub(crate) fn landmark(e: &Entity) -> bool {
@@ -290,7 +326,11 @@ pub(crate) fn right_check(
             egui::Align2::LEFT_CENTER,
             label,
             egui::TextStyle::Body.resolve(ui.style()),
-            if inspected { GOLD } else { color },
+            if inspected {
+                crate::ui_polish::GOLD
+            } else {
+                color
+            },
         );
         label_response.clone().on_hover_text(label);
         let checkbox = ui.checkbox(checked, "");
@@ -332,8 +372,10 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
 
 impl Atlas {
     pub(crate) fn from_context(ctx: &egui::Context) -> Self {
-        crate::app::apply_atlas_theme(ctx);
-        ctx.style_mut(|style| style.spacing.item_spacing = Vec2::new(8.0, 6.0));
+        // Theme (including base item spacing) is applied by the app;
+        // loading map data must not change the app's density.
+        let text_size = ctx.style().text_styles[&egui::TextStyle::Body].size;
+        crate::app::apply_atlas_theme(ctx, text_size);
         let meta: Metadata =
             serde_json::from_str(assets::text("metadata.json")).expect("Validated game metadata");
         let objects = placements(assets::bytes("objects.bin")).unwrap();
@@ -371,7 +413,7 @@ impl Atlas {
             .map(|i| mask.get(i).copied().unwrap_or(0))
             .map(|b| {
                 if b > 0 {
-                    Color32::from_rgba_unmultiplied(255, 100, 170, 145)
+                    Color32::from_rgba_unmultiplied(218, 122, 158, 145)
                 } else {
                     Color32::TRANSPARENT
                 }
@@ -967,7 +1009,7 @@ impl Atlas {
                 .flat_map(|y| {
                     (0..self.meta.width).map(move |x| {
                         if map.regions[y * self.meta.width + x] as usize == selected {
-                            Color32::from_rgba_unmultiplied(255, 240, 150, alpha)
+                            Color32::from_rgba_unmultiplied(248, 226, 160, alpha)
                         } else {
                             Color32::TRANSPARENT
                         }
@@ -1032,7 +1074,7 @@ impl Atlas {
                 row.slots
             ),
             &mut enabled,
-            Color32::LIGHT_GRAY,
+            crate::ui_polish::MUTED,
             self.inspect_entity.is_some_and(|i| row.ids.contains(&i)),
         );
         if clicked || changed {
@@ -1250,9 +1292,7 @@ impl Atlas {
                     .unwrap_or_else(|| vec![i]);
                 let mut chosen = i;
                 if variants.len() > 1 {
-                    egui::ComboBox::from_id_salt("prefab_variant")
-                        .selected_text("Prefab variant")
-                        .show_ui(ui, |ui| {
+                    crate::ui_polish::combo_box(ui, "prefab_variant", "Prefab variant", |ui| {
                             for (number,id) in variants.iter().enumerate() {
                                 ui.selectable_value(
                                     &mut chosen,
@@ -1285,13 +1325,13 @@ impl Atlas {
                     }
                 }
                 if properties.is_empty() {
-                    ui.weak("No additional extracted properties");
+                    crate::ui_polish::empty_state(ui, "No additional extracted properties");
                 }
-                egui::Grid::new("tech_properties")
-                    .num_columns(2)
-                    .max_col_width(ui.available_width() * 0.47)
-                    .striped(true)
-                    .show(ui, |ui| {
+                crate::ui_polish::stat_grid_capped(
+                    ui,
+                    "tech_properties",
+                    ui.available_width() * 0.47,
+                    |ui| {
                         for (key, value) in properties {
                             let label = if key.contains("WaterParkCreatureData · ") {
                                 key.split(" · ").last().unwrap_or(key).to_string()
@@ -1519,7 +1559,11 @@ impl Atlas {
         if let Pick::Slot(i) = pick {
             let s = self.slots[i];
             ui.separator();
-            ui.label(RichText::new("Possible contents").strong().color(GOLD));
+            ui.label(
+                RichText::new("Possible contents")
+                    .strong()
+                    .color(crate::ui_polish::GOLD),
+            );
             ui.label(egui::RichText::new("Weights below are source weight ÷ slot density, before normalization and player-progress restrictions. These are possibilities, not guaranteed objects.").small().weak());
             if let Some(candidates) = self.meta.candidates.get(&s.biome.to_string()) {
                 for c in candidates.iter().filter(|c| eligible(c, &s)) {
@@ -1556,7 +1600,28 @@ impl eframe::App for Atlas {
 
 #[cfg(test)]
 mod search_index_tests {
-    use super::{group_haystack, parallel_map};
+    use super::{group_haystack, kind_color, parallel_map};
+    #[test]
+    fn category_palette_is_muted_and_distinguishable() {
+        let colours: Vec<_> = atlas_core::Kind::ALL
+            .iter()
+            .map(|kind| kind_color(*kind))
+            .collect();
+        for colour in &colours {
+            let [r, g, b, _] = colour.to_array();
+            let spread = r.max(g).max(b) - r.min(g).min(b);
+            // Desaturated toward the chrome palette: no channel
+            // spread near the old rainbow values (up to 175).
+            assert!(spread <= 125, "{colour:?} spread {spread}");
+        }
+        // Every category keeps its own colour (Lifepod and Landmark
+        // used to share one pink).
+        for (i, a) in colours.iter().enumerate() {
+            for b in &colours[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
     #[test]
     fn haystack_matches_old_per_row_lowercase_search() {
         let haystack = group_haystack(

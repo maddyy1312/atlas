@@ -122,7 +122,7 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
         });
         ui.ctx().data_mut(|data| data.insert_temp(part_id, part));
         ui.weak("Importing all nine maps can take substantial time and disk space. Deleting a mesh also removes its textures.");
-        egui::Grid::new("map_import_grid").striped(true).spacing([12.0, 7.0]).show(ui, |ui| {
+        crate::ui_polish::stat_grid_columns(ui, "map_import_grid", 4, |ui| {
             ui.strong("Source / detail");ui.strong("Mesh");ui.strong("Textures");ui.strong("Saved size");ui.end_row();
             for status in statuses(root).into_iter().skip(1) {
                     let option = options().into_iter().find(|o| o.id == status.id).expect("Catalog row");

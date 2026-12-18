@@ -44,7 +44,7 @@ impl Atlas {
                 ui.toggle_value(&mut self.left_open, "Explore panel");
                 ui.toggle_value(&mut self.right_open, "Information panel");
                 if self.placing_site {
-                    ui.colored_label(GOLD, "Choose a base site on the map");
+                    ui.colored_label(crate::ui_polish::GOLD, "Choose a base site on the map");
                     if ui.button("Cancel").clicked() {
                         self.placing_site = false;
                     }
@@ -121,9 +121,11 @@ impl Atlas {
                                 });
                                 if self.small_caves {
                                     let names = maps::small_cave_names_for(&self.meta);
-                                    egui::ComboBox::from_id_salt("small_caves_selector")
-                                        .selected_text(names.get(self.cave_step).copied().unwrap_or("Height slice"))
-                                        .show_ui(ui, |ui| {
+                                    crate::ui_polish::combo_box(
+                                        ui,
+                                        "small_caves_selector",
+                                        names.get(self.cave_step).copied().unwrap_or("Height slice"),
+                                        |ui| {
                                             for (index, name) in names.iter().enumerate() {
                                                 ui.selectable_value(&mut self.cave_step, index, *name);
                                             }
@@ -151,11 +153,14 @@ impl Atlas {
                                     // Surface includes land; preserve the dataset indices for caves.
                                     self.biome_step = self.biome_step.clamp(1, 5);
                                     ui.label(self.meta.layer_name(self.biome_step));
-                                    ui.add(
+                                    crate::ui_polish::slider(
+                                        ui,
                                         egui::Slider::new(&mut self.biome_step, 1..=5)
                                             .integer()
                                             .step_by(1.0)
                                             .show_value(false),
+                                        "",
+                                        "",
                                     );
                                     self.layer = self.biome_step;
                                 }
@@ -163,16 +168,19 @@ impl Atlas {
                                     || old_mode != self.small_caves
                                     || old_cave != self.cave_step;
                                 if self.layer == 6 {
-                                    let changed = ui
-                                        .add(
-                                            egui::Slider::new(
-                                                &mut self.cave_height,
-                                                -2200.0..=150.0,
-                                            )
-                                            .step_by(5.0)
-                                            .text("Cave Y (m)"),
+                                    let changed = crate::ui_polish::slider(
+                                        ui,
+                                        egui::Slider::new(
+                                            &mut self.cave_height,
+                                            -2200.0..=150.0,
                                         )
-                                        .changed();
+                                        .step_by(5.0)
+                                        .text("Cave Y")
+                                        .suffix(" m"),
+                                        "Cave Y",
+                                        "-2200 m",
+                                    )
+                                    .changed();
                                     if changed || view_changed {
                                         self.maps[6] = self.cave_intervals.view(
                                             ctx,
@@ -289,9 +297,7 @@ impl Atlas {
                                 ui.checkbox(&mut self.locators_across_layers, "Player / vehicles across layers");
                                 ui.checkbox(&mut self.save_radiation, "Current radiation radius");
                                 ui.collapsing("Loaded Slots", |ui| {
-                                    ui.add(egui::TextEdit::singleline(&mut self.loaded_search)
-                                        .hint_text(egui::RichText::new("Search loaded objects…").weak())
-                                        .desired_width(f32::INFINITY));
+                                    crate::ui_polish::search_field(ui, &mut self.loaded_search, "Search loaded objects…");
                                     let query = self.loaded_search.trim().to_lowercase();
                                     for (category, rows) in &self.loaded_groups {
                                         let rows: BTreeMap<_, _> = rows.iter()
@@ -339,11 +345,7 @@ impl Atlas {
                                     self.inspect_entity = None;
                                     self.dirty = true;
                                 }
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.search)
-                                        .hint_text(egui::RichText::new("Search objects…").color(egui::Color32::from_rgb(144, 164, 176)))
-                                        .desired_width(f32::INFINITY),
-                                );
+                                crate::ui_polish::search_field(ui, &mut self.search, "Search objects…");
                                 let query = self.search.to_lowercase();
                                 {
                                         for category in Kind::ALL {
@@ -441,15 +443,12 @@ impl Atlas {
                                 ui.colored_label(kind_color(k), k.label());
                             }
                             ui.colored_label(
-                                Color32::from_rgb(255, 100, 170),
+                                map_category::LIFEPOD,
                                 "Lifepod 5 possible start area",
                             );
-                            ui.colored_label(
-                                Color32::from_rgb(188, 133, 255),
-                                "Alien arches and links",
-                            );
-                            ui.colored_label(Color32::from_rgb(125, 235, 80), "Acidic brine");
-                            ui.colored_label(Color32::from_rgb(70, 200, 240), "Non-acidic brine");
+                            ui.colored_label(crate::overlays::ARCH_COLOR, "Alien arches and links");
+                            ui.colored_label(crate::overlays::BRINE_COLOR, "Acidic brine");
+                            ui.colored_label(crate::overlays::BLUE_BRINE_COLOR, "Non-acidic brine");
                             ui.label(
                             egui::RichText::new(
                                 "Dots = placement · Small squares = possible slot · Gray = visited",
@@ -535,7 +534,7 @@ impl Atlas {
                     self.hover_biome = hovered;
                     self.hover_highlight = self.highlight_texture(ctx, hovered, 22);
                 }
-                painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 18, 28));
+                painter.rect_filled(rect, 0.0, crate::ui_polish::TEXT_EDIT_FILL);
                 let minx = self.meta.origin[0];
                 let minz = self.meta.origin[2];
                 let maxx = minx + self.meta.world_size;
@@ -578,7 +577,7 @@ impl Atlas {
                             [a, b],
                             Stroke::new(
                                 2.65_f32,
-                                Color32::from_rgba_unmultiplied(255, 215, 50, 210),
+                                Color32::from_rgba_unmultiplied(248, 197, 95, 210),
                             ),
                         );
                     }
@@ -632,7 +631,7 @@ impl Atlas {
                             for p in triangle {
                                 mesh.colored_vertex(
                                     screen(p[0], p[1]),
-                                    Color32::from_rgba_unmultiplied(255, 193, 87, 77),
+                                    Color32::from_rgba_unmultiplied(248, 197, 95, 77),
                                 );
                             }
                             mesh.indices.extend([base, base + 1, base + 2]);
@@ -726,7 +725,7 @@ impl Atlas {
                         }
                         let key = format!("{}:{i}", if is_slot { "slot" } else { "object" });
                         let c = if self.visited.contains(&key) {
-                            Color32::GRAY
+                            MAP_VISITED
                         } else if is_slot {
                             let slot = self.slots[i];
                             let kinds: BTreeSet<_> = self
@@ -744,7 +743,7 @@ impl Atlas {
                             if kinds.len() == 1 {
                                 kind_color(*kinds.first().unwrap())
                             } else {
-                                GOLD
+                                crate::ui_polish::GOLD
                             }
                         } else {
                             kind_color(kind(&self.meta.types[self.objects[i].entity]))
@@ -856,7 +855,7 @@ impl Atlas {
                             painter.rect_filled(
                                 Rect::from_center_size(xy, Vec2::splat(4.0 * self.marker_scale)),
                                 0.0,
-                                Color32::LIGHT_BLUE,
+                                MAP_SLOT,
                             );
                         }
                     }
@@ -873,7 +872,7 @@ impl Atlas {
                         painter.circle_stroke(
                             center,
                             radius,
-                            Stroke::new(1.2_f32, Color32::from_rgb(100, 230, 100)),
+                            Stroke::new(1.2_f32, crate::ui_polish::GREEN),
                         );
                     }
                 }
@@ -991,17 +990,17 @@ impl Atlas {
                     let head = p - Vec2::new(0.0, 10.0);
                     painter.add(egui::Shape::convex_polygon(
                         vec![p, head + Vec2::new(-5.0, 1.0), head + Vec2::new(5.0, 1.0)],
-                        GOLD,
+                        crate::ui_polish::GOLD,
                         Stroke::NONE,
                     ));
-                    painter.circle_filled(head, 6.0, GOLD);
-                    painter.circle_filled(head, 2.3, Color32::from_rgb(9, 28, 43));
+                    painter.circle_filled(head, 6.0, crate::ui_polish::GOLD);
+                    painter.circle_filled(head, 2.3, crate::ui_polish::PANEL_FILL);
                     painter.text(
                         head + Vec2::new(9.0, 0.0),
                         egui::Align2::LEFT_CENTER,
                         &pin.name,
                         egui::TextStyle::Small.resolve(ui.style()),
-                        GOLD,
+                        crate::ui_polish::GOLD,
                     );
                 }
                 if let Some(p) = self.goto_marker {
@@ -1031,7 +1030,7 @@ impl Atlas {
                                     screen(p[0], p[1])
                                 },
                             ],
-                            Stroke::new(1.5_f32, GOLD),
+                            Stroke::new(1.5_f32, crate::ui_polish::GOLD),
                         );
                     }
                 }

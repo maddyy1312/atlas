@@ -111,9 +111,9 @@ impl Saves {
                 let folder = save["folder"].as_str().unwrap_or_default();
                 let name = std::path::Path::new(folder).file_name().unwrap_or_default().to_string_lossy();
                 ui.label(egui::RichText::new(format!("Save: {name}")).small()).on_hover_text(folder);
-                if save["coverage"]["partial"].as_bool() == Some(true) { ui.colored_label(egui::Color32::YELLOW, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts."); }
-                if self.error.is_some() { ui.colored_label(egui::Color32::YELLOW, "Previous snapshot · refresh failed"); }
-                else if self.receiver.is_some() { ui.spinner(); ui.label("Refreshing…"); }
+                if save["coverage"]["partial"].as_bool() == Some(true) { ui.colored_label(crate::ui_polish::GOLD, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts."); }
+                if self.error.is_some() { ui.colored_label(crate::ui_polish::GOLD, "Previous snapshot · refresh failed"); }
+                else if self.receiver.is_some() { crate::ui_polish::loading_row(ui, "Refreshing…"); }
                 else if let Some(age) = self.loaded.and_then(|time|time.elapsed().ok()) { ui.label(egui::RichText::new(format!("Read {}m ago",age.as_secs()/60)).small().weak()); }
                 refresh = ui.add_enabled(self.receiver.is_none(), egui::Button::new("Refresh save").small()).clicked();
                 manage = ui.small_button("Save details").clicked();
@@ -152,9 +152,9 @@ impl Saves {
                     if ui.button("Unload").clicked() { self.snapshot = None; self.loaded = None; self.error = None; }
                 });
             });
-            if self.receiver.is_some() { ui.spinner(); ui.label("Reading save…"); }
+            if self.receiver.is_some() { crate::ui_polish::loading_row(ui, "Reading save…"); }
             if let Some(error) = &self.error {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                crate::ui_polish::error_label(ui, error);
                 if self.snapshot.is_some() { ui.label("Showing the previous snapshot; refresh failed."); }
             }
             let Some(save) = &self.snapshot else { return; };
@@ -164,7 +164,7 @@ impl Saves {
             ui.label(format!("Play time: {}h {}m · Game build {}", time / 3600, time % 3600 / 60, save["game_info"]["changeSet"]));
             coverage_ui(ui, save);
             ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(egui::RichText::new("Search saved progress…").color(egui::Color32::from_rgb(144, 164, 176))).desired_width(f32::INFINITY));
+            crate::ui_polish::search_field(ui, &mut self.search, "Search saved progress…");
             let query = self.search.to_lowercase();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (key, title) in [("encyclopedia", "Discovered encyclopedia"), ("pda_log", "Recorded PDA messages"), ("pending_radio", "Queued radio messages"), ("scheduled", "Scheduled goals"), ("completed_goals", "Completed goals"), ("scanned_tech", "Completed scans (TechType IDs)"), ("partial_scans", "Partial scans"), ("known_tech", "Additional unlocked technology (TechType IDs)"), ("analyzed_tech", "Analyzed technology (TechType IDs)")] {
@@ -249,7 +249,7 @@ pub fn coverage_ui(ui: &mut egui::Ui, save: &Value) {
         .unwrap_or_default();
     if skipped > 0 || unresolved > 0 {
         ui.colored_label(
-            egui::Color32::YELLOW,
+            crate::ui_polish::GOLD,
             format!(
                 "Partial snapshot: {skipped} skipped records · {unresolved} unresolved positions"
             ),

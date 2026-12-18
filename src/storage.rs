@@ -172,7 +172,7 @@ impl Settings {
             }
         }
         if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            crate::ui_polish::error_label(ui, error);
         }
         false
     }
