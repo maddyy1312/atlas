@@ -335,7 +335,7 @@ class TerrainProbeTests(unittest.TestCase):
             self.assertTrue(
                 (terrain.parent / "below-zero/TerrainProbe.dll").is_file()
             )
-            self.assertIn("atlas-build-tools-v2", seen["url"])
+            self.assertIn("atlas-build-tools-v3", seen["url"])
             self.assertEqual(len(seen["sha256"]), 64)
 
     def test_source_build_without_downloads_errors_clearly(self):
