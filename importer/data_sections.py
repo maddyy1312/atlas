@@ -125,56 +125,228 @@ def apply_audio(doc, index, root):
     return doc
 
 
-def clone_unchanged(source, destination, progress=None):
+def _walk_files(root, exclude_top=()):
+    """One scandir pass: ``(dirs, [(relative posix path, size), ...])``.
+
+    Symlinked directories are followed (matching the previous copytree
+    clone); callers that must not follow links use ``remove_tree``.
+    ``exclude_top`` prunes named top-level entries without descending
+    into them, so the immutable map-imports profiles are never walked
+    by an addon publish.
+    """
+    import os
+
+    root = Path(root)
+    dirs = []
+    files = []
+    stack = [(root, "")]
+    while stack:
+        current, prefix = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if not prefix and entry.name in exclude_top:
+                    continue
+                relative = prefix + entry.name
+                if entry.is_dir():
+                    dirs.append(relative)
+                    stack.append((Path(entry.path), relative + "/"))
+                elif entry.is_file():
+                    files.append((relative, entry.stat().st_size))
+                else:
+                    raise ValueError("Unsupported dataset entry: " + relative)
+    dirs.sort()
+    files.sort()
+    return dirs, files
+
+
+def _link_or_copy(source, destination, size):
+    """Hardlink, falling back to a hashed copy. Returns (linked, hash|None)."""
+    import hashlib, os, shutil
+
+    if same_file(source, destination):
+        return True, None
+    try:
+        os.link(source, destination)
+        return True, None
+    except OSError:
+        pass
+    digest = hashlib.sha256()
+    with open(source, "rb") as reader, open(destination, "wb") as writer:
+        while block := reader.read(1024 * 1024):
+            writer.write(block)
+            digest.update(block)
+    shutil.copystat(source, destination)
+    return False, {"bytes": size, "sha256": digest.hexdigest()}
+
+
+def _parallel(items, work, progress=None, workers=None):
+    """Run ``work(item)`` in a thread pool, reporting from this thread.
+
+    Results keep input order. A progress callback raising (cancellation)
+    cancels queued work and propagates; already-running filesystem
+    operations finish, which is safe because staging trees are only
+    activated after every step succeeds.
+    """
+    import concurrent.futures, os
+
+    items = list(items)
+    if not items:
+        return []
+    workers = workers or min(8, max(2, os.cpu_count() or 2))
+    if len(items) == 1 or workers == 1:
+        results = []
+        for index, item in enumerate(items, 1):
+            results.append(work(item))
+            if progress:
+                progress(index, item)
+        return results
+    results = [None] * len(items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(work, item): index for index, item in enumerate(items)}
+        done = 0
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                results[futures[future]] = future.result()
+                done += 1
+                if progress:
+                    progress(done, items[futures[future]])
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+    return results
+
+
+def clone_unchanged(source, destination, progress=None, exclude=("map-imports",), stats=None):
     """Link immutable datasets into staging; replacements must unlink before writing.
 
-    The manifest is copied because the staging manifest is edited in place. No
-    unchanged dataset is opened for writing by the import activation path.
+    The manifest is copied because the staging manifest is edited in
+    place. ``map-imports`` profiles are excluded by default: they are
+    immutable, are never hashed into the manifest, and activation
+    renames the directory into the ready tree instead of cloning
+    thousands of profile tiles on every addon publish. Returns
+    ``{relative path: size}`` for every cloned file so checksum
+    finalisation can reuse the previous manifest for retained files
+    without walking them again. Hardlink failures (cross-volume)
+    fall back to copies and are counted in ``stats`` when given.
     """
-    import os, shutil, time
+    import time
 
+    source, destination = Path(source), Path(destination)
+    dirs, files = _walk_files(source, exclude_top=set(exclude))
+    destination.mkdir(parents=True, exist_ok=True)
+    for relative in dirs:
+        (destination / relative).mkdir(parents=True, exist_ok=True)
     last = 0.0
-    count = 0
 
-    def link(src, dst):
-        nonlocal last, count
-        count += 1
+    def report(count, item):
+        nonlocal last
         if progress and time.monotonic() - last >= 0.5:
-            progress(count, Path(src).name)
+            progress(count, Path(item[0]).name)
             last = time.monotonic()
-        if Path(src).name == "manifest.json":
-            return copy_file(src, dst)
-        try:
-            os.link(src, dst)
-        except OSError:
-            copy_file(src, dst)
-        return dst
 
-    shutil.copytree(source, destination, copy_function=link)
+    def link(item):
+        relative, size = item
+        if relative == "manifest.json":
+            copy_file(source / relative, destination / relative)
+            return relative, size, False
+        linked, _ = _link_or_copy(source / relative, destination / relative, size)
+        return relative, size, linked
+
+    results = _parallel(files, link, progress=report)
+    if stats is not None:
+        copied = [size for _, size, linked in results if not linked]
+        stats.update(
+            cloned_files=len(results),
+            cloned_linked=len(results) - len(copied),
+            cloned_copied=len(copied),
+            cloned_copied_bytes=sum(copied),
+        )
+    return {relative: size for relative, size, _ in results}
 
 
-def staged_hashes(ready, source, previous, progress=None, known=None):
+def _owned_match(relative, names):
+    return any(relative == name or relative.startswith(name + "/") for name in names)
+
+
+def retained_hashes(cloned, previous, owned, removed=()):
+    """Split cloned files into reusable manifest entries and unknowns.
+
+    A retained file is a hardlink to (or byte copy of) the previously
+    published file, so its previous manifest entry stays exact when
+    the recorded size matches the cloned size. Files the publish is
+    about to overwrite (``owned``) or delete (``removed``), the
+    manifest itself and map-imports are never retained. Cloned files
+    with no usable previous entry are returned as ``missing`` so the
+    caller hashes exactly those instead of walking the whole tree;
+    nothing is silently dropped from the new manifest.
+    """
+    previous = previous or {}
+    owned = [str(name).strip("/") for name in owned]
+    removed = [str(name).strip("/") for name in removed]
+    retained = {}
+    missing = []
+    for relative, size in sorted(cloned.items()):
+        if (
+            relative == "manifest.json"
+            or relative == "map-imports"
+            or relative.startswith("map-imports/")
+            or _owned_match(relative, owned)
+            or _owned_match(relative, removed)
+        ):
+            continue
+        entry = previous.get(relative)
+        if (
+            isinstance(entry, dict)
+            and entry.get("bytes") == size
+            and entry.get("sha256")
+        ):
+            retained[relative] = entry
+        else:
+            missing.append(relative)
+    return retained, missing
+
+
+def staged_hashes(ready, source, previous, progress=None, known=None, retained=None, owned=None):
     """Stream checksums; reuse unchanged inodes and report bytes checked.
 
-    ``known`` carries hashes computed while copying (keyed by ready-relative
-    path). Remaining files hash in parallel; hashlib releases the GIL on
-    large blocks, and results are assembled in sorted path order.
+    ``known`` carries hashes computed while copying (keyed by
+    ready-relative path). With ``owned`` given, only those ready
+    entries are walked and hashed and ``retained`` manifest entries
+    (from ``retained_hashes``) are carried over untouched: an addon
+    publish no longer stats the whole retained dataset. Without
+    ``owned`` the whole ready tree is walked, pruning map-imports
+    instead of descending into it. Hashing is parallel and results
+    are assembled in sorted path order.
     """
-    import concurrent.futures, hashlib, threading, time
+    import hashlib, time
 
+    ready, source = Path(ready), Path(source)
     known = known or {}
-    paths = [
-        p
-        for p in sorted(ready.rglob("*"))
-        if p.relative_to(ready).parts[0] != "map-imports"
-        and p.is_file()
-        and p.name != "manifest.json"
-    ]
-    total = sum(p.stat().st_size for p in paths)
+    previous = previous or {}
+    if owned is not None:
+        seen = {}
+        for name in owned:
+            name = str(name).strip("/")
+            if not name or name == "manifest.json" or name.startswith("map-imports"):
+                continue
+            target = ready / name
+            if target.is_dir():
+                _, files = _walk_files(target)
+                for relative, size in files:
+                    seen[name + "/" + relative] = size
+            elif target.is_file():
+                seen[name] = target.stat().st_size
+            else:
+                raise ValueError("Import did not generate " + name)
+        paths = sorted(seen.items())
+    else:
+        _, paths = _walk_files(ready, exclude_top={"map-imports"})
+        paths = [(name, size) for name, size in paths if name != "manifest.json"]
+    result = dict(retained or {})
+    total = sum(size for _, size in paths)
     done = 0
     last = 0.0
-    lock = threading.Lock()
-    result = {}
 
     def report(name, force=False):
         nonlocal last
@@ -182,160 +354,450 @@ def staged_hashes(ready, source, previous, progress=None, known=None):
             progress(done / max(1, total), name)
             last = time.monotonic()
 
-    def hash_file(path):
+    def hash_file(item):
+        name, size = item
         digest = hashlib.sha256()
-        with path.open("rb") as stream:
+        with (ready / name).open("rb") as stream:
             while block := stream.read(1024 * 1024):
                 digest.update(block)
-        return digest.hexdigest()
+        return name, {"bytes": size, "sha256": digest.hexdigest()}
 
     pending = []
-    for path in paths:
-        name = path.relative_to(ready).as_posix()
-        stat = path.stat()
+    for name, size in paths:
+        if name in result:
+            done += size
+            continue
         entry = previous.get(name)
         old = source / name
-        same = (
-            old.is_file()
-            and old.stat().st_ino == stat.st_ino
-            and old.stat().st_dev == stat.st_dev
-        )
-        if name in known and known[name].get("bytes") == stat.st_size:
+        same = False
+        if entry and entry.get("bytes") == size and old.is_file():
+            ready_stat = (ready / name).stat()
+            old_stat = old.stat()
+            same = (old_stat.st_ino, old_stat.st_dev) == (
+                ready_stat.st_ino,
+                ready_stat.st_dev,
+            )
+        if name in known and known[name].get("bytes") == size:
             result[name] = known[name]
-            done += stat.st_size
-        elif same and entry and entry.get("bytes") == stat.st_size:
+            done += size
+        elif same:
             result[name] = entry
-            done += stat.st_size
+            done += size
         else:
-            pending.append((name, path, stat.st_size))
+            pending.append((name, size))
         report(name)
-    if pending:
-        workers = min(4, len(pending))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(hash_file, path): (name, size)
-                for name, path, size in pending
-            }
-            for future in concurrent.futures.as_completed(futures):
-                name, size = futures[future]
-                result[name] = {"bytes": size, "sha256": future.result()}
-                with lock:
-                    done += size
-                    report(name)
+
+    def hashed(count, item):
+        nonlocal done
+        done += item[1]
+        report(item[0])
+
+    for name, entry in _parallel(pending, hash_file, progress=hashed):
+        result[name] = entry
     if progress:
         progress(1.0, "Checksums complete")
     return {name: result[name] for name in sorted(result)}
 
 
-def copy_progress(source, target, progress):
-    """Stage a dataset, hardlinking where possible.
+def copy_progress(source, target, progress, stats=None):
+    """Stage a dataset, hardlinking where possible, in parallel.
 
-    Files that cannot be linked (cross-device) are copied and hashed during
-    the copy. Returns {target-relative path: {"bytes", "sha256"}} for copied
-    files so finalisation does not read them again. Linked files share an
-    inode with the build tree; callers that later rewrite staged data must
-    unlink before writing (see Importer.cached_stage).
+    Files that cannot be linked (cross-device) are copied and hashed
+    during the copy. Returns {target-relative path: {"bytes",
+    "sha256"}} for copied files so finalisation does not read them
+    again. Linked files share an inode with the build tree; callers
+    that later rewrite staged data must unlink before writing (see
+    Importer.cached_stage). Link/copy fallbacks are counted in
+    ``stats`` when given.
     """
-    import hashlib, os, shutil, time
+    import time
 
-    paths = (
-        [p for p in source.rglob("*") if p.is_file()] if source.is_dir() else [source]
-    )
-    total = sum(p.stat().st_size for p in paths)
+    source, target = Path(source), Path(target)
+    if source.is_dir():
+        dirs, files = _walk_files(source)
+        target.mkdir(parents=True, exist_ok=True)
+        for relative in dirs:
+            (target / relative).mkdir(parents=True, exist_ok=True)
+        items = [(relative, size, source / relative, target / relative) for relative, size in files]
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        items = [(target.name, source.stat().st_size, source, target)]
+    total = sum(size for _, size, _, _ in items)
     done = 0
     last = 0.0
-    hashes = {}
-    if source.is_dir():
-        target.mkdir(parents=True, exist_ok=True)
-        for folder in source.rglob("*"):
-            if folder.is_dir():
-                (target / folder.relative_to(source)).mkdir(
-                    parents=True, exist_ok=True
-                )
-    for path in paths:
-        destination = target / path.relative_to(source) if source.is_dir() else target
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        size = path.stat().st_size
-        if same_file(path, destination):
-            # Already staged as a hardlink to the source; copying would
-            # truncate the shared inode.
-            done += size
-            continue
-        try:
-            os.link(path, destination)
-        except OSError:
-            digest = hashlib.sha256()
-            with path.open("rb") as reader, destination.open("wb") as writer:
-                while block := reader.read(1024 * 1024):
-                    writer.write(block)
-                    digest.update(block)
-            shutil.copystat(path, destination)
-            key = (
-                destination.relative_to(target).as_posix()
-                if source.is_dir()
-                else destination.name
-            )
-            hashes[key] = {"bytes": size, "sha256": digest.hexdigest()}
-        done += size
+
+    def report(count, item):
+        nonlocal done, last
+        done += item[1]
         if time.monotonic() - last >= 0.5:
-            progress(done / max(1, total), path.name)
+            progress(done / max(1, total), Path(item[0]).name)
             last = time.monotonic()
+
+    def stage(item):
+        relative, size, src, dst = item
+        linked, entry = _link_or_copy(src, dst, size)
+        return relative, size, linked, entry
+
+    results = _parallel(items, stage, progress=report)
+    hashes = {relative: entry for relative, _, _, entry in results if entry}
+    if stats is not None:
+        copied = [size for _, size, linked, _ in results if not linked]
+        stats["linked"] = stats.get("linked", 0) + len(results) - len(copied)
+        stats["copied"] = stats.get("copied", 0) + len(copied)
+        stats["copied_bytes"] = stats.get("copied_bytes", 0) + sum(copied)
     progress(1.0, source.name)
     return hashes
 
-def cleanup_import_work(scratch, build):
-    """Retain reusable terrain and encyclopedia caches; discard unrelated exports."""
-    import shutil
 
+def stage_owned(ready, jobs, progress=None, stats=None):
+    """Stage every job's owned entries into ``ready`` exactly once.
+
+    ``jobs`` are dicts with ``key``, ``source`` (a build data
+    directory) and ``owned`` (entry names). All sources are checked
+    before anything is staged, so a missing output fails the whole
+    batch explicitly instead of publishing a partial group. Later
+    jobs overwrite earlier ones for a duplicate owned entry, in the
+    order given; overwritten entries are reported in ``stats``.
+    Returns hashes for copied files, keyed by ready-relative path.
+    """
+    ready = Path(ready)
+    missing = []
+    for job in jobs:
+        for name in job["owned"]:
+            if not (Path(job["source"]) / name).exists():
+                missing.append(job["key"] + ": " + name)
+    if missing:
+        raise ValueError("Import did not generate " + ", ".join(missing))
+    known = {}
+    staged = {}
+    total = sum(len(job["owned"]) for job in jobs)
+    position = 0
+    for job in jobs:
+        for name in job["owned"]:
+            if name in staged and stats is not None:
+                stats.setdefault("overwritten", []).append(
+                    staged[name] + " -> " + job["key"] + ": " + name
+                )
+            staged[name] = job["key"]
+            target = ready / name
+            if target.is_dir() and not is_link_dir(target):
+                remove_tree(target)
+            elif target.exists() or target.is_symlink():
+                target.unlink()
+
+            def copied(fraction, detail, name=name, position=position):
+                if progress:
+                    progress((position + fraction) / max(1, total), name + ", " + detail)
+
+            hashes = copy_progress(
+                Path(job["source"]) / name, target, copied, stats=stats
+            )
+            for relative, entry in hashes.items():
+                known[name if relative == name else name + "/" + relative] = entry
+            position += 1
+    if progress:
+        progress(1.0, "Owned data staged")
+    return known
+
+
+def is_link_dir(path):
+    """True for a symlink or Windows junction naming a directory.
+
+    Junctions report as ordinary directories to most path APIs, and
+    recursive deletion through one would delete the target's files,
+    so every tree removal checks this first.
+    """
+    import os
+
+    path = Path(path)
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return False
+    try:
+        attributes = path.lstat().st_file_attributes
+    except (OSError, AttributeError):
+        return False
+    # FILE_ATTRIBUTE_REPARSE_POINT; only junctions/symlinks carry it here.
+    return bool(attributes & 0x400)
+
+
+def link_dir(source, destination, runner=None, platform=None):
+    """Link ``destination`` to the directory ``source``.
+
+    Tries a symlink first; on Windows, where unprivileged symlinks
+    usually fail, falls back to a junction (``mklink /J`` needs no
+    privilege). Returns "symlink" or "junction". Raises OSError when
+    neither works so the caller can log and fall back explicitly.
+    ``runner``/``platform`` are injectable for tests.
+    """
+    import os, subprocess
+
+    source, destination = Path(source), Path(destination)
+    try:
+        destination.symlink_to(source, target_is_directory=True)
+        return "symlink"
+    except OSError:
+        if (platform or os.name) != "nt":
+            raise
+    command = ["cmd", "/c", "mklink", "/J", str(destination), str(source)]
+    if runner is not None:
+        runner(command)
+    else:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    if not destination.is_dir():
+        raise OSError("Junction was not created: " + str(destination))
+    return "junction"
+
+
+def remove_tree(path, ignore_errors=False, stats=None):
+    """Delete a file/tree without ever following symlinks or junctions.
+
+    Files unlink in parallel (the Windows teardown tail was tens of
+    thousands of serial unlinks); directories are removed bottom-up.
+    A symlink/junction itself is unlinked, never recursed into.
+    Returns the number of files removed.
+    """
+    import os, stat
+
+    path = Path(path)
+    if path.is_symlink() or is_link_dir(path):
+        try:
+            if path.is_symlink():
+                path.unlink()
+            else:
+                os.rmdir(path)
+        except OSError:
+            if not ignore_errors:
+                raise
+        return 1
+    if not path.exists():
+        return 0
+    if path.is_file():
+        path.unlink()
+        return 1
+    files = []
+    dirs = []
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        dirs.append(current)
+        with os.scandir(current) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                if entry.is_symlink() or is_link_dir(child):
+                    files.append(child)
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append(child)
+                else:
+                    files.append(child)
+    errors = []
+
+    def unlink(child):
+        try:
+            if child.is_symlink():
+                child.unlink()
+            elif is_link_dir(child):
+                os.rmdir(child)
+            else:
+                child.unlink()
+        except PermissionError:
+            # Windows read-only files refuse unlink; clear and retry once.
+            try:
+                os.chmod(child, stat.S_IWRITE)
+                child.unlink()
+            except OSError as error:
+                errors.append(error)
+        except OSError as error:
+            errors.append(error)
+        return child
+
+    _parallel(files, unlink)
+    for folder in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            folder.rmdir()
+        except OSError as error:
+            errors.append(error)
+    if stats is not None:
+        stats["removed_files"] = stats.get("removed_files", 0) + len(files)
+    if errors and not ignore_errors:
+        raise errors[0]
+    return len(files)
+
+
+def defer_remove(path, logger=None, background=True, trash_root=None):
+    """Rename ``path`` aside and delete it off the critical path.
+
+    The rename makes the namespace clean immediately; deletion runs
+    in a daemon thread and anything left behind (process exit,
+    locked files) is swept by the next import via ``sweep_deferred``.
+    Returns the trash path, or None when there was nothing to remove.
+    """
+    import threading, time, uuid
+
+    path = Path(path)
+    if not path.exists() and not path.is_symlink():
+        return None
+    if trash_root is not None:
+        trash_root = Path(trash_root)
+        trash_root.mkdir(parents=True, exist_ok=True)
+        trash = trash_root / (path.name + "-" + uuid.uuid4().hex[:8])
+    else:
+        trash = path.parent / (".atlas-trash-" + path.name + "-" + uuid.uuid4().hex[:8])
+    try:
+        path.replace(trash)
+    except OSError as error:
+        if logger:
+            logger(f"Deferred removal rename failed for {path.name} ({error}); deleting in place")
+        trash = path
+    if not background:
+        remove_tree(trash, ignore_errors=True)
+        return trash
+
+    def delete():
+        started = time.monotonic()
+        count = remove_tree(trash, ignore_errors=True)
+        if logger:
+            logger(
+                f"Deferred cleanup removed {count:,} file(s) from {trash.name} "
+                f"in {time.monotonic() - started:.1f}s"
+            )
+
+    threading.Thread(target=delete, name="atlas-deferred-cleanup", daemon=True).start()
+    return trash
+
+
+def sweep_deferred(parent, logger=None, background=True):
+    """Delete trash left by earlier imports below ``parent``.
+
+    Covers deferred-removal renames, the shared trash root and
+    previous-dataset backups whose background deletion did not finish
+    before the importer exited. A fixed ``.previous`` backup is only
+    swept when a live output tree exists beside it; otherwise it may
+    be the only copy of the dataset after a crashed activation and
+    ``activate_tree`` restores it instead.
+    """
+    parent = Path(parent)
+    if not parent.is_dir():
+        return []
+    found = []
+    for entry in sorted(parent.iterdir()):
+        name = entry.name
+        if name.startswith(".atlas-trash-") or name == ".atlas-trash":
+            found.append(entry)
+        elif ".previous-" in name:
+            found.append(entry)
+        elif name.endswith(".previous") and (parent / name[: -len(".previous")]).exists():
+            found.append(entry)
+    for entry in found:
+        if logger:
+            logger("Sweeping deferred cleanup from an earlier import: " + entry.name)
+        defer_remove(entry, logger=logger, background=background)
+    return found
+
+
+def activate_tree(ready, output, logger=None, defer=True):
+    """Swap a validated ready tree into place, all-or-nothing.
+
+    Immutable map-imports profiles are renamed from the current
+    dataset into the ready tree (never cloned); if the swap fails,
+    the previous dataset and its profiles are restored before the
+    error propagates. The replaced dataset is renamed aside and
+    deleted in the background instead of serially unlinking tens of
+    thousands of files on the publish path. Returns a stats dict.
+    """
+    import uuid
+
+    ready, output = Path(ready), Path(output)
+    fixed_backup = output.parent / (output.name + ".previous")
+    if not output.exists() and fixed_backup.exists():
+        # A crashed activation left the dataset in the backup slot.
+        fixed_backup.replace(output)
+        if logger:
+            logger("Restored dataset from interrupted activation backup")
+    elif fixed_backup.exists():
+        defer_remove(fixed_backup, logger=logger, background=defer)
+    profiles = output / "map-imports"
+    moved_profiles = False
+    if profiles.is_dir() and not is_link_dir(profiles):
+        if (ready / "map-imports").exists():
+            raise ValueError(
+                "Ready dataset already contains map-imports; refusing to "
+                "discard the saved map profiles"
+            )
+        profiles.replace(ready / "map-imports")
+        moved_profiles = True
+    backup = output.parent / (output.name + ".previous-" + uuid.uuid4().hex[:8])
+    had_output = output.exists()
+    if had_output:
+        output.replace(backup)
+    try:
+        ready.replace(output)
+    except BaseException:
+        if had_output and backup.exists():
+            backup.replace(output)
+        if moved_profiles and (ready / "map-imports").exists() and output.exists():
+            (ready / "map-imports").replace(output / "map-imports")
+        raise
+    deferred = None
+    if had_output:
+        deferred = defer_remove(backup, logger=logger, background=defer)
+    return {
+        "profiles_moved": moved_profiles,
+        "backup": str(backup) if had_output else None,
+        "deferred": str(deferred) if deferred else None,
+    }
+
+
+def cleanup_import_work(scratch, build, defer=True, logger=None):
+    """Retain reusable caches; discard unrelated exports off-path.
+
+    Pruned trees are renamed into a trash root and deleted in the
+    background (parallel unlink), so the final cleanup tail no longer
+    serially deletes tens of thousands of dump files before the
+    import reports complete. Leftovers are swept next import.
+    Capability prefab dumps are retained: the encyclopedia stage
+    reuses them through the shared work link on reimport.
+    """
+    scratch, build = Path(scratch), Path(build)
     work = build / "work"
     data = build / "data"
-    reusable = any(
-        (work / name).exists()
-        for name in (
-            "encyclopedia-prefabs",
-            "encyclopedia-textures",
-            "terrain-cache",
-            "base-models",
-            "object-models",
-            "base-planner",
-            "asset-export-cache",
-            "event-audio-cache",
-            "section-cache",
-            "terrain-colours-materials",
-        )
-    )
+    keep_work = {
+        "encyclopedia-prefabs",
+        "encyclopedia-textures",
+        "terrain-cache",
+        "base-models",
+        "object-models",
+        "base-planner",
+        "asset-export-cache",
+        "event-audio-cache",
+        "section-cache",
+        "terrain-colours-materials",
+        "capability-prefabs",
+    }
+    reusable = any((work / name).exists() for name in keep_work)
+    trash_root = scratch / ".atlas-trash"
     if not reusable:
-        shutil.rmtree(scratch)
+        defer_remove(scratch, logger=logger, background=defer)
         return
 
     def prune(folder, keep):
-        if not folder.is_dir():
+        if not folder.is_dir() or is_link_dir(folder):
             return
-        for path in folder.iterdir():
+        for path in list(folder.iterdir()):
             if path.name in keep:
                 continue
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
+            defer_remove(
+                path, logger=logger, background=defer, trash_root=trash_root
+            )
 
-    prune(scratch, {"build", "source-fingerprint.json", "import.log"})
+    prune(scratch, {"build", "source-fingerprint.json", "import.log", ".atlas-trash"})
     prune(build, {"work", "data"})
-    prune(
-        work,
-        {
-            "encyclopedia-prefabs",
-            "encyclopedia-textures",
-            "terrain-cache",
-            "base-models",
-            "object-models",
-            "base-planner",
-            "asset-export-cache",
-            "event-audio-cache",
-            "section-cache",
-            "terrain-colours-materials",
-        },
-    )
+    prune(work, keep_work)
     prune(
         work / "encyclopedia-prefabs",
         {"bundle-cache", "parsed-prefabs", "parsed-models"},
