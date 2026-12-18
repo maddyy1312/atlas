@@ -1,5 +1,6 @@
 """Batched AssetStudio exports split back to per-bundle layout; cache reuse."""
 
+import os
 import sys
 import threading
 import uuid as uuid_module
@@ -452,3 +453,42 @@ class UniqueDirTests(unittest.TestCase):
                 thread.join()
             self.assertEqual(len(set(made)), 32)
             self.assertTrue(all(path.is_dir() for path in made))
+
+
+class UniqueDirFallbackTests(unittest.TestCase):
+    def test_non_collision_file_exists_uses_local_fallback(self):
+        # WinError 183 for a candidate that does not exist is not a
+        # name collision (seen creating through a Windows junction);
+        # retrying uuid names cannot fix it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "asset-export-cache"
+            root.mkdir()
+            calls = []
+            real_mkdir = os.mkdir
+
+            def flaky(path, *args):
+                calls.append(Path(path))
+                if Path(path).parent == root:
+                    raise FileExistsError(183, "already exists", str(path))
+                return real_mkdir(path, *args)
+
+            made = _unique_dir(root, ".tmp-", mkdir=flaky)
+            self.assertTrue(made.is_dir())
+            self.assertIn(".atlas-local-", str(made))
+            # One failed attempt in the shared root, not 100 retries.
+            self.assertEqual(
+                len([c for c in calls if c.parent == root]), 1
+            )
+
+    def test_symlinked_parent_resolves_to_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "real-cache"
+            target.mkdir()
+            link = Path(tmp) / "linked-cache"
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            made = _unique_dir(link, ".tmp-")
+            self.assertEqual(made.parent, Path(os.path.realpath(target)))
+            self.assertTrue(made.is_dir())

@@ -61,25 +61,52 @@ MAX_BATCH_BYTES = 32 * 1024 * 1024
 MAX_BATCH_FILES = 24
 
 
-def _unique_dir(parent, prefix):
-    """Create a fresh directory under ``parent``, retrying on collision.
+def _unique_dir(parent, prefix, mkdir=None):
+    """Create a fresh directory under ``parent``.
 
-    Parallel sections share this cache (on Windows through junctions),
-    and a plain ``mkdir`` of a uuid-named directory has been seen to
-    raise FileExistsError (WinError 183) under that concurrency.
-    Never reuse an existing directory -- another export may own it --
-    so retry with a new name instead of exist_ok.
+    Parallel sections share this cache on Windows through junctions.
+    Creating a child through the junction path has been seen to raise
+    FileExistsError (WinError 183) for every fresh uuid name, while
+    reading cache hits through the same junction works -- so resolve
+    the parent to its real target first and create there directly.
+    A FileExistsError for a candidate that does not exist is not a
+    name collision and retrying names cannot fix it; fall back to a
+    sibling local directory (same volume, so the atomic rename into
+    the cache still works) and log the original error.  An existing
+    directory is never reused -- another export may own it.
     """
-    parent = Path(parent)
-    parent.mkdir(parents=True, exist_ok=True)
+    mkdir = mkdir or os.mkdir
+    parent = Path(os.path.realpath(parent))
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        if not parent.is_dir():
+            raise
+    last_error = None
     for _ in range(100):
         candidate = parent / (prefix + uuid.uuid4().hex)
         try:
-            candidate.mkdir()
+            mkdir(candidate)
             return candidate
-        except FileExistsError:
-            continue
-    raise FileExistsError(f"could not create a unique directory in {parent}")
+        except FileExistsError as error:
+            last_error = error
+            if os.path.lexists(candidate):
+                continue
+            break
+    # Not a collision: the shared parent itself rejects creation.
+    fallback_root = parent.parent / (
+        parent.name + ".atlas-local-" + uuid.uuid4().hex
+    )
+    print(
+        "[asset-export-cache] creating a directory in "
+        f"{parent} failed ({last_error!r}); using local fallback "
+        f"{fallback_root}",
+        flush=True,
+    )
+    fallback_root.mkdir(parents=True)
+    candidate = fallback_root / (prefix + uuid.uuid4().hex)
+    mkdir(candidate)
+    return candidate
 
 
 def _walk_files(folder):
@@ -327,7 +354,11 @@ class ExportCache:
         workers=None,
         logger=None,
     ):
-        self.root = Path(root)
+        # Resolve junctions/symlinks: creating cache entries through a
+        # Windows junction path can fail with WinError 183 even though
+        # reads through it work, so operate on the real target.
+        Path(root).mkdir(parents=True, exist_ok=True)
+        self.root = Path(os.path.realpath(root))
         self.dotnet = str(dotnet)
         self.assetstudio = Path(assetstudio)
         self.managed = Path(managed)
