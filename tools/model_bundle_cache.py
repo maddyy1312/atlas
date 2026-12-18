@@ -328,6 +328,25 @@ class BundleCache:
                         stderr=stream,
                         check=True,
                     )
+            # Sidecar index: a cache hit otherwise re-parses assets.xml
+            # and recursively walks dump/meshes for every batch, which
+            # is the warm-reimport cost on Windows.  Keyed by the dump
+            # type set so a collider extension rebuilds it.
+            sidecar = folder / "prepared-index.json"
+            if sidecar.is_file():
+                try:
+                    doc = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+                except ValueError:
+                    doc = None
+                if doc and doc.get("dump_types") == sorted(self.dump_types):
+                    return (
+                        group,
+                        folder,
+                        [tuple(row) for row in doc["assets"]],
+                        doc["meshes"],
+                        doc["containers"],
+                        doc["links"],
+                    )
             items, containers = rows_and_containers(folder / "info")
             dump = folder / "dump"
             assets = []
@@ -342,14 +361,22 @@ class BundleCache:
                 mesh = geometry.get((source, str(ident)))
                 if kind == "Mesh" and mesh:
                     meshes[source + "|" + str(ident)] = str(mesh)
-            return (
-                group,
-                folder,
-                assets,
-                meshes,
-                containers,
-                json.loads((folder / "sources.json").read_text(encoding="utf-8-sig")),
+            links = json.loads(
+                (folder / "sources.json").read_text(encoding="utf-8-sig")
             )
+            sidecar.write_text(
+                json.dumps(
+                    {
+                        "dump_types": sorted(self.dump_types),
+                        "assets": assets,
+                        "meshes": meshes,
+                        "containers": containers,
+                        "links": links,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return (group, folder, assets, meshes, containers, links)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             # Report finished batches immediately; a slow first submission
