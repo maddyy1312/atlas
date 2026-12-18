@@ -874,6 +874,17 @@ class Importer:
         if self.cancelled():
             raise ImportCancelled("Import cancelled; last complete dataset retained.")
 
+    def _log_marker(self, message):
+        """Elapsed-timestamped marker in the raw import.log, so the raw
+        log can be lined up against the UI log and per-command durations
+        read straight off it. Best effort: markers never fail an import."""
+        try:
+            with self.log.open("a", encoding="utf8") as log:
+                elapsed = format_elapsed(time.monotonic() - _import_started)
+                log.write(f"[{elapsed}] {message}\n")
+        except (OSError, AttributeError):
+            pass
+
     # Give each extraction process its own process group so cancellation also stops its child tools.
     def run(self, command, *, label=None, cwd=None):
         self.check_cancel()
@@ -882,7 +893,10 @@ class Importer:
         activity = label or self.stage
         emit(stage=self.stage, message="Starting " + activity, progress=None)
         with self.log.open("a", encoding="utf8") as log:
-            log.write("\nCOMMAND " + repr([str(v) for v in command]) + "\n")
+            elapsed = format_elapsed(time.monotonic() - _import_started)
+            log.write(
+                f"\n[{elapsed}] COMMAND " + repr([str(v) for v in command]) + "\n"
+            )
             log.flush()
             kw = {
                 "cwd": str(cwd or self.build),
@@ -1047,6 +1061,11 @@ class Importer:
                 self._timing().record(
                     "tool", label or self.stage, time.monotonic() - started
                 )
+                self._log_marker(
+                    f"FAILED {label or self.stage} "
+                    f"(exit {process.returncode}) after "
+                    f"{format_duration(time.monotonic() - started)}"
+                )
                 tail = self.log.read_text(errors="replace", encoding="utf-8-sig")[
                     -5000:
                 ]
@@ -1056,6 +1075,9 @@ class Importer:
                 )
         duration = time.monotonic() - started
         self._timing().record("tool", label or self.stage, duration)
+        self._log_marker(
+            f"Finished {label or self.stage} in {format_duration(duration)}"
+        )
         emit(
             stage=self.stage,
             message=f"Finished {label or self.stage} in {format_duration(duration)}",
@@ -1070,6 +1092,7 @@ class Importer:
 
     def step(self, name):
         self.stage = name
+        self._log_marker(f"STAGE {name}")
         emit(stage=name, message=name, progress=None)
         with self.__dict__.setdefault("_step_lock", threading.Lock()):
             self.completed += 1

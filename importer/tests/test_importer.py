@@ -1,6 +1,6 @@
 """Asset-free tests: fake layouts and cancellation never need copied game data."""
 
-import argparse, importlib.util, json, subprocess, sys, tempfile, threading, unittest
+import argparse, importlib.util, json, re, subprocess, sys, tempfile, threading, unittest
 from pathlib import Path
 
 MODULE = Path(__file__).resolve().parents[1] / "import_game.py"
@@ -184,6 +184,26 @@ class ImporterTests(unittest.TestCase):
             self.assertEqual(sibling.read_text(), "keep")
             with self.assertRaisesRegex(ValueError, "dedicated"):
                 importer.asset(game / "resources.assets", game)
+
+    def test_raw_log_command_and_stage_markers_carry_elapsed_timestamps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = object.__new__(module.Importer)
+            imp.log = root / "import.log"
+            imp.build = root
+            imp.env = {}
+            imp.args = argparse.Namespace(cancel_file=None)
+            imp.completed = 0
+            imp.step("Map")
+            imp.run(
+                [sys.executable, "-c", "print('hello')"], label="demo.py"
+            )
+            text = imp.log.read_text(encoding="utf8")
+            stamp = r"\[\d{2}:\d{2}:\d{2}\]"
+            self.assertRegex(text, stamp + r" STAGE Map")
+            self.assertRegex(text, stamp + r" COMMAND \[")
+            self.assertIn("hello", text)
+            self.assertRegex(text, stamp + r" Finished demo\.py in ")
 
     def test_incomplete_dataset_fails_validation(self):
         with tempfile.TemporaryDirectory() as temp:
