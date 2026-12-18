@@ -148,8 +148,7 @@ pub fn load(root: &Path, nv: usize, ni: usize) -> Result<Data, String> {
         return Err("Invalid terrain colour vertex types or materials.".into());
     }
     let mut seen = [false; 256];
-    let mut images = vec![];
-    let mut decoded_bytes = 0usize;
+    let mut names: Vec<String> = vec![];
     for m in &index.materials {
         if seen[m.kind as usize] {
             return Err("Duplicate terrain material type.".into());
@@ -177,7 +176,7 @@ pub fn load(root: &Path, nv: usize, ni: usize) -> Result<Data, String> {
             return Err("Nonfinite terrain material properties.".into());
         }
         for name in [&m.main, &m.side, &m.cap].into_iter().flatten() {
-            if images.iter().any(|(n, _)| n == name) {
+            if names.iter().any(|n| n == name) {
                 continue;
             }
             if Path::new(name).is_absolute()
@@ -187,26 +186,56 @@ pub fn load(root: &Path, nv: usize, ni: usize) -> Result<Data, String> {
             {
                 return Err("Invalid terrain texture path.".into());
             }
-            let path = dir.join(name);
-            safe(&path)?;
-            let mut reader = image::ImageReader::open(path)
-                .map_err(|e| format!("Terrain texture {name}: {e}"))?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(4096);
-            limits.max_image_height = Some(4096);
-            limits.max_alloc =
-                Some((512 * 1024 * 1024 - decoded_bytes).min(128 * 1024 * 1024) as u64);
-            reader.limits(limits);
-            let img = reader
-                .decode()
-                .map_err(|e| format!("Terrain texture {name}: {e}"))?
-                .to_rgba8();
-            decoded_bytes += img.as_raw().len();
-            if decoded_bytes > 512 * 1024 * 1024 {
-                return Err("Terrain textures exceed the 512 MiB decoding budget.".into());
-            }
-            images.push((name.clone(), img));
+            safe(&dir.join(name))?;
+            names.push(name.clone());
         }
+    }
+    // PNG decoding dominated first textured-map load when done serially on one
+    // worker. Decode the (few dozen) material textures in parallel; order and
+    // the total budget check are unchanged.
+    let decode = |name: &String| -> Result<(String, image::RgbaImage), String> {
+        let mut reader = image::ImageReader::open(dir.join(name))
+            .map_err(|e| format!("Terrain texture {name}: {e}"))?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let img = reader
+            .decode()
+            .map_err(|e| format!("Terrain texture {name}: {e}"))?
+            .to_rgba8();
+        Ok((name.clone(), img))
+    };
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let mut images = Vec::with_capacity(names.len());
+    for chunk in names.chunks(workers) {
+        let decoded: Vec<_> = std::thread::scope(|scope| {
+            chunk
+                .iter()
+                .map(|name| scope.spawn(|| decode(name)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("Terrain texture decode panicked.".into()))
+                })
+                .collect()
+        });
+        for result in decoded {
+            images.push(result?);
+        }
+    }
+    if images
+        .iter()
+        .map(|(_, img)| img.as_raw().len())
+        .sum::<usize>()
+        > 512 * 1024 * 1024
+    {
+        return Err("Terrain textures exceed the 512 MiB decoding budget.".into());
     }
     if types.iter().any(|t| !seen[*t as usize]) {
         return Err("Terrain vertex references a missing material.".into());
@@ -317,8 +346,26 @@ pub fn load_tile_types(
         None => Ok(None),
     }
 }
+#[derive(Clone)]
+struct TerrainUniforms {
+    material: Option<glow::UniformLocation>,
+    texture: Option<glow::UniformLocation>,
+    cap_texture: Option<glow::UniformLocation>,
+    has_terrain_tex: Option<glow::UniformLocation>,
+    side_scale: Option<glow::UniformLocation>,
+    cap_scale: Option<glow::UniformLocation>,
+    side_offset: Option<glow::UniformLocation>,
+    cap_offset: Option<glow::UniformLocation>,
+    side_color: Option<glow::UniformLocation>,
+    cap_color: Option<glow::UniformLocation>,
+    cap_edge: Option<glow::UniformLocation>,
+    cap_params: Option<glow::UniformLocation>,
+    textured: Option<glow::UniformLocation>,
+}
 pub struct Gpu {
     shared_textures: bool,
+    material_textures: Vec<(Option<glow::Texture>, Option<glow::Texture>)>,
+    uniforms: std::cell::RefCell<Option<(glow::Program, TerrainUniforms)>>,
     pub elements: glow::Buffer,
     type_buffer: glow::Buffer,
     white_texture: glow::Texture,
@@ -391,8 +438,22 @@ impl Gpu {
                 }
                 textures.push((name, t));
             }
+            let material_textures = data
+                .materials
+                .iter()
+                .map(|m| {
+                    let side = m.side.as_ref().or(m.main.as_ref());
+                    let cap = m.cap.as_ref().or(side);
+                    let find = |name: Option<&String>| {
+                        name.and_then(|n| textures.iter().find(|(s, _)| s == n).map(|(_, t)| *t))
+                    };
+                    (find(side), find(cap))
+                })
+                .collect();
             Ok(Self {
                 shared_textures: false,
+                material_textures,
+                uniforms: std::cell::RefCell::new(None),
                 elements,
                 type_buffer,
                 white_texture,
@@ -414,6 +475,7 @@ impl Gpu {
             },
         )?;
         gpu.textures = palette.textures.clone();
+        gpu.material_textures = palette.material_textures.clone();
         gpu.shared_textures = true;
         Ok(gpu)
     }
@@ -470,37 +532,56 @@ impl Gpu {
     pub unsafe fn draw(&self, gl: &glow::Context, program: glow::Program) {
         // SAFETY: called with a current GL context (egui_glow paint callback or test harness); handles are owned by this struct and slices are sized to the uploads/draws.
         unsafe {
+            // Resolve uniform locations once per program. Full-detail mode draws
+            // every tile x material each frame; querying the driver for ~13
+            // locations per batch was a major per-frame stall.
+            let uniforms = {
+                let mut cache = self.uniforms.borrow_mut();
+                if cache.as_ref().is_none_or(|(p, _)| *p != program) {
+                    let get = |name: &str| gl.get_uniform_location(program, name);
+                    *cache = Some((
+                        program,
+                        TerrainUniforms {
+                            material: get("u_material"),
+                            texture: get("u_texture"),
+                            cap_texture: get("u_cap_texture"),
+                            has_terrain_tex: get("u_has_terrain_tex"),
+                            side_scale: get("u_side_scale"),
+                            cap_scale: get("u_cap_scale"),
+                            side_offset: get("u_side_offset"),
+                            cap_offset: get("u_cap_offset"),
+                            side_color: get("u_side_color"),
+                            cap_color: get("u_cap_color"),
+                            cap_edge: get("u_cap_edge"),
+                            cap_params: get("u_cap_params"),
+                            textured: get("u_textured"),
+                        },
+                    ));
+                }
+                cache.as_ref().unwrap().1.clone()
+            };
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.elements));
-            gl.uniform_1_f32(gl.get_uniform_location(program, "u_textured").as_ref(), 2.);
+            gl.uniform_1_f32(uniforms.textured.as_ref(), 2.);
             for &(i, start, count) in &self.batches {
                 let m = &self.materials[i];
-                gl.uniform_1_f32(
-                    gl.get_uniform_location(program, "u_material").as_ref(),
-                    m.kind as f32,
-                );
-                let side = m.side.as_ref().or(m.main.as_ref());
-                let cap = m.cap.as_ref().or(side);
-                for (unit, uniform, name) in [(0, "u_texture", side), (1, "u_cap_texture", cap)] {
+                gl.uniform_1_f32(uniforms.material.as_ref(), m.kind as f32);
+                let (side_tex, cap_tex) = self
+                    .material_textures
+                    .get(i)
+                    .copied()
+                    .unwrap_or((None, None));
+                for (unit, uniform, texture) in [
+                    (0, &uniforms.texture, side_tex),
+                    (1, &uniforms.cap_texture, cap_tex),
+                ] {
                     gl.active_texture(glow::TEXTURE0 + unit);
-                    gl.bind_texture(
-                        glow::TEXTURE_2D,
-                        name.and_then(|n| {
-                            self.textures.iter().find(|(s, _)| s == n).map(|(_, t)| *t)
-                        })
-                        .or(Some(self.white_texture)),
-                    );
-                    gl.uniform_1_i32(
-                        gl.get_uniform_location(program, uniform).as_ref(),
-                        unit as i32,
-                    );
+                    gl.bind_texture(glow::TEXTURE_2D, texture.or(Some(self.white_texture)));
+                    gl.uniform_1_i32(uniform.as_ref(), unit as i32);
                 }
-                let has_side = side.is_some();
-                let has_cap = cap.is_some();
                 gl.uniform_2_f32(
-                    gl.get_uniform_location(program, "u_has_terrain_tex")
-                        .as_ref(),
-                    has_side as u8 as f32,
-                    has_cap as u8 as f32,
+                    uniforms.has_terrain_tex.as_ref(),
+                    side_tex.is_some() as u8 as f32,
+                    cap_tex.is_some() as u8 as f32,
                 );
                 let (ss, so, sc) = if m.side.is_some() {
                     (&m.side_scale, &m.side_offset, &m.side_color)
@@ -513,23 +594,23 @@ impl Gpu {
                     (ss, so, sc)
                 };
                 for (u, v) in [
-                    ("u_side_scale", ss),
-                    ("u_cap_scale", cs),
-                    ("u_side_offset", so),
-                    ("u_cap_offset", co),
+                    (&uniforms.side_scale, ss),
+                    (&uniforms.cap_scale, cs),
+                    (&uniforms.side_offset, so),
+                    (&uniforms.cap_offset, co),
                 ] {
-                    gl.uniform_2_f32_slice(gl.get_uniform_location(program, u).as_ref(), v);
+                    gl.uniform_2_f32_slice(u.as_ref(), v);
                 }
-                for (u, v) in [("u_side_color", sc), ("u_cap_color", cc)] {
-                    gl.uniform_4_f32_slice(gl.get_uniform_location(program, u).as_ref(), v);
+                for (u, v) in [(&uniforms.side_color, sc), (&uniforms.cap_color, cc)] {
+                    gl.uniform_4_f32_slice(u.as_ref(), v);
                 }
                 gl.uniform_2_f32(
-                    gl.get_uniform_location(program, "u_cap_edge").as_ref(),
+                    uniforms.cap_edge.as_ref(),
                     m.cap_threshold,
                     m.cap_border.max(0.001),
                 );
                 gl.uniform_3_f32(
-                    gl.get_uniform_location(program, "u_cap_params").as_ref(),
+                    uniforms.cap_params.as_ref(),
                     if m.cap.is_some() {
                         m.cap_angle.unwrap_or(-1.)
                     } else {
