@@ -7,7 +7,7 @@ after validation; failed/cancelled imports retain the last complete dataset.
 """
 
 from __future__ import annotations
-import argparse, re, array, concurrent.futures, hashlib, json, math, os, shutil, signal, struct, subprocess, sys, time, uuid, threading
+import argparse, copy, re, array, concurrent.futures, hashlib, json, math, os, shutil, signal, struct, subprocess, sys, time, uuid, threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -983,6 +983,7 @@ class Importer:
             ATLAS_GAME_ROOT=str(self.game),
             ATLAS_BUNDLE_DIR=str(self.bundles),
             ATLAS_DOTNET=str(args.dotnet),
+            ATLAS_CATALOG_CACHE=str(self.scratch / "addressables-catalog-cache.json"),
             DOTNET_ROLL_FORWARD="Major",
             PYTHONUNBUFFERED="1",
             PYTHONUTF8="1",
@@ -3450,6 +3451,116 @@ class Importer:
             "tool", "Isolation teardown: " + key, time.monotonic() - started
         )
 
+    def _profile_in_isolation(self, option, textured):
+        """Import an extra map profile beside addon sections.
+
+        map_profiles.execute activates into output/map-imports and
+        reads core seed files from the output, while addon publication
+        swaps the whole output tree; running it directly against the
+        live output could lose the profile in a swap or clone a
+        half-activated tree. Instead it runs against a proxy output
+        (seed files and any existing profile snapshot taken under the
+        publish lock) in an isolated build tree with its own args, and
+        the finished profile is activated into the real output under
+        the publish lock. Generation therefore overlaps addon
+        generation and publication; only the seed snapshot and final
+        activation serialise with publishes.
+        """
+        import map_profiles
+
+        main = self.__dict__.get("_build", self.build)
+        isolated = self.scratch / ("build-profile-" + option["id"])
+        proxy_output = self.scratch / ("profile-output-" + option["id"])
+        for folder in (isolated, proxy_output):
+            if folder.exists() or folder.is_symlink():
+                shutil.rmtree(folder, ignore_errors=True)
+        (isolated / "data").mkdir(parents=True)
+        (isolated / "work").mkdir()
+        for name in ("tools", "evidence"):
+            source = main / name
+            if source.is_dir():
+                shutil.copytree(
+                    source,
+                    isolated / name,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            else:
+                (isolated / name).mkdir()
+        for name in self._SHARED_WORK:
+            source = main / "work" / name
+            source.mkdir(parents=True, exist_ok=True)
+            try:
+                (isolated / "work" / name).symlink_to(
+                    source, target_is_directory=True
+                )
+            except OSError:
+                (isolated / "work" / name).mkdir()
+        proxy_output.mkdir(parents=True)
+        target = self.output / "map-imports" / option["id"]
+        proxy_target = proxy_output / "map-imports" / option["id"]
+        with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+            for name in map_profiles.SEED:
+                source = self.output / name
+                if source.is_file():
+                    sections.copy_file(source, proxy_output / name)
+            previous = sections.read(target, "profile.json", {})
+            if previous:
+                # A textures-only import samples onto the existing mesh;
+                # a mesh import rebuilds mesh/colours from the seeds and
+                # needs only the previous profile record (fingerprint
+                # and readiness) in the proxy.
+                proxy_target.mkdir(parents=True)
+                sections.copy_file(
+                    target / "profile.json", proxy_target / "profile.json"
+                )
+                if previous.get("mesh_ready") and not previous.get(
+                    "textures_ready"
+                ):
+                    for name in (*map_profiles.MAP_FILES, "mesh3d"):
+                        source = target / name
+                        if source.is_dir():
+                            shutil.copytree(
+                                source, proxy_target / name, copy_function=os.link
+                            )
+                        elif source.is_file():
+                            sections.copy_file(source, proxy_target / name)
+            before = (
+                (proxy_target / "profile.json").read_bytes()
+                if (proxy_target / "profile.json").is_file()
+                else None
+            )
+        proxy = copy.copy(self)
+        proxy.args = copy.copy(self.args)
+        proxy.output = proxy_output
+        proxy.env = dict(getattr(self, "env", {}))
+        proxy.rasterizers = {}
+        proxy.__dict__["_local"] = threading.local()
+        proxy.__dict__["_build"] = isolated
+        proxy.build = isolated
+        proxy.stage = self.stage
+        proxy.log = self.log
+        try:
+            map_profiles.execute(
+                proxy,
+                option["id"],
+                "all" if textured else "mesh",
+                "import",
+            )
+            after = (
+                (proxy_target / "profile.json").read_bytes()
+                if (proxy_target / "profile.json").is_file()
+                else None
+            )
+            if after is not None and after != before:
+                self.check_cancel()
+                with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+                    map_profiles.safe_tree(target)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    map_profiles.activate(proxy_target, target)
+        finally:
+            shutil.rmtree(isolated, ignore_errors=True)
+            shutil.rmtree(proxy_output, ignore_errors=True)
+
     def _parallel_dag(self, nodes):
         """Run named nodes concurrently respecting start/join dependencies.
 
@@ -3542,7 +3653,7 @@ class Importer:
                 raise real[0]
             raise next(iter(errors.values()))
 
-    def _setup_nodes(self, extra, map_run):
+    def _setup_nodes(self, extra, map_run, profiles=()):
         """Setup sections as a dependency DAG alongside the map.
 
         True-input audit (generation, before the serialised publish):
@@ -3601,6 +3712,20 @@ class Importer:
             )
 
         nodes = [("map", [], {}, lambda wait: map_run())]
+        # Extra map profiles start once the core map publishes and
+        # overlap the addon sections; see _profile_in_isolation for how
+        # activation stays safe against concurrent publication.
+        for option, textured in profiles:
+            nodes.append(
+                (
+                    "profile-" + option["id"],
+                    ["map"],
+                    {},
+                    lambda wait, option=option, textured=textured: (
+                        self._profile_in_isolation(option, textured)
+                    ),
+                )
+            )
         if "crafting" in present:
             nodes.append(("crafting", [], {}, addon("crafting")))
         if events_key:
@@ -3758,14 +3883,16 @@ class Importer:
                     shutil.rmtree(stage)
 
         try:
-            self._parallel_dag(self._setup_nodes(extra, map_run))
-            for option in choices[1:]:
-                map_profiles.execute(
-                    self,
-                    option["id"],
-                    "all" if option["id"] in textured else "mesh",
-                    "import",
+            self._parallel_dag(
+                self._setup_nodes(
+                    extra,
+                    map_run,
+                    profiles=[
+                        (option, option["id"] in textured)
+                        for option in choices[1:]
+                    ],
                 )
+            )
         finally:
             self.args.keep_work = keep_work
         if not keep_work:

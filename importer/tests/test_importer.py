@@ -602,7 +602,7 @@ class IsolatedAddonAssetTests(unittest.TestCase):
             source = root / "main.bundle"
             source.write_bytes(b"")
 
-            def fake_addon(key):
+            def fake_addon(key, **kwargs):
                 # Exactly what encyclopedia() does for its textures.
                 imp.asset(source, imp.build / "work/encyclopedia-textures")
 

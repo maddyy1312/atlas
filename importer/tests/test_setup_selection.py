@@ -46,6 +46,9 @@ class SetupSelection(unittest.TestCase):
                         (root / "terrain-colours/index.json").write_text("{}")
 
         worker.execute_addon = addon
+        worker._profile_in_isolation = lambda option, textured: calls.append(
+            ("profile", option["id"], textured)
+        )
         worker.tool = lambda *args: calls.append(args)
         worker.schema = lambda **kwargs: calls.append(("schema", kwargs))
         return worker, calls
@@ -53,7 +56,7 @@ class SetupSelection(unittest.TestCase):
     def test_mesh_only_base_and_textured_additional_map_are_independent(self):
         with tempfile.TemporaryDirectory() as temp:
             worker, calls = self.worker(Path(temp))
-            with patch("map_profiles.execute") as profiles, patch("import_game.emit"):
+            with patch("import_game.emit"):
                 worker.execute_setup(
                     "mini2-2m,full-quarter", "event-entries", "full-quarter"
                 )
@@ -62,9 +65,13 @@ class SetupSelection(unittest.TestCase):
                 ("schema", {"events": True, "reference": False, "types": None}),
             )
             self.assertEqual(
-                sorted(calls[1:]), [("event-entries", False), ("map", True)]
+                sorted(calls[1:], key=str),
+                [
+                    ("event-entries", False),
+                    ("map", True),
+                    ("profile", "full-quarter", True),
+                ],
             )
-            profiles.assert_called_once_with(worker, "full-quarter", "all", "import")
             saved = json.loads(
                 (worker.output / "map-imports/mini2-2m/profile.json").read_text()
             )
@@ -74,7 +81,7 @@ class SetupSelection(unittest.TestCase):
     def test_base_textures_and_other_mesh_only_do_not_force_other_textures(self):
         with tempfile.TemporaryDirectory() as temp:
             worker, calls = self.worker(Path(temp))
-            with patch("map_profiles.execute") as profiles, patch("import_game.emit"):
+            with patch("import_game.emit"):
                 worker.execute_setup("mini2-2m,full-quarter", "", "mini2-2m")
             self.assertEqual(
                 calls,
@@ -84,9 +91,9 @@ class SetupSelection(unittest.TestCase):
                         {"events": False, "reference": False, "types": None},
                     ),
                     ("map", False),
+                    ("profile", "full-quarter", False),
                 ],
             )
-            profiles.assert_called_once_with(worker, "full-quarter", "mesh", "import")
             saved = json.loads(
                 (worker.output / "map-imports/mini2-2m/profile.json").read_text()
             )
@@ -116,7 +123,7 @@ class SetupSchemaUnion(unittest.TestCase):
     def test_full_setup_requests_one_union_schema_pass(self):
         with tempfile.TemporaryDirectory() as temp:
             worker, calls = SetupSelection().worker(Path(temp))
-            with patch("map_profiles.execute"), patch("import_game.emit"):
+            with patch("import_game.emit"):
                 worker.execute_setup(
                     "mini2-2m",
                     "encyclopedia,crafting,event-entries,audio,planning,field-guide,base-planner",
@@ -150,7 +157,7 @@ class SetupAddonParallelism(unittest.TestCase):
                 calls.append((key, skip_textures))
 
             worker.execute_addon = addon
-            with patch("map_profiles.execute"), patch("import_game.emit"):
+            with patch("import_game.emit"):
                 worker.execute_setup(
                     "mini2-2m",
                     "encyclopedia,crafting,event-entries,audio,base-planner",
@@ -198,7 +205,7 @@ class SetupDagDependencies(unittest.TestCase):
                 record("end:" + key)
 
             worker.execute_addon = addon
-            with patch("map_profiles.execute"), patch("import_game.emit"):
+            with patch("import_game.emit"):
                 worker.execute_setup(
                     "mini2-2m",
                     "encyclopedia,crafting,events,planning,field-guide,base-planner",
@@ -227,9 +234,69 @@ class SetupDagDependencies(unittest.TestCase):
                     raise ValueError("recipes boom")
 
             worker.execute_addon = addon
-            with patch("map_profiles.execute"), patch("import_game.emit"):
+            with patch("import_game.emit"):
                 with self.assertRaisesRegex(ValueError, "recipes boom"):
                     worker.execute_setup(
                         "mini2-2m", "crafting,base-planner", "mini2-2m"
                     )
             self.assertNotIn("base-planner", started)
+
+
+class ProfileIsolationTests(unittest.TestCase):
+    def worker(self, root):
+        worker, calls = SetupSelection().worker(root)
+        del worker._profile_in_isolation  # use the real method
+        worker.args = SimpleNamespace(
+            keep_work=True, cancel_file=None, terrain_source="mini2"
+        )
+        worker.env = {}
+        for name in ("metadata.json", "biomes.bin", "slots.bin", "cave-batches.json"):
+            (worker.output / name).write_text(name)
+        return worker
+
+    def test_profile_generates_in_proxy_and_activates_under_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            worker = self.worker(root)
+            seen = {}
+
+            def execute(proxy, identity, part, action):
+                seen["output"] = proxy.output
+                seen["build"] = proxy.build
+                seen["args_is_copy"] = proxy.args is not worker.args
+                seen["seeds"] = sorted(p.name for p in proxy.output.iterdir())
+                target = proxy.output / "map-imports" / identity
+                (target / "mesh3d").mkdir(parents=True)
+                (target / "mesh3d/index.json").write_text("{}")
+                (target / "profile.json").write_text(
+                    json.dumps({"id": identity, "mesh_ready": True})
+                )
+
+            option = {"id": "full-1m"}
+            with patch("map_profiles.execute", execute):
+                worker._profile_in_isolation(option, True)
+            self.assertNotEqual(seen["output"], worker.output)
+            self.assertNotEqual(seen["build"], worker.build)
+            self.assertTrue(seen["args_is_copy"])
+            self.assertIn("metadata.json", seen["seeds"])
+            saved = json.loads(
+                (worker.output / "map-imports/full-1m/profile.json").read_text()
+            )
+            self.assertTrue(saved["mesh_ready"])
+            # Proxy and isolated trees are cleaned up.
+            self.assertFalse(seen["output"].exists())
+            self.assertFalse(seen["build"].exists())
+
+    def test_unchanged_profile_is_not_reactivated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            worker = self.worker(root)
+            target = worker.output / "map-imports/full-1m"
+            target.mkdir(parents=True)
+            (target / "profile.json").write_text(
+                json.dumps({"id": "full-1m", "mesh_ready": True, "textures_ready": True})
+            )
+            (target / "keep.txt").write_text("keep")
+            with patch("map_profiles.execute", lambda *args: None):
+                worker._profile_in_isolation({"id": "full-1m"}, True)
+            self.assertEqual((target / "keep.txt").read_text(), "keep")

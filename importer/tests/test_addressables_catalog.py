@@ -2,12 +2,16 @@
 
 import base64
 import struct
+import json
+import os
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from addressables_catalog import decode, label_dependencies
+from addressables_catalog import decode, label_dependencies, load
 from extract_crafting_icons import atlas_dependencies
 
 
@@ -107,3 +111,25 @@ class CatalogTests(unittest.TestCase):
         initialization = b"".join(string("") for _ in range(4))
         with self.assertRaises(ValueError):
             decode(prefix + initialization * 2 + integer(-1))
+
+
+class SharedParseCacheTests(unittest.TestCase):
+    def test_load_shares_parse_and_invalidates_on_source_change(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "catalog.json"
+            cache = root / "cache.json"
+            doc = {"m_LocatorId": "x", "m_InternalIds": ["a.bundle"]}
+            source.write_text(json.dumps(doc))
+            with patch.dict(os.environ, {"ATLAS_CATALOG_CACHE": str(cache)}):
+                self.assertEqual(load(source), doc)
+                self.assertTrue(cache.is_file())
+                # Second load is served from the shared cache even if
+                # decoding would now fail on the same fingerprint.
+                with patch(
+                    "addressables_catalog.decode", side_effect=AssertionError
+                ):
+                    self.assertEqual(load(source), doc)
+                doc["m_InternalIds"] = ["b.bundle", "c.bundle"]
+                source.write_text(json.dumps(doc))
+                self.assertEqual(load(source), doc)

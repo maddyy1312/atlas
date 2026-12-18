@@ -7,7 +7,9 @@ Return the JSON table representation used by Atlas's dependency resolvers.
 
 import base64
 import json
+import os
 import struct
+import uuid
 from pathlib import Path
 
 LIMIT = 128 * 1024 * 1024
@@ -92,8 +94,42 @@ def decode(data):
 
 
 def load(path):
-    with Path(path).open("rb") as file:
-        return decode(file.read(LIMIT + 1))
+    """Decode a catalog, sharing the parse across importer tool processes.
+
+    Crafting icons, encyclopedia prefabs and base-planner each parse
+    the same aa/catalog in separate processes, now concurrently. When
+    the importer sets ATLAS_CATALOG_CACHE, the first parse is cached
+    there keyed by the source path/size/mtime and later processes read
+    the decoded JSON instead of re-decoding. Any cache problem falls
+    back to decoding the source; the game files stay read-only.
+    """
+    path = Path(path)
+    cache = os.environ.get("ATLAS_CATALOG_CACHE")
+    fingerprint = None
+    if cache:
+        try:
+            stat = path.stat()
+            fingerprint = [str(path.resolve()), stat.st_size, stat.st_mtime_ns]
+            saved = json.loads(Path(cache).read_text(encoding="utf-8"))
+            if saved.get("fingerprint") == fingerprint:
+                return saved["catalog"]
+        except (OSError, ValueError, KeyError, TypeError):
+            fingerprint = fingerprint  # decode below, then try to store
+    with path.open("rb") as file:
+        catalog = decode(file.read(LIMIT + 1))
+    if cache and fingerprint is not None:
+        try:
+            target = Path(cache)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(target.name + "." + uuid.uuid4().hex)
+            temporary.write_text(
+                json.dumps({"fingerprint": fingerprint, "catalog": catalog}),
+                encoding="utf-8",
+            )
+            temporary.replace(target)
+        except OSError:
+            pass
+    return catalog
 
 
 def label_dependencies(catalog, label):
