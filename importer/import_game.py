@@ -2090,6 +2090,25 @@ class Importer:
         ]
         if getattr(self, "identity", "subnautica") == "below-zero":
             prefixes = ["main.unity_", "essentials.unity_"]
+        # discover() in extract_event_audio.py only opens dumps of the named
+        # component types below, plus emitter components whose "asset"
+        # pointer it follows (FMOD_StudioEventEmitter, FMOD_CustomEmitter and
+        # friends).  A MonoBehaviour's asset name is its script type, as the
+        # planning()/encyclopedia() name filters already rely on, so the dump
+        # pass can be name-filtered instead of dumping every component,
+        # GameObject and Transform in each scene bundle (~20k dumps).
+        # The Sunbeam bundles keep the full dump: VFXSunbeam's shoot-down
+        # sounds are resolved by walking the effect prefab's
+        # GameObject/Transform/component graph, and those two bundles are
+        # small.  The raw pass stays unfiltered MonoBehaviour-only: FMODAsset
+        # event paths and the emitter-header fallback are both
+        # MonoBehaviour-class assets, FMODAsset names are not known to be
+        # filterable, and GameObject/Transform raw bytes are never read.
+        dump_filter = (
+            "^(PDAData|PDADataV2|FMODGameParams|Incubator|"
+            "IntroLifepodDirector|LaunchRocket|SubFire|CrashedShipExploder|"
+            "VFXSunbeam|FMOD.*|.*[Ee]mitter.*)$"
+        )
         for index, prefix in enumerate(prefixes):
             if index >= 6 and not any(self.bundles.glob(prefix + "*.bundle")):
                 continue
@@ -2098,20 +2117,47 @@ class Importer:
                 if prefix == "main.unity_"
                 else self.bundle(prefix)
             )
-            for mode, sub in [("dump", "dump"), ("exportRaw", "raw")]:
-                self.asset(
-                    bundle,
-                    audio / str(index) / sub,
-                    "-m",
-                    mode,
-                    "--load-all",
+            if prefix in (
+                "sunbeameventlocalvolume.prefab_",
+                "precursor_gun.prefab_",
+            ):
+                dump_options = (
                     "-t",
                     "monoBehaviour,gameObject,transform",
-                    "-f",
-                    "assetName_pathID",
-                    "-g",
-                    "none",
                 )
+            else:
+                dump_options = (
+                    "-t",
+                    "monoBehaviour",
+                    "--filter-by-name",
+                    dump_filter,
+                    "--filter-with-regex",
+                )
+            self.asset(
+                bundle,
+                audio / str(index) / "dump",
+                "-m",
+                "dump",
+                "--load-all",
+                *dump_options,
+                "-f",
+                "assetName_pathID",
+                "-g",
+                "none",
+            )
+            self.asset(
+                bundle,
+                audio / str(index) / "raw",
+                "-m",
+                "exportRaw",
+                "--load-all",
+                "-t",
+                "monoBehaviour",
+                "-f",
+                "assetName_pathID",
+                "-g",
+                "none",
+            )
         self.tool(
             "extract_event_audio.py",
             "--game",

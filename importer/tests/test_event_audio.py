@@ -1,5 +1,6 @@
-import importlib.util, json, struct, tempfile, unittest, wave, array
+import importlib.util, json, struct, sys, tempfile, unittest, wave, array
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 MODULE = Path(__file__).resolve().parents[2] / "tools/extract_event_audio.py"
@@ -204,6 +205,401 @@ class EventAudioTests(unittest.TestCase):
                 record["render_parameters"], {"depth": -30.0, "time": 0.0}
             )
             self.assertTrue(all(not kw for _, _, kw in calls))
+
+
+def _pointer(field, pid, kind="FMODAsset"):
+    return (
+        f"PPtr<{kind}> {field}\n\tint m_FileID = 0\n\tSInt64 m_PathID = {pid}\n"
+    )
+
+
+def _fmod_asset(event):
+    value = event.encode()
+    return struct.pack("<I", len(value)) + value + b"\0" * 8
+
+
+def _emitter_raw(asset_pid):
+    # MonoBehaviour header (28 bytes), empty aligned name, asset PPtr first.
+    return b"\0" * 28 + struct.pack("<I", 0) + struct.pack("<iq", 0, asset_pid)
+
+
+# (group, subfolder, filename, content, kept_by_narrowed_export)
+# Group "0" is a scene bundle (name-filtered dump); group "7" is a Sunbeam
+# bundle (full dump retained).  Raw GameObject/Transform bytes are dropped
+# everywhere; raw MonoBehaviours are kept everywhere.
+FIXTURE = [
+    (
+        "0",
+        "dump",
+        "PDAData @1.txt",
+        "MonoBehaviour PDAData\nList`1 log\n\t\t\t[0]\n\t\t\tEntryData data\n"
+        '\t\t\t\tstring key = "RadioA"\n\t\t\t\t' + _pointer("sound", 101),
+        True,
+    ),
+    ("0", "raw", "clip @101.dat", _fmod_asset("event:/voice/radio_a"), True),
+    (
+        "0",
+        "dump",
+        "FMODGameParams @2.txt",
+        "MonoBehaviour FMODGameParams\n\tstring onlyInBiome = SafeShallows\n\t"
+        + _pointer("loopingEmitter", 201, "FMOD_StudioEventEmitter"),
+        True,
+    ),
+    (
+        "0",
+        "dump",
+        "FMOD_StudioEventEmitter @201.txt",
+        "MonoBehaviour FMOD_StudioEventEmitter\n\t" + _pointer("asset", 202),
+        True,
+    ),
+    ("0", "raw", "FMOD_StudioEventEmitter @201.dat", _emitter_raw(202), True),
+    ("0", "raw", "clip @202.dat", _fmod_asset("event:/music/main_theme"), True),
+    (
+        "0",
+        "dump",
+        "Incubator @3.txt",
+        "MonoBehaviour Incubator\n\t" + _pointer("hatchSound", 301, "Object"),
+        True,
+    ),
+    # Emitter with no usable dump: only the raw-header fallback resolves it.
+    ("0", "raw", "emitter @301.dat", _emitter_raw(302), True),
+    ("0", "raw", "clip @302.dat", _fmod_asset("event:/creature/hatch"), True),
+    (
+        "0",
+        "dump",
+        "LaunchRocket @4.txt",
+        "MonoBehaviour LaunchRocket\n\t"
+        + _pointer("launchSound", 401)
+        + "\tStoryGoal goal\n\t\tstring key = \"LaunchGoal\"\n",
+        True,
+    ),
+    ("0", "raw", "clip @401.dat", _fmod_asset("event:/vehicle/launch"), True),
+    (
+        "0",
+        "dump",
+        "SubFire @5.txt",
+        "MonoBehaviour SubFire\n\t" + _pointer("fireSound", 501, "Object"),
+        True,
+    ),
+    (
+        "0",
+        "dump",
+        "FMOD_CustomEmitter @501.txt",
+        "MonoBehaviour FMOD_CustomEmitter\n\t" + _pointer("asset", 502),
+        True,
+    ),
+    ("0", "raw", "clip @502.dat", _fmod_asset("event:/fire/burning"), True),
+    (
+        "0",
+        "dump",
+        "CrashedShipExploder @6.txt",
+        "MonoBehaviour CrashedShipExploder\n\t" + _pointer("explosionSound", 601),
+        True,
+    ),
+    (
+        "0",
+        "raw",
+        "clip @601.dat",
+        _fmod_asset("event:/story/aurora_explosion"),
+        True,
+    ),
+    (
+        "0",
+        "dump",
+        "IntroLifepodDirector @7.txt",
+        "MonoBehaviour IntroLifepodDirector\n\t" + _pointer("introMusic", 701),
+        True,
+    ),
+    ("0", "raw", "clip @701.dat", _fmod_asset("event:/music/intro"), True),
+    # Unreferenced emitter: the name filter keeps it, discover ignores it.
+    (
+        "0",
+        "dump",
+        "FMOD_StudioEventEmitter @950.txt",
+        "MonoBehaviour FMOD_StudioEventEmitter\n\t" + _pointer("asset", 101),
+        True,
+    ),
+    # Noise the narrowed scene dump drops: other components and the
+    # GameObject/Transform graph outside the Sunbeam bundles.
+    (
+        "0",
+        "dump",
+        "Player @900.txt",
+        "MonoBehaviour Player\n\t" + _pointer("sound", 101),
+        False,
+    ),
+    (
+        "0",
+        "dump",
+        "SomeComponent @901.txt",
+        "MonoBehaviour SomeComponent\n\t" + _pointer("asset", 101),
+        False,
+    ),
+    ("0", "raw", "SomeComponent @901.dat", b"\0" * 64, True),
+    (
+        "0",
+        "dump",
+        "Aurora @902.txt",
+        "GameObject Aurora\n\t" + _pointer("component", 201, "Component"),
+        False,
+    ),
+    ("0", "raw", "Aurora @902.dat", b"\0" * 64, False),
+    (
+        "0",
+        "dump",
+        "Aurora @903.txt",
+        "Transform Aurora\n\t" + _pointer("m_GameObject", 902, "GameObject"),
+        False,
+    ),
+    ("0", "raw", "Aurora @903.dat", b"\0" * 64, False),
+    # Sunbeam bundle: full dump, so the GameObject/Transform walk survives.
+    (
+        "7",
+        "dump",
+        "VFXSunbeam @10.txt",
+        "MonoBehaviour VFXSunbeam\n\t"
+        + _pointer("shootDownSFX", 1001, "GameObject")
+        + "\t"
+        + _pointer("shootDownSFXNoVoice", 1101, "Transform"),
+        True,
+    ),
+    (
+        "7",
+        "dump",
+        "SunbeamEffect @1001.txt",
+        "GameObject SunbeamEffect\n\t" + _pointer("component", 1002, "Component"),
+        True,
+    ),
+    ("7", "raw", "SunbeamEffect @1001.dat", b"\0" * 64, False),
+    (
+        "7",
+        "dump",
+        "FMOD_CustomEmitter @1002.txt",
+        "MonoBehaviour FMOD_CustomEmitter\n\t" + _pointer("asset", 1003),
+        True,
+    ),
+    ("7", "raw", "FMOD_CustomEmitter @1002.dat", _emitter_raw(1003), True),
+    (
+        "7",
+        "raw",
+        "clip @1003.dat",
+        _fmod_asset("event:/story/sunbeam_shootdown_voice"),
+        True,
+    ),
+    (
+        "7",
+        "dump",
+        "SunbeamEffect @1101.txt",
+        "Transform SunbeamEffect\n\t" + _pointer("data", 1103, "Transform"),
+        True,
+    ),
+    ("7", "raw", "SunbeamEffect @1101.dat", b"\0" * 64, False),
+    (
+        "7",
+        "dump",
+        "Child @1103.txt",
+        "Transform Child\n\t" + _pointer("m_GameObject", 1104, "GameObject"),
+        True,
+    ),
+    (
+        "7",
+        "dump",
+        "Child @1104.txt",
+        "GameObject Child\n\t" + _pointer("component", 1105, "Component"),
+        True,
+    ),
+    (
+        "7",
+        "dump",
+        "FMOD_CustomEmitter @1105.txt",
+        "MonoBehaviour FMOD_CustomEmitter\n\t" + _pointer("asset", 1106),
+        True,
+    ),
+    (
+        "7",
+        "raw",
+        "clip @1106.dat",
+        _fmod_asset("event:/story/sunbeam_shootdown_novoice"),
+        True,
+    ),
+    (
+        "7",
+        "dump",
+        "Player @1900.txt",
+        "MonoBehaviour Player\n\t" + _pointer("sound", 1003),
+        True,
+    ),
+]
+
+
+class NarrowedExportEquivalenceTests(unittest.TestCase):
+    def build_tree(self, root, narrowed):
+        for group, sub, name, content, kept in FIXTURE:
+            if narrowed and not kept:
+                continue
+            folder = root / group / sub
+            folder.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                (folder / name).write_bytes(content)
+            else:
+                (folder / name).write_text(content)
+
+    def document(self):
+        return {
+            "events": [
+                dict(
+                    id="RadioA",
+                    category="Radio",
+                    message="hello",
+                    effects=[],
+                ),
+                dict(id="LaunchGoal", category="Story", effects=[]),
+                dict(id="PDASunbeamDestroyEventInRange", effects=[]),
+                dict(id="PDASunbeamDestroyEventOutOfRange", effects=[]),
+                dict(id="SunbeamCheckPlayerRange", effects=[]),
+            ]
+        }
+
+    def test_narrowed_exports_discover_identical_references(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            results = []
+            for label, narrowed in [("full", False), ("narrowed", True)]:
+                tree = root / label
+                self.build_tree(tree, narrowed)
+                document = self.document()
+                refs = audio.discover(
+                    tree, document, ["event:/music/bank_only_song"]
+                )
+                results.append((refs, document))
+            self.assertEqual(results[0], results[1])
+            refs = results[1][0]
+            # The fixture really exercises every resolution path, so the
+            # equality above is not vacuous.
+            events = {
+                track["source_event"]
+                for tracks in refs.values()
+                for track in tracks
+            }
+            self.assertEqual(
+                events,
+                {
+                    "event:/voice/radio_a",
+                    "event:/music/main_theme",
+                    "event:/creature/hatch",
+                    "event:/vehicle/launch",
+                    "event:/fire/burning",
+                    "event:/story/aurora_explosion",
+                    "event:/music/intro",
+                    "event:/story/sunbeam_shootdown_voice",
+                    "event:/story/sunbeam_shootdown_novoice",
+                    "event:/music/bank_only_song",
+                },
+            )
+            self.assertIn("world:aurora-explosion", refs)
+            self.assertIn("SunbeamCheckPlayerRange", refs)
+
+
+class EventAudioExportArgumentTests(unittest.TestCase):
+    def run_event_audio(self, root, identity="subnautica"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import import_game
+
+        worker = import_game.Importer.__new__(import_game.Importer)
+        worker.build = root / "build"
+        (worker.build / "data").mkdir(parents=True)
+        worker.game = root / "game"
+        worker.bundles = root / "bundles"
+        worker.bundles.mkdir()
+        for prefix in ("sunbeameventlocalvolume.prefab_", "precursor_gun.prefab_"):
+            (worker.bundles / (prefix + "hash.bundle")).write_bytes(b"bundle")
+        worker.identity = identity
+        calls = []
+        worker.asset = lambda source, destination, *options: calls.append(
+            (Path(source).name, Path(destination), options)
+        )
+        worker.tool = lambda *args: None
+        worker.step = lambda *args: None
+        worker.bundle = lambda prefix: Path(prefix + "hash.bundle")
+        worker.reference_main = lambda: Path("main.unity_hash.bundle")
+        sections = SimpleNamespace(
+            read=lambda folder, name: {"events": []},
+            audio_index=lambda document: {"tracks": []},
+        )
+        with patch.object(import_game, "sections", sections):
+            worker.event_audio()
+        return worker, calls
+
+    def test_export_arguments_are_narrowed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = self.run_event_audio(Path(temp))
+            self.assertEqual(len(calls), 16)
+            audio_root = worker.build / "work/event-audio-source"
+            for index in range(8):
+                dump, raw = calls[2 * index], calls[2 * index + 1]
+                self.assertEqual(dump[1], audio_root / str(index) / "dump")
+                self.assertEqual(raw[1], audio_root / str(index) / "raw")
+                # Raw pass: unfiltered MonoBehaviour only, every bundle.
+                self.assertEqual(
+                    raw[2],
+                    (
+                        "-m",
+                        "exportRaw",
+                        "--load-all",
+                        "-t",
+                        "monoBehaviour",
+                        "-f",
+                        "assetName_pathID",
+                        "-g",
+                        "none",
+                    ),
+                )
+                if index >= 6:
+                    # Sunbeam bundles keep the full traversal dump.
+                    self.assertEqual(
+                        dump[2],
+                        (
+                            "-m",
+                            "dump",
+                            "--load-all",
+                            "-t",
+                            "monoBehaviour,gameObject,transform",
+                            "-f",
+                            "assetName_pathID",
+                            "-g",
+                            "none",
+                        ),
+                    )
+                else:
+                    options = dump[2]
+                    self.assertEqual(
+                        options[:5],
+                        ("-m", "dump", "--load-all", "-t", "monoBehaviour"),
+                    )
+                    self.assertIn("--filter-with-regex", options)
+                    pattern = options[options.index("--filter-by-name") + 1]
+                    self.assertNotIn(",", pattern)
+                    for name in (
+                        "PDAData",
+                        "PDADataV2",
+                        "FMODGameParams",
+                        "Incubator",
+                        "IntroLifepodDirector",
+                        "LaunchRocket",
+                        "SubFire",
+                        "CrashedShipExploder",
+                        "VFXSunbeam",
+                        "[Ee]mitter",
+                    ):
+                        self.assertIn(name, pattern)
+
+    def test_below_zero_export_arguments_are_narrowed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, calls = self.run_event_audio(Path(temp), identity="below-zero")
+            self.assertEqual(len(calls), 4)
+            for _, _, options in calls:
+                self.assertNotIn("gameObject", " ".join(options))
+                self.assertNotIn("transform", " ".join(options))
 
 
 if __name__ == "__main__":
