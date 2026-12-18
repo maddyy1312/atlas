@@ -214,8 +214,22 @@ STATS = {
 }
 for entity in META["types"]:
     stem = Path(entity["prefab"]).stem.lower()
-    folder = ROOT / "work/capability-prefabs" / stem
-    if not folder.exists():
+    # Same precedence the old prepare_stats copytree produced: a dump
+    # already in capability-prefabs wins, then poi roots, then ion.
+    folder = next(
+        (
+            candidate
+            for family in (
+                "capability-prefabs",
+                "poi-prefabs",
+                "poi-targets",
+                "ion-prefabs",
+            )
+            if ((candidate := ROOT / "work" / family / stem) / "assets.xml").exists()
+        ),
+        None,
+    )
+    if folder is None:
         continue
     files = list(folder.rglob("*.txt"))
     parsed = [(p, p.read_text(errors="replace", encoding="utf-8-sig")) for p in files]

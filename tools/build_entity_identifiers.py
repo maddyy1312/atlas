@@ -33,10 +33,14 @@ def build():
             if stem not in cache:
                 components = []
                 for name in [
+                    # Precedence the old prepare_stats copytree produced
+                    # (capability, poi, poi-targets, ion), then the legacy
+                    # tech-prefabs root it never copied from.
                     "capability-prefabs",
-                    "tech-prefabs",
-                    "poi-targets",
                     "poi-prefabs",
+                    "poi-targets",
+                    "ion-prefabs",
+                    "tech-prefabs",
                 ]:
                     folder = ROOT / "work" / name / stem
                     if (folder / "assets.xml").exists():

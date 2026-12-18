@@ -674,3 +674,30 @@ class SharedBundleOptionTests(unittest.TestCase):
         self.assertIn(prepare[1], self.options("recipes"))
         self.assertIn(prepare[1], self.options("field_guide"))
         self.assertIn(prepare[1], self.options("encyclopedia_reference"))
+class CatalogChainTests(unittest.TestCase):
+    def test_prepare_stats_does_not_copy_dump_roots(self):
+        # The poi/ion --load-all dumps stay where they were exported;
+        # tech-info/capabilities/identifiers/encyclopedia search every
+        # root instead of prepare_stats copying them into
+        # capability-prefabs.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            imp = module.Importer.__new__(module.Importer)
+            imp.build = root / "build"
+            (imp.build / "data").mkdir(parents=True)
+            (imp.build / "work/poi-prefabs/wreck").mkdir(parents=True)
+            (imp.build / "work/poi-prefabs/wreck/assets.xml").write_text("<x/>")
+            (imp.build / "work/poi-prefabs/wreck/1.txt").write_text("dump")
+            (imp.build / "data/metadata.json").write_text(
+                json.dumps({"types": [{"prefab": "World/wreck.prefab"}]})
+            )
+            imp.bundles = root / "bundles"
+            imp.bundles.mkdir()
+            imp.game = root / "game"
+            imp.args = argparse.Namespace(assetstudio=root / "AssetStudio.dll")
+            calls = []
+            imp.tool = lambda *args, **kwargs: calls.append(args)
+            imp.prepare_stats()
+            self.assertEqual(calls[0][0], "prepare_object_capabilities.py")
+            self.assertFalse((imp.build / "work/capability-prefabs").exists())
+            self.assertTrue((imp.build / "work/tech-bundles.json").is_file())

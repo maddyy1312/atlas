@@ -2124,17 +2124,11 @@ class Importer:
             "--assetstudio",
             self.args.assetstudio,
         )
-        # Stat parser uses the same fresh components as capability classification.
-        all_roots = ["capability-prefabs", "poi-prefabs", "poi-targets", "ion-prefabs"]
-        for family in all_roots:
-            source = self.build / "work" / family
-            if not source.exists():
-                continue
-            for folder in source.iterdir():
-                if folder.is_dir() and (folder / "assets.xml").exists():
-                    target = self.build / "work/capability-prefabs" / folder.name
-                    if not target.exists():
-                        shutil.copytree(folder, target)
+        # Consumers search every dump root themselves (capability, poi,
+        # poi-targets, ion, in that precedence); copying the poi/ion
+        # --load-all dumps into capability-prefabs just so they could be
+        # found there cost a silent 25s Mac / 104s Windows of small-file
+        # copying on the catalog critical path.
         bundles = {
             p.name.split(".prefab_")[0]: str(p)
             for p in self.bundles.glob("*.prefab_*.bundle")
@@ -2641,8 +2635,16 @@ class Importer:
             self.build / "work/encyclopedia-prefabs",
             "--output",
             self.build / "data",
-            "--existing",
-            self.build / "work/capability-prefabs",
+            *(
+                argument
+                for family in (
+                    "capability-prefabs",
+                    "poi-prefabs",
+                    "poi-targets",
+                    "ion-prefabs",
+                )
+                for argument in ("--existing", self.build / "work" / family)
+            ),
         )
         self.tool(
             "extract_encyclopedia_details.py",

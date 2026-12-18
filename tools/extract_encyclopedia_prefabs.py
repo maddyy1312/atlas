@@ -695,6 +695,22 @@ def extract(
     schema_probe=None,
     batch_models=True,
 ):
+    # Existing dumps may live in several roots (capability/poi/ion);
+    # first root with a complete dump for a stem wins.
+    existing_roots = (
+        [existing]
+        if existing is None or isinstance(existing, Path)
+        else list(existing)
+    )
+    existing_roots = [root for root in existing_roots if root is not None]
+
+    def existing_dump(stem):
+        for root in existing_roots:
+            candidate = root / stem
+            if (candidate / "assets.xml").is_file():
+                return candidate
+        return None
+
     mapping = prefab_map(
         enttech,
         enum_path,
@@ -800,8 +816,7 @@ def extract(
                 bundle = prefab_bundles.get(stem)
                 if bundle is None or stem in dump_jobs:
                     continue
-                old = existing / stem if existing else None
-                if not models and old is not None and (old / "assets.xml").is_file():
+                if not models and existing_dump(stem) is not None:
                     continue
                 dump_jobs[stem] = dict(
                     source=bundle,
@@ -895,8 +910,8 @@ def extract(
                         )
                 shutil.rmtree(folder)
                 continue
-            old = existing / stem if existing else None
-            use_old = not models and old is not None and (old / "assets.xml").is_file()
+            old = existing_dump(stem)
+            use_old = not models and old is not None
 
             def run(options, destination, source=None):
                 command = [
@@ -1111,7 +1126,7 @@ def main():
     )
     p.add_argument("--dotnet", default="dotnet")
     p.add_argument("--models", action="store_true")
-    p.add_argument("--existing", type=Path)
+    p.add_argument("--existing", type=Path, action="append")
     a = p.parse_args()
     extract(
         a.game,
