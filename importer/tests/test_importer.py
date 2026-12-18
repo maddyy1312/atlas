@@ -491,6 +491,38 @@ class MapDataTests(unittest.TestCase):
             self.assertEqual(doc["width"], 1024)
             self.assertEqual(final, json.dumps(doc) + "\n")
 
+    def test_sampling_starts_at_terrain_finish_not_map_join(self):
+        with tempfile.TemporaryDirectory() as temp:
+            imp = self.importer(Path(temp), identity="below-zero")
+            imp._world_decode = lambda: None
+            events = []
+            sampled = threading.Event()
+            imp.rasterize = lambda metadata_snapshot=None: events.append("terrain")
+
+            def materials():
+                events.append("materials")
+
+            def catalog(world_features=False):
+                # Catalog is still running when sampling happens; it
+                # only finishes after sampling has started.
+                if not sampled.wait(timeout=30):
+                    raise AssertionError("sampling waited for the map join")
+                events.append("catalog")
+
+            def colours(data, materials_ready=False, metadata=None):
+                self.assertTrue(materials_ready)
+                self.assertEqual(metadata.name, "terrain-metadata.json")
+                events.append("sampling")
+                sampled.set()
+
+            imp.terrain_colour_materials = materials
+            imp._world_catalog = catalog
+            imp.terrain_colours = colours
+            self.assertTrue(imp.map_data(textures=True, sample=True))
+            self.assertLess(events.index("terrain"), events.index("sampling"))
+            self.assertLess(events.index("materials"), events.index("sampling"))
+            self.assertLess(events.index("sampling"), events.index("catalog"))
+
     def test_below_zero_without_textures_runs_two_branches(self):
         with tempfile.TemporaryDirectory() as temp:
             imp = self.importer(Path(temp), identity="below-zero")

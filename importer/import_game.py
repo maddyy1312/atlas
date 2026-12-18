@@ -2019,12 +2019,15 @@ class Importer:
                     shutil.rmtree(staging)
         return output
 
-    def terrain_colours(self, data, materials_ready=False):
+    def terrain_colours(self, data, materials_ready=False, metadata=None):
         """Sample materials onto the existing mesh; never invoke a terrain mesher here.
 
         materials_ready means terrain_colour_materials() already ran
         (overlapped with terrain extraction); the palette in
         data/terrain-colours must not be deleted or re-extracted.
+        metadata overrides data/metadata.json for sampling that overlaps
+        the catalog branch rewriting it; TerrainProbe reads only the
+        origin from it, which the snapshot preserves.
         """
         helper = self._terrain_probe_helper()
         output = (
@@ -2038,7 +2041,7 @@ class Importer:
                 helper,
                 self.game,
                 output,
-                data / "metadata.json",
+                metadata or data / "metadata.json",
                 *(
                     ["--materials-folder", data / "mesh3d"]
                     if getattr(self.args, "tiled_mesh", False)
@@ -2895,6 +2898,7 @@ class Importer:
         # Publish raster-aligned metadata only after validating its source inputs.
         if "terrain" in ids:
             owned = list(dict.fromkeys([*owned, "metadata.json", "biomes.bin"]))
+        sampled = False
         if any(p["group"] == "Map" for p in parts) and key != "terrain-colours":
             if key not in (
                 "terrain",
@@ -2926,9 +2930,12 @@ class Importer:
                 self.world_data()
             else:
                 # Only the map group reaches here; overlap material
-                # extraction with terrain/catalog when colours are wanted
-                # (skip_textures already removed them from ids).
-                self.map_data(textures="terrain-colours" in ids)
+                # extraction and mesh sampling with terrain/catalog when
+                # colours are wanted (skip_textures removed them).
+                sampled = self.map_data(
+                    textures="terrain-colours" in ids,
+                    sample="terrain-colours" in ids,
+                )
         if "base-planner" in ids:
             self.base_planner()
         if "aurora-models" in ids and key != "aurora-models":
@@ -2937,7 +2944,7 @@ class Importer:
             self.base_models()
         if "object-models" in ids and key != "object-models":
             self.object_models()
-        if "terrain-colours" in ids:
+        if "terrain-colours" in ids and not sampled:
             self.terrain_colours(
                 self.build / "data" if ids & {"terrain", "mesh3d"} else self.output,
                 # map_data already extracted materials alongside terrain.
@@ -3705,10 +3712,10 @@ class Importer:
             progress=None,
         )
         def map_stage():
-            # Material extraction overlaps terrain/catalog inside map_data;
-            # only mesh sampling waits for the joined map.
-            self.map_data(textures=True)
-            self.terrain_colours(self.build / "data", materials_ready=True)
+            # Material extraction overlaps terrain/catalog inside map_data
+            # and mesh sampling starts when terrain finishes, not at the
+            # whole-map join.
+            self.map_data(textures=True, sample=True)
 
         map_entries = [
             name
@@ -3828,7 +3835,7 @@ class Importer:
             counts=counts,
         )
 
-    def map_data(self, textures=False):
+    def map_data(self, textures=False, sample=False):
         """Build the map with terrain overlapped against independent work.
 
         Serial head (_world_decode) produces everything terrain needs:
@@ -3844,7 +3851,12 @@ class Importer:
         - extras (Subnautica): start mask, Aurora shape/hazards, routes;
           game bundles in, disjoint data files out, no metadata reads.
         - materials (textures=True): terrain-colour palette extraction,
-          game inputs only; mesh sampling still waits for the join.
+          game inputs only. With sample=True the terrain branch then
+          samples materials onto the finished mesh as soon as the
+          palette is ready, overlapping the catalog/extras tail instead
+          of waiting for the whole-map join; sampling reads the metadata
+          snapshot (origin only), never the file catalog rewrites.
+        Returns True when sampling already ran inside the terrain branch.
 
         Shared state is already parallel-safe: stage/log/build are
         thread-local, emit/script-progress/timing are lock-guarded, the
@@ -3870,14 +3882,35 @@ class Importer:
             self.aurora()
             self.routes()
 
+        materials_ready = threading.Event()
+
+        def materials():
+            try:
+                self.terrain_colour_materials()
+            finally:
+                # Wake the terrain branch even on failure; it re-checks
+                # cancellation before sampling into a failed palette.
+                materials_ready.set()
+
+        def terrain():
+            self.rasterize(metadata_snapshot=snapshot)
+            if sample and textures:
+                materials_ready.wait()
+                self.check_cancel()
+                self.terrain_colours(
+                    self.build / "data",
+                    materials_ready=True,
+                    metadata=snapshot,
+                )
+
         branches = [
-            ("map-terrain", lambda: self.rasterize(metadata_snapshot=snapshot)),
+            ("map-terrain", terrain),
             ("map-world", catalog),
         ]
         if getattr(self, "identity", "subnautica") == "subnautica":
             branches.append(("map-extras", extras))
         if textures:
-            branches.append(("map-materials", self.terrain_colour_materials))
+            branches.append(("map-materials", materials))
         emit(
             stage=self.stage,
             message=(
@@ -3891,6 +3924,7 @@ class Importer:
         # re-asserting the resize restores the exact serial byte layout
         # (and final grid size) after the join.
         self.resize_world(width)
+        return bool(sample and textures)
 
     def world_data(self):
         """Standalone world/catalog rebuild (no terrain): serial, as before."""
