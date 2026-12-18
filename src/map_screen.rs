@@ -1268,20 +1268,16 @@ impl Atlas {
             })
             .collect();
         categories.sort_by_key(|(kind, _)| Kind::ALL.iter().position(|k| k == kind));
-        crate::ui_polish::bounded_list_scroll(
-            ui,
-            "biome_inventory",
-            Some(crate::ui_polish::scaled_height(ui, 340.0)),
-            |ui| {
-                for (kind, rows) in categories {
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    let ids = rows.iter().flat_map(|r| r.ids.iter().copied()).collect();
-                    self.category_rows(ui, kind, &rows, &ids, "biome", kind != Kind::Other);
-                }
-            },
-        );
+        // No nested capped scroll: the Biome section auto-fits the
+        // whole inventory and the inspector sidebar scrolls. Rows
+        // were already all laid out inside the old capped area.
+        for (kind, rows) in categories {
+            if rows.is_empty() {
+                continue;
+            }
+            let ids = rows.iter().flat_map(|r| r.ids.iter().copied()).collect();
+            self.category_rows(ui, kind, &rows, &ids, "biome", kind != Kind::Other);
+        }
     }
     pub(crate) fn site_name(&self, site: &overlays::Site) -> String {
         if (self.names.show_techtype || self.names.show_techtype_id)
