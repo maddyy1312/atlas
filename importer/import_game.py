@@ -1157,6 +1157,7 @@ class Importer:
                         "base-planner-prefab": "Reading builder pieces",
                         "base-planner-assembly": "Assembling base pieces",
                         "base-planner-texture": "Writing base textures",
+                        "base-planner-waiting": "Waiting for other sections",
                         "audio": "Rendering event audio",
                     }.get(event)
                     message = record.get("message") or record.get("status") or title

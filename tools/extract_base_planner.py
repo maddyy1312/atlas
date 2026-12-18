@@ -282,15 +282,22 @@ def _source_links(rows, document):
     return result
 
 
-def _worker_count():
-    """Model/assembly threads; ATLAS_BASE_PLANNER_WORKERS overrides for A/B."""
+def _worker_count(scheduled=False):
+    """Model/assembly threads; ATLAS_BASE_PLANNER_WORKERS overrides for A/B.
+
+    Scheduled alongside the map, cap at 3: terrain meshers, catalog
+    and sibling sections already saturate the machine, and 6 base
+    planner workers measurably starved terrain (2m41s warm alone vs
+    7m+ cold with everything competing).
+    """
     raw = os.environ.get("ATLAS_BASE_PLANNER_WORKERS")
     if raw:
         try:
             return max(1, min(8, int(raw)))
         except ValueError:
             pass
-    return max(1, min(6, (os.cpu_count() or 2) // 2))
+    cap = 3 if scheduled else 6
+    return max(1, min(cap, (os.cpu_count() or 2) // 2))
 
 
 def _parallel_map(fn, items, workers, progress=None):
@@ -1311,7 +1318,7 @@ def _extract(args):
     generator_physics = {}
     prefab_physics = {}
     built_components = {}
-    workers = _worker_count()
+    workers = _worker_count(scheduled=getattr(args, 'wait_file', None) is not None)
     numeric_by_name = {name: n for n, name in numeric_names.items()}
     main_piece_values = set(main_piece.values())
     catalog = load_catalog(game / "StreamingAssets/aa/catalog.json")
@@ -1613,8 +1620,27 @@ def _extract(args):
     if wait_file is not None:
         import time
 
+        # Watchdog: name the wait instead of leaving the last model
+        # progress line looking like a stall. The join releases when
+        # encyclopedia (which joins on the map), crafting and events
+        # have published.
+        waited = 0.0
         while not wait_file.is_file():
+            if waited == 0.0 or waited % 15.0 < 0.2:
+                print(
+                    json.dumps(
+                        dict(
+                            event="base-planner-waiting",
+                            message=(
+                                "Base models done, waiting for encyclopedia, "
+                                f"crafting and events data ({int(waited)}s)"
+                            ),
+                        )
+                    ),
+                    flush=True,
+                )
             time.sleep(0.2)
+            waited += 0.2
     event_path = getattr(args, "events", None)
     if event_path is None and args.data:
         event_path = args.data / "events.json"
