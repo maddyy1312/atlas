@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import extract_base_planner as planner
 from extract_encyclopedia_prefabs import source_links
-from model_bundle_cache import BundleCache
+from model_bundle_cache import BundleCache, batches
 
 
 def fake_cache(root):
@@ -310,6 +310,67 @@ class MeshCacheTests(unittest.TestCase):
             self.assertEqual(bounds, [[0.0, 0.0, 0.0, 1.0, 1.0, 0.0]] * 4)
             points, faces = planner.read_mesh(output)
             self.assertEqual((len(points), len(faces)), (3, 3))
+
+
+class PrepareBundlesTests(unittest.TestCase):
+    def test_split_prepare_preserves_grouping_and_merges_entries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundles = root / "bundles"
+            bundles.mkdir()
+            names = []
+            for i in range(50):
+                name = "bundle-%02d.bundle" % i
+                (bundles / name).write_bytes(b"x" * (i + 1))
+                names.append(name)
+            cache = BundleCache(
+                root / "cache", bundles, root / "tool", "dotnet", root, None
+            )
+            barrier = threading.Barrier(2)
+            calls = []
+
+            class FakePart:
+                def __init__(self, *args, **kwargs):
+                    self.entries = {}
+                    self.render_states = {}
+                    self.groups = []
+
+                def prepare(self, assigned, universe=None):
+                    barrier.wait(timeout=5)  # both calls in flight together
+                    calls.append((list(assigned), list(universe)))
+                    self.entries = {name: (name,) for name in assigned}
+                    self.render_states = {assigned[0]: {}}
+                    self.groups = [assigned[0]]
+
+            planner._prepare_bundles(cache, names, 4, factory=FakePart)
+            self.assertEqual(len(calls), 2)
+            assigned = [set(call[0]) for call in calls]
+            self.assertFalse(assigned[0] & assigned[1])
+            self.assertEqual(assigned[0] | assigned[1], set(names))
+            for _assigned, universe in calls:
+                self.assertEqual(universe, names)
+            # Each assigned set is a union of whole original batch groups,
+            # so prepare() regrouping/cache keys cannot change.
+            groups = [
+                {path.name for path in group}
+                for group in batches([bundles / name for name in names])
+            ]
+            self.assertEqual(len(groups), 3)
+            for group in groups:
+                self.assertTrue(
+                    any(group <= call_assigned for call_assigned in assigned)
+                )
+            self.assertEqual(set(cache.entries), set(names))
+            self.assertEqual(len(cache.groups), 2)
+
+    def test_two_workers_use_a_single_prepare(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache = BundleCache(root, root, root / "tool", "dotnet", root, None)
+            calls = []
+            cache.prepare = lambda names, universe=None: calls.append(names)
+            planner._prepare_bundles(cache, ["a.bundle"], 2)
+            self.assertEqual(calls, [["a.bundle"]])
 
 
 if __name__ == "__main__":

@@ -329,6 +329,50 @@ def _parallel_map(fn, items, workers, progress=None):
     return results
 
 
+def _prepare_bundles(cache, names, workers, factory=None):
+    """Prepare bundle batches with up to `workers` batches in flight.
+
+    BundleCache.prepare() runs two batch workers; calling it once per
+    disjoint set of batch groups (each call seeing the full name list
+    as its universe, so batch grouping and cache keys are unchanged)
+    raises that to four without touching model_bundle_cache.  Each call
+    gets its own BundleCache over the same root, so no cache object is
+    mutated concurrently; entries are merged afterwards.  Progress
+    events report each call's own batch count.
+    """
+    names = list(names)
+    if workers <= 2:
+        cache.prepare(names)
+        return
+    groups = list(_bundle_batches([cache.bundles / n for n in sorted(set(names))]))
+    calls = min((workers + 1) // 2, len(groups))
+    if calls <= 1:
+        cache.prepare(names)
+        return
+    assigned = [[] for _ in range(calls)]
+    for i, group in enumerate(groups):
+        assigned[i % calls].extend(path.name for path in group)
+    factory = factory or BundleCache
+
+    def prepare_one(assigned_names):
+        part = factory(
+            cache.root,
+            cache.bundles,
+            cache.assetstudio,
+            cache.dotnet,
+            cache.managed,
+            cache.schema_probe,
+            extra_dump_types=cache.dump_types,
+        )
+        part.prepare(assigned_names, names)
+        return part
+
+    for part in _parallel_map(prepare_one, assigned, calls):
+        cache.entries.update(part.entries)
+        cache.render_states.update(part.render_states)
+        cache.groups.extend(part.groups)
+
+
 _skin_locks = {}
 _skin_locks_guard = threading.Lock()
 
@@ -1327,22 +1371,37 @@ def _extract(args):
             args.schema_probe,
             extra_dump_types=COLLIDER_TYPES,
         )
-        cache.prepare(
+        # Reactor module bundles join the main cache instead of a second
+        # cache root re-exporting overlapping bundles with its own
+        # info/dump/mesh/SchemaProbe processes per batch.
+        _prepare_bundles(
+            cache,
             [
                 name
-                for values in [*names.values(), *construction_names.values()]
+                for values in [
+                    *names.values(),
+                    *construction_names.values(),
+                    *module_names.values(),
+                ]
                 for name in values
-            ]
+            ],
+            workers,
         )
-    module_cache = BundleCache(
-        work / "power-module-cache",
-        bundle_dir(game),
-        args.assetstudio,
-        args.dotnet,
-        game / "Managed",
-        args.schema_probe,
-    )
-    module_cache.prepare([name for values in module_names.values() for name in values])
+        module_cache = cache
+    else:
+        module_cache = BundleCache(
+            work / "power-module-cache",
+            bundle_dir(game),
+            args.assetstudio,
+            args.dotnet,
+            game / "Managed",
+            args.schema_probe,
+        )
+        _prepare_bundles(
+            module_cache,
+            [name for values in module_names.values() for name in values],
+            workers,
+        )
 
     # Generator models, builder prefabs and reactor modules are
     # independent once bundles are prepared; run them on one pool and
