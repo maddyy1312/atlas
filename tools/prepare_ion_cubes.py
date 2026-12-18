@@ -45,6 +45,9 @@ for p in selected:
                 "-m",
                 "dump",
                 "--load-all",
+                # Consumers read only Transform and MonoBehaviour dumps.
+                "-t",
+                "transform,monoBehaviour",
                 "-g",
                 "none",
                 "-f",

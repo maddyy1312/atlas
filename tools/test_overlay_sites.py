@@ -1,7 +1,7 @@
 from test_support import data_file, evidence_file
 from pathlib import Path
 import json, math, unittest
-from extract_overlay_sites import kind, local_point
+from extract_overlay_sites import kind, load_dump, local_point
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -45,6 +45,59 @@ class OverlaySiteTests(unittest.TestCase):
         self.assertEqual(kind("WorldEntities/Environment/Geyser.prefab"), "Geyser")
         self.assertIsNone(kind("WorldEntities/Lights/Geyser_Light.prefab"))
         self.assertIsNone(kind("WorldEntities/Atmosphere/Geyser.prefab"))
+
+
+    def test_type_filtered_dump_loads_identically(self):
+        # prepare_overlay_sites now dumps transform,monoBehaviour
+        # only; load_dump must see exactly the same records as from
+        # an all-types dump of the same prefab.
+        import tempfile
+
+        def write(folder, extra):
+            folder.mkdir(parents=True)
+            rows = [
+                ("Transform", "1"),
+                ("MonoBehaviour", "2"),
+            ] + extra
+            (folder / "assets.xml").write_text(
+                "<Assets>"
+                + "".join(
+                    "<Asset><Name>X</Name><Type>%s</Type><PathID>%s</PathID>"
+                    "<Source>CAB-x</Source></Asset>" % row
+                    for row in rows
+                )
+                + "</Assets>"
+            )
+            (folder / "1.txt").write_text(
+                json.dumps(
+                    {
+                        "m_PathID": 1,
+                        "m_GameObject": {"m_FileID": 0, "m_PathID": 9},
+                        "m_Father": {"m_FileID": 0, "m_PathID": 0},
+                        "m_LocalPosition": {"x": 0, "y": 0, "z": 0},
+                        "m_LocalRotation": {"x": 0, "y": 0, "z": 0, "w": 1},
+                        "m_LocalScale": {"x": 1, "y": 1, "z": 1},
+                    }
+                )
+            )
+            (folder / "2.txt").write_text("MonoBehaviour dump")
+            for _, path_id in extra:
+                (folder / (path_id + ".txt")).write_text("{}")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write(root / "filtered", [])
+            write(
+                root / "all",
+                [("GameObject", "3"), ("MeshFilter", "4"), ("Material", "5")],
+            )
+            filtered = load_dump(root / "filtered")
+            full = load_dump(root / "all")
+            self.assertEqual(filtered[0], full[0])
+            self.assertEqual(
+                [(name, text) for name, text, _ in filtered[1]],
+                [(name, text) for name, text, _ in full[1]],
+            )
 
 
 if __name__ == "__main__":

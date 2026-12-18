@@ -111,8 +111,15 @@ def select_current_pda(folder):
     _, _, data, pda = current_roots(folder)
     target = folder / "PDAData.txt"
     if target != pda["path"]:
+        # Materialised exports are hard-links into the shared cache;
+        # unlink before writing so the entry is never mutated.
+        if target.exists() or target.is_symlink():
+            target.unlink()
         target.write_text(pda["text"], encoding="utf-8")
-    (folder / "selected-pda.json").write_text(
+    marker = folder / "selected-pda.json"
+    if marker.exists() or marker.is_symlink():
+        marker.unlink()
+    marker.write_text(
         json.dumps(
             dict(
                 game_id="below-zero",

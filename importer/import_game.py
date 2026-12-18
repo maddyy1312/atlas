@@ -1339,8 +1339,8 @@ class Importer:
         # code.  Identical exports (same source fingerprint and options) are
         # served from the shared cache instead of re-running AssetStudio --
         # the main bundle and resources.assets were previously exported about
-        # nine times each per full import.  Materialisation copies, so a
-        # consumer writing into its directory cannot corrupt the cache entry.
+        # nine times each per full import.  Materialisation hard-links,
+        # so consumers unlink before rewriting an exported file.
         destination = destination.resolve()
         # Parallel setup addons generate in isolated build trees whose
         # reusable work caches are symlinks into the main build tree, so a
@@ -1358,10 +1358,23 @@ class Importer:
         if destination.exists():
             shutil.rmtree(destination)
         cache = self.export_cache()
-        was_cached = cache.cached(source, options)
+        stats = {}
         started = time.monotonic()
-        cache.export(source, destination, options)
+        cache.export(source, destination, options, stats=stats)
+        was_cached = bool(stats.get("hit"))
         duration = time.monotonic() - started
+        materialised = stats.get("materialised") or {}
+        if materialised.get("copied"):
+            emit(
+                stage=self.stage,
+                message=(
+                    "Hardlink fallback copied "
+                    f"{materialised['copied']:,} exported file(s), "
+                    f"{materialised['copied_bytes']:,} bytes for "
+                    + source.name
+                ),
+                progress=None,
+            )
         self._timing().record(
             "tool", "Asset export: " + source.name, duration, cached=was_cached
         )
@@ -1500,6 +1513,24 @@ class Importer:
             from below_zero_reference import select_current_pda
 
             select_current_pda(folder)
+            return
+        # The shared main dump uses assetName_pathID naming; alias the
+        # single PDAData dump to the plain name PDA consumers read.
+        # Materialised exports are hard-links into the cache entry,
+        # so unlink before creating the alias name.
+        folder = Path(folder)
+        target = folder / "PDAData.txt"
+        if target.is_file():
+            return
+        candidates = sorted(folder.glob("PDAData @*.txt"))
+        if len(candidates) != 1:
+            raise ValueError(
+                f"Expected one PDAData dump in {folder}; found {len(candidates)}"
+            )
+        try:
+            os.link(candidates[0], target)
+        except OSError:
+            shutil.copy2(candidates[0], target)
 
     def world_profile(self):
         if getattr(self, "identity", "subnautica") != "below-zero":
@@ -1524,12 +1555,11 @@ class Importer:
         self._set_env("ATLAS_WORLD_PROFILE", str(profile.resolve()))
 
     def prepare_resources(self):
-        # Not merged with the other resources.assets consumers (TechData
-        # textAsset in recipes/field-guide/encyclopedia-reference and
-        # EntTechData monoBehaviour in encyclopedia-reference): those use
-        # single-name filters, so widening these lists to a union would
-        # not produce a cache hit, and splitting these into single-name
-        # exports would keep the same number of distinct exports.
+        # Union filters shared with the other resources.assets
+        # consumers: TechData textAsset (recipes/field-guide/
+        # encyclopedia-reference) and EntTechData monoBehaviour
+        # (encyclopedia-reference) read only their named file, so one
+        # cached export per type serves every consumer.
         resources = self.build / "work/resources"
         self.asset(
             self.game / "resources.assets",
@@ -1539,7 +1569,7 @@ class Importer:
             "-t",
             "monoBehaviour",
             "--filter-by-name",
-            "WorldEntityData",
+            "WorldEntityData,EntTechData",
             "-g",
             "none",
         )
@@ -2069,6 +2099,9 @@ class Importer:
                 "-m",
                 "dump",
                 "--load-all",
+                # Overlay/augment consumers read only these types.
+                "-t",
+                "transform,monoBehaviour",
                 "-g",
                 "none",
                 "-f",
@@ -2150,12 +2183,15 @@ class Importer:
             "dump",
             "-t",
             "monoBehaviour",
+            # Identical to the events/planning main dump, so one
+            # cached export serves every PDAData consumer instead of
+            # a separate PDA-only export of the same bundle.
             "--filter-by-name",
-            "Player,GameData,PDAData"
-            if getattr(self, "identity", "subnautica") == "below-zero"
-            else "PDAData",
+            "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
             "-g",
             "none",
+            "-f",
+            "assetName_pathID",
             "--export-asset-list",
             "xml",
         )
@@ -2208,7 +2244,7 @@ class Importer:
             "-t",
             "textAsset",
             "--filter-by-name",
-            "TechData",
+            "EntityDistributions,TechData",
             "-g",
             "none",
         )
@@ -2523,7 +2559,7 @@ class Importer:
             "-t",
             "textAsset",
             "--filter-by-name",
-            "TechData",
+            "EntityDistributions,TechData",
             "-g",
             "none",
         )
@@ -2552,12 +2588,15 @@ class Importer:
             "dump",
             "-t",
             "monoBehaviour",
+            # Identical to the events/planning main dump, so one
+            # cached export serves every PDAData consumer instead of
+            # a separate PDA-only export of the same bundle.
             "--filter-by-name",
-            "Player,GameData,PDAData"
-            if getattr(self, "identity", "subnautica") == "below-zero"
-            else "PDAData",
+            "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
             "-g",
             "none",
+            "-f",
+            "assetName_pathID",
             "--export-asset-list",
             "xml",
         )
@@ -2571,7 +2610,7 @@ class Importer:
             "-t",
             "monoBehaviour",
             "--filter-by-name",
-            "EntTechData",
+            "WorldEntityData,EntTechData",
             "-g",
             "none",
         )
@@ -2582,7 +2621,7 @@ class Importer:
             "-t",
             "textAsset",
             "--filter-by-name",
-            "TechData",
+            "EntityDistributions,TechData",
             "-g",
             "none",
         )
@@ -3776,12 +3815,15 @@ class Importer:
             "dump",
             "-t",
             "monoBehaviour",
+            # Identical to the events/planning main dump, so one
+            # cached export serves every PDAData consumer instead of
+            # a separate PDA-only export of the same bundle.
             "--filter-by-name",
-            "Player,GameData,PDAData"
-            if getattr(self, "identity", "subnautica") == "below-zero"
-            else "PDAData",
+            "Player,GameData,PDAData,WaterBiomeManager,WaterTemperatureSimulation,DayNightCycle,GoalData,StoryGoal,OnGoalUnlockData",
             "-g",
             "none",
+            "-f",
+            "assetName_pathID",
             "--export-asset-list",
             "xml",
         )

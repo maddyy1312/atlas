@@ -263,6 +263,12 @@ def stage_bundle(source, destination):
     try:
         os.link(source, destination)
     except OSError:
+        size = Path(source).stat().st_size
+        print(
+            f"hardlink fallback copied staged bundle {Path(source).name} "
+            f"({size:,} bytes)",
+            flush=True,
+        )
         shutil.copy2(source, destination)
 
 
@@ -800,10 +806,17 @@ def extract(
                 dump_jobs[stem] = dict(
                     source=bundle,
                     destination=work / stem / "dump",
+                    # Identical to the capability-prefab dump, so
+                    # the shared export cache (and the shared
+                    # capability-prefabs work link) serves this stage
+                    # instead of re-exporting every prefab all-types.
+                    # read_components only reads MonoBehaviour dumps,
+                    # as the --existing path already proved.
                     options=[
                         "-m",
                         "dump",
-                        "--load-all",
+                        "-t",
+                        "monoBehaviour",
                         "-g",
                         "none",
                         "-f",
@@ -913,7 +926,7 @@ def extract(
                     )
 
             if not use_old and not (folder / "dump/assets.xml").is_file():
-                run(["-m", "dump", "--load-all"], folder / "dump")
+                run(["-m", "dump", "-t", "monoBehaviour"], folder / "dump")
             dump = old if use_old else folder / "dump"
             parsed, values, texts = read_components(
                 dump, tech, enum[tech], prefab_name=stem

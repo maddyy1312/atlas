@@ -560,7 +560,7 @@ class IsolatedAddonAssetTests(unittest.TestCase):
                 def cached(self, source, options):
                     return False
 
-                def export(self, source, destination, options):
+                def export(self, source, destination, options, stats=None):
                     destination.mkdir(parents=True)
                     (destination / "exported.txt").write_text("ok")
 
@@ -655,3 +655,22 @@ class SharedDumpOptionTests(unittest.TestCase):
             set(types.split(",")),
             {"monoBehaviour", "gameObject", "transform", "meshFilter"},
         )
+
+
+class SharedBundleOptionTests(unittest.TestCase):
+    """Pin one cached export per shared bundle/type (workstream D)."""
+
+    def options(self, method):
+        return SharedDumpOptionTests.asset_options(self, method)
+
+    def test_pda_consumers_share_events_planning_main_dump(self):
+        planning = self.options("planning")[0]
+        for method in ("encyclopedia", "encyclopedia_reference", "_world_catalog"):
+            self.assertIn(planning, self.options(method), method)
+
+    def test_resources_consumers_share_union_filters(self):
+        prepare = self.options("prepare_resources")
+        self.assertIn(prepare[0], self.options("encyclopedia_reference"))
+        self.assertIn(prepare[1], self.options("recipes"))
+        self.assertIn(prepare[1], self.options("field_guide"))
+        self.assertIn(prepare[1], self.options("encyclopedia_reference"))
