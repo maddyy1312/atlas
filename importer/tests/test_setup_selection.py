@@ -300,3 +300,136 @@ class ProfileIsolationTests(unittest.TestCase):
             with patch("map_profiles.execute", lambda *args: None):
                 worker._profile_in_isolation({"id": "full-1m"}, True)
             self.assertEqual((target / "keep.txt").read_text(), "keep")
+
+
+class ColdSetupPrerequisites(unittest.TestCase):
+    """Regression: DAG sections start before prerequisites publish.
+
+    On a cold dataset field-guide used to fail its catalog
+    prerequisite check instantly (encyclopedia-prefab-data.json did
+    not exist yet), aborting the map and every sibling section.
+    """
+
+    def worker(self, root):
+        worker, calls = SetupSelection().worker(root)
+        del worker.execute_addon  # use the real prerequisite/seed path
+        worker.identity = "subnautica"
+        managed = worker.game / "Managed"
+        managed.mkdir(parents=True)
+        (managed / "Assembly-CSharp.dll").write_bytes(b"assembly")
+        worker._publish_addon = lambda *args: calls.append(("publish", args[0]))
+        return worker, calls
+
+    def test_cold_field_guide_waits_for_dag_supplied_prerequisites(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = self.worker(Path(temp))
+            self.assertFalse(
+                (worker.output / "encyclopedia-prefab-data.json").exists()
+            )
+
+            def wait(join):
+                self.assertEqual(join, "field-guide")
+                # Encyclopedia/planning publish during the join.
+                (worker.output / "encyclopedia-prefab-data.json").write_text(
+                    '{"by_tech": {}}'
+                )
+                (worker.output / "planning.json").write_text("{}")
+
+            def field_guide():
+                worker._await_dependencies("field-guide")
+                calls.append(
+                    (
+                        "field-guide-inputs",
+                        (
+                            worker.build
+                            / "data/encyclopedia-prefab-data.json"
+                        ).is_file(),
+                        (worker.build / "data/planning.json").is_file(),
+                    )
+                )
+
+            worker.field_guide = field_guide
+            with patch("import_game.emit"):
+                worker.execute_addon(
+                    "field-guide",
+                    wait_for=wait,
+                    scheduled=True,
+                    scheduled_supplies=(
+                        "encyclopedia-prefab-data.json",
+                        "planning.json",
+                    ),
+                )
+            self.assertIn(("field-guide-inputs", True, True), calls)
+            self.assertIn(("publish", "field-guide"), calls)
+
+    def test_scheduled_field_guide_without_producers_still_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = self.worker(Path(temp))
+            worker.field_guide = lambda: calls.append(("field-guide",))
+            with patch("import_game.emit"):
+                with self.assertRaisesRegex(
+                    ValueError, "parent dataset.*encyclopedia-prefab-data"
+                ):
+                    worker.execute_addon(
+                        "field-guide",
+                        wait_for=lambda join: None,
+                        scheduled=True,
+                        scheduled_supplies=(),
+                    )
+            self.assertEqual(calls, [])
+
+    def test_join_fails_if_supplied_prerequisite_never_publishes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = self.worker(Path(temp))
+
+            def field_guide():
+                worker._await_dependencies("field-guide")
+                calls.append(("field-guide",))
+
+            worker.field_guide = field_guide
+            with patch("import_game.emit"):
+                with self.assertRaisesRegex(
+                    ValueError, "parent dataset.*encyclopedia-prefab-data"
+                ):
+                    worker.execute_addon(
+                        "field-guide",
+                        wait_for=lambda join: None,
+                        scheduled=True,
+                        scheduled_supplies=(
+                            "encyclopedia-prefab-data.json",
+                            "planning.json",
+                        ),
+                    )
+            self.assertEqual(calls, [])
+
+    def test_warm_field_guide_needs_no_scheduled_supplies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = self.worker(Path(temp))
+            (worker.output / "encyclopedia-prefab-data.json").write_text("{}")
+            (worker.output / "planning.json").write_text("{}")
+            worker.field_guide = lambda: calls.append(("field-guide",))
+            with patch("import_game.emit"):
+                worker.execute_addon(
+                    "field-guide",
+                    wait_for=lambda join: None,
+                    scheduled=True,
+                    scheduled_supplies=(),
+                )
+            self.assertIn(("field-guide",), calls)
+
+    def test_setup_nodes_supply_field_guide_prerequisites(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worker, calls = SetupSelection().worker(Path(temp))
+            captured = {}
+            worker._addon_in_isolation = (
+                lambda key, **kwargs: captured.update({key: kwargs})
+            )
+            nodes = worker._setup_nodes(
+                {"encyclopedia", "crafting", "events", "planning", "field-guide"},
+                lambda: None,
+            )
+            field_guide = next(node for node in nodes if node[0] == "field-guide")
+            field_guide[3](lambda join: None)
+            supplies = captured["field-guide"]["scheduled_supplies"]
+            self.assertIn("encyclopedia-prefab-data.json", supplies)
+            self.assertIn("planning.json", supplies)

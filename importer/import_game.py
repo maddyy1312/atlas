@@ -2817,6 +2817,13 @@ class Importer:
         ),
     }
 
+    # Catalog prerequisites that must be present after a join. Other
+    # join seeds are optional enrichment inputs whose tools already
+    # degrade cleanly when the producing section was not selected.
+    _JOIN_REQUIRED = {
+        "field-guide": ("encyclopedia-prefab-data.json", "planning.json"),
+    }
+
     def _await_dependencies(self, join):
         """Block at a generation join until scheduled dependencies publish.
 
@@ -2825,21 +2832,36 @@ class Importer:
         their game-only work alongside the map, then wait here and
         re-seed the true inputs from the freshly published dataset, so
         a stale or missing seed from before the map cannot leak in.
+        The copy is serialised with publication: another section may
+        swap the whole output tree while this section is joining.
         """
         local = self.__dict__.setdefault("_local", threading.local())
         wait = getattr(local, "wait_for", None)
         if wait is None:
             return
         wait(join)
-        for name in self._JOIN_SEEDS.get(join, ()):
-            source = self.output / name
-            if source.is_file():
-                sections.copy_file(source, self.build / "data" / name)
+        with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+            for name in self._JOIN_SEEDS.get(join, ()):
+                source = self.output / name
+                if source.is_file():
+                    sections.copy_file(source, self.build / "data" / name)
+        for name in self._JOIN_REQUIRED.get(join, ()):
+            if not (self.build / "data" / name).is_file():
+                raise ValueError(
+                    "Import the parent dataset first; missing " + name
+                )
 
     def execute_encyclopedia(self):
         self.execute_addon("encyclopedia")
 
-    def execute_addon(self, key, skip_textures=False, wait_for=None, scheduled=False):
+    def execute_addon(
+        self,
+        key,
+        skip_textures=False,
+        wait_for=None,
+        scheduled=False,
+        scheduled_supplies=(),
+    ):
         emit(stage=key, message=f"Starting {key} section", progress=None)
         started = time.monotonic()
         outcome = "Finished"
@@ -2849,6 +2871,7 @@ class Importer:
                 skip_textures=skip_textures,
                 wait_for=wait_for,
                 scheduled=scheduled,
+                scheduled_supplies=scheduled_supplies,
             )
         except BaseException:
             # A failed section must not read as finished in the log; the
@@ -2868,7 +2891,14 @@ class Importer:
                 progress=None,
             )
 
-    def _execute_addon(self, key, skip_textures=False, wait_for=None, scheduled=False):
+    def _execute_addon(
+        self,
+        key,
+        skip_textures=False,
+        wait_for=None,
+        scheduled=False,
+        scheduled_supplies=(),
+    ):
         local = self.__dict__.setdefault("_local", threading.local())
         local.wait_for = wait_for
         # Scheduled setup sections have their dependencies in the DAG;
@@ -2923,11 +2953,22 @@ class Importer:
         # is unavailable. Include these outputs before checking texture inputs.
         if "terrain" in ids:
             owned = list(dict.fromkeys([*owned, "mesh3d"]))
+        # A scheduled section may start before its prerequisites exist
+        # in the published dataset: the DAG supplies them in-run and
+        # the section joins on their producers before reading them
+        # (field-guide is the catalog case). Checking only the output
+        # tree here made every cold setup import fail instantly, then
+        # abort the map and every sibling section. Prerequisites with
+        # no selected producer still fail immediately, as standalone
+        # section imports do.
+        available = [*owned, *scheduled_supplies]
         for part in parts:
             for dependency in part.get("requires", []):
                 supplied = any(
-                    dependency == name or dependency.startswith(name + "/")
-                    for name in owned
+                    dependency == name
+                    or dependency.startswith(name + "/")
+                    or name.startswith(dependency + "/")
+                    for name in available
                 )
                 if not (self.output / dependency).exists() and not supplied:
                     raise ValueError(
@@ -2954,9 +2995,17 @@ class Importer:
                     [*required_files(getattr(self, "identity", "subnautica")), *seed]
                 )
             )
-        for name in seed:
-            if (self.output / name).is_file():
-                sections.copy_file(self.output / name, self.build / "data" / name)
+        # Snapshot seeds under the publish lock: scheduled sections
+        # start while siblings may swap the whole output tree, and a
+        # seed source must not vanish or change mid-copy. Join seeds
+        # are re-copied after their producers publish, so an early
+        # snapshot can never substitute for the in-run output.
+        with self.__dict__.setdefault("_publish_lock", threading.Lock()):
+            for name in seed:
+                if (self.output / name).is_file():
+                    sections.copy_file(
+                        self.output / name, self.build / "data" / name
+                    )
         self.total = 5
         # Publish raster-aligned metadata only after validating its source inputs.
         if "terrain" in ids:
@@ -3371,7 +3420,9 @@ class Importer:
         "capability-prefabs",
     )
 
-    def _addon_in_isolation(self, key, keep=False, wait_for=None, scheduled=False):
+    def _addon_in_isolation(
+        self, key, keep=False, wait_for=None, scheduled=False, scheduled_supplies=()
+    ):
         """Run one setup addon in its own build tree (parallel-safe).
 
         Tools and schema evidence are copied (small); reusable work
@@ -3437,7 +3488,12 @@ class Importer:
         )
         self.build = isolated
         try:
-            self.execute_addon(key, wait_for=wait_for, scheduled=scheduled)
+            self.execute_addon(
+                key,
+                wait_for=wait_for,
+                scheduled=scheduled,
+                scheduled_supplies=scheduled_supplies,
+            )
         finally:
             self.build = main
             if not keep:
@@ -3711,9 +3767,26 @@ class Importer:
         def deps(*keys):
             return [key for key in keys if key in present]
 
-        def addon(key):
+        def addon(key, supplied_by=()):
+            # Outputs the DAG guarantees before this section reads its
+            # prerequisites: start dependencies have published before
+            # it starts, join dependencies publish before its join.
+            supplies = tuple(
+                dict.fromkeys(
+                    name
+                    for producer in supplied_by
+                    if producer
+                    for name in sections.files(
+                        producer,
+                        getattr(self, "identity", "subnautica"),
+                    )
+                )
+            )
             return lambda wait: self._addon_in_isolation(
-                key, wait_for=wait, scheduled=True
+                key,
+                wait_for=wait,
+                scheduled=True,
+                scheduled_supplies=supplies,
             )
 
         nodes = [("map", [], {}, lambda wait: map_run())]
@@ -3745,7 +3818,10 @@ class Importer:
                             "map", "crafting", events_key
                         )
                     },
-                    addon("encyclopedia"),
+                    addon(
+                        "encyclopedia",
+                        supplied_by=deps("map", "crafting", events_key),
+                    ),
                 )
             )
         if "aurora-models" in present:
@@ -3756,7 +3832,9 @@ class Importer:
                     "planning",
                     [],
                     {"planning": deps("map", events_key)},
-                    addon("planning"),
+                    addon(
+                        "planning", supplied_by=deps("map", events_key)
+                    ),
                 )
             )
         if "field-guide" in present:
@@ -3769,19 +3847,29 @@ class Importer:
                             "encyclopedia", "planning", "crafting", "map"
                         )
                     },
-                    addon("field-guide"),
+                    addon(
+                        "field-guide",
+                        supplied_by=deps(
+                            "encyclopedia", "planning", "crafting", "map"
+                        ),
+                    ),
                 )
             )
         for key in ("base-models", "object-models"):
             if key in present:
-                nodes.append((key, ["map"], {}, addon(key)))
+                nodes.append((key, ["map"], {}, addon(key, supplied_by=("map",))))
         if "base-planner" in present:
             nodes.append(
                 (
                     "base-planner",
                     deps("encyclopedia", events_key, "crafting"),
                     {},
-                    addon("base-planner"),
+                    addon(
+                        "base-planner",
+                        supplied_by=deps(
+                            "encyclopedia", events_key, "crafting"
+                        ),
+                    ),
                 )
             )
         return nodes
