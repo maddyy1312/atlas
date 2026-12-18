@@ -203,6 +203,11 @@ def copy_sources(source, target, native=False):
             continue
         if source.name == "tools" and p.name.startswith("test_"):
             continue
+        if source.name == "docs" and (
+            relative.parts[0] == "screenshots"
+            or p.name in {"index.html", "atlas-icon.png", ".nojekyll"}
+        ):
+            continue
         if native and (p.name.startswith("test_") or "tests" in relative.parts):
             continue
         if not p.is_file():
