@@ -287,7 +287,7 @@ def _worker_count():
             return max(1, min(8, int(raw)))
         except ValueError:
             pass
-    return max(1, min(4, (os.cpu_count() or 2) // 2))
+    return max(1, min(6, (os.cpu_count() or 2) // 2))
 
 
 def _parallel_map(fn, items, workers, progress=None):
@@ -669,11 +669,8 @@ _mesh_cache = {}
 _mesh_lock = threading.Lock()
 
 
-def read_mesh(path):
-    """Parsed part geometry, cached; covers/supports repeat across pieces.
-
-    Callers mutate the returned points, so each call gets copies.
-    """
+def _mesh_arrays(path):
+    """Cached part geometry; callers must not mutate the arrays."""
     stat = path.stat()
     key = (str(path), stat.st_mtime_ns, stat.st_size)
     with _mesh_lock:
@@ -690,10 +687,19 @@ def read_mesh(path):
             np.frombuffer(data, dtype="<u4", count=c, offset=40 + n * 24).copy(),
         )
         with _mesh_lock:
-            if len(_mesh_cache) >= 64:
+            if len(_mesh_cache) >= 512:
                 _mesh_cache.clear()
             _mesh_cache[key] = hit
-    return hit[0].copy(), hit[1].copy()
+    return hit
+
+
+def read_mesh(path):
+    """Parsed part geometry, cached; covers/supports repeat across pieces.
+
+    Callers mutate the returned points, so each call gets copies.
+    """
+    points, faces = _mesh_arrays(path)
+    return points.copy(), faces.copy()
 
 
 _combine_locks = {}
@@ -716,13 +722,20 @@ def _combine(parts, path):
     for file, position, yaw in parts:
         if not file or not file.is_file():
             continue
-        points, faces = read_mesh(file)
-        angle = math.radians(yaw)
-        c, s = math.cos(angle), math.sin(angle)
-        rotation = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]], dtype=np.float32)
-        points[:, :3] = points[:, :3] @ rotation.T + np.array(position)
-        points[:, 3:] = points[:, 3:] @ rotation.T
-        vertices.append(points)
+        points, faces = _mesh_arrays(file)
+        if yaw % 360 == 0 and not any(position):
+            # Identity placement: concatenate copies, cache stays intact.
+            vertices.append(points)
+        else:
+            angle = math.radians(yaw)
+            c, s = math.cos(angle), math.sin(angle)
+            rotation = np.array(
+                [[c, 0, s], [0, 1, 0], [-s, 0, c]], dtype=np.float32
+            )
+            moved = points.astype(np.float64)
+            moved[:, :3] = points[:, :3] @ rotation.T + np.array(position)
+            moved[:, 3:] = points[:, 3:] @ rotation.T
+            vertices.append(moved)
         indices.append(faces + offset)
         offset += len(points)
     if not vertices:
@@ -731,13 +744,19 @@ def _combine(parts, path):
     i = np.concatenate(indices)
     bounds = [*v[:, :3].min(axis=0).tolist(), *v[:, :3].max(axis=0).tolist()]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(
+    payload = (
         b"ATLAS3D1"
         + struct.pack("<II6f", len(v), len(i), *bounds)
         + v.astype("<f4").tobytes()
         + i.astype("<u4").tobytes()
     )
-    combine_materials(parts, path)
+    path.write_bytes(payload)
+    combine_materials(
+        parts,
+        path,
+        model_sha256=hashlib.sha256(payload).hexdigest(),
+        model_count=len(i),
+    )
     return bounds
 
 
@@ -2259,7 +2278,7 @@ def _extract(args):
         pass
     status("Preparing base model textures", 0.82)
     if not args.catalog_only:
-        export_textures(args, output, work)
+        export_textures(args, output, work, workers=workers)
     result = dict(
         schema_version=1,
         game_id="below-zero" if below_zero else "subnautica",

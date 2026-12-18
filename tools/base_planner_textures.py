@@ -7,11 +7,14 @@ none are embedded in the application or its source.
 """
 
 from __future__ import annotations
+import concurrent.futures
 import copy
 import hashlib
 import json
+import os
 import shutil
 import struct
+import threading
 from pathlib import Path
 
 
@@ -25,15 +28,17 @@ def planner_material(material):
     the original policy and use tint opacity for actual glass panes only. Decals,
     gratings, holograms and other non-glass material policies remain unchanged.
     """
-    result = copy.deepcopy(material)
-    name = str(result.get("material_name", "")).lower()
+    name = str(material.get("material_name", "")).lower()
     glass = (
         (
             "glass" in name
             and not any(excluded in name for excluded in ("waterfix", "frame", "decal"))
         )
         or name.endswith("hatch_cover_02_alpha")
-    ) and not result.get("hidden", False)
+    ) and not material.get("hidden", False)
+    if not glass:
+        return material
+    result = copy.deepcopy(material)
     if glass:
         fields = (
             "alpha_mode",
@@ -57,11 +62,20 @@ def planner_material(material):
     return result
 
 
-def write_bindings(model: Path, appearance: dict, bundles=(), source_folder=None):
+def write_bindings(
+    model: Path,
+    appearance: dict,
+    bundles=(),
+    source_folder=None,
+    mesh_sha256=None,
+    _owned=False,
+):
     """Store a private/intermediate companion with source-qualified texture IDs."""
     if not model.is_file() or not appearance:
         return
-    doc = copy.deepcopy(appearance)
+    # _owned callers hand over a fresh document whose nested rows are only
+    # serialised here; deep-copying the UV table per combine was pure cost.
+    doc = appearance if _owned else copy.deepcopy(appearance)
     if source_folder is not None:
         # Culling belongs to each authored material, rather than a global
         # double-sided override. Unity's 0/1/2 mean Off/Front/Back.
@@ -87,13 +101,67 @@ def write_bindings(model: Path, appearance: dict, bundles=(), source_folder=None
                     raise ValueError("Unsupported planner material culling mode")
                 material["cull_mode"] = value
     doc["bundles"] = sorted(set(bundles) | set(doc.get("bundles", [])))
-    doc["mesh_sha256"] = hashlib.sha256(model.read_bytes()).hexdigest()
+    # material_bindings already hashed the model it just wrote; only hash
+    # here when the caller did not supply that digest.
+    doc["mesh_sha256"] = (
+        mesh_sha256
+        or doc.get("mesh_sha256")
+        or hashlib.sha256(model.read_bytes()).hexdigest()
+    )
     model.with_suffix(".materials.json").write_text(
         json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8"
     )
 
 
-def combine_materials(parts, model: Path):
+_binding_cache = {}
+_binding_lock = threading.Lock()
+
+
+def _part_binding(source):
+    """(index count, binding doc or None) for one part, cached.
+
+    Covers and supports recur across assembled pieces; re-reading the
+    geometry, re-hashing it and re-parsing its UV table per combine
+    dominated assembly.  Keyed by both files' inode/size/mtime, so a
+    rewritten part or binding is re-verified.  Cached docs are read-only:
+    combine only extends lists with their rows.
+    """
+    binding = source.with_suffix(".materials.json")
+
+    def key(path):
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+    cache_key = (key(source), key(binding))
+    with _binding_lock:
+        hit = _binding_cache.get(cache_key)
+    if hit is not None:
+        return hit
+    raw = source.read_bytes()
+    if raw[:8] != b"ATLAS3D1" or len(raw) < 40:
+        raise ValueError("Invalid planner part geometry")
+    count = struct.unpack_from("<II", raw, 8)[1]
+    doc = (
+        json.loads(binding.read_text(encoding="utf-8-sig"))
+        if binding.is_file()
+        else None
+    )
+    if doc and doc.get("mesh_sha256") != hashlib.sha256(raw).hexdigest():
+        raise ValueError(
+            "Planner material binding does not match its model: " + str(source)
+        )
+    hit = (count, doc)
+    with _binding_lock:
+        if len(_binding_cache) >= 1024:
+            _binding_cache.clear()
+        _binding_cache[cache_key] = hit
+    return hit
+
+
+def combine_materials(parts, model: Path, model_sha256=None, model_count=None):
     """Merge the same ordered parts as geometry; transforms do not change UVs.
 
     Missing older bindings are retained explicitly as a neutral untextured
@@ -111,20 +179,7 @@ def combine_materials(parts, model: Path):
     for source, _position, _yaw in parts:
         if not source or not source.is_file():
             continue
-        raw = source.read_bytes()
-        if raw[:8] != b"ATLAS3D1" or len(raw) < 40:
-            raise ValueError("Invalid planner part geometry")
-        count = struct.unpack_from("<II", raw, 8)[1]
-        binding = source.with_suffix(".materials.json")
-        doc = (
-            json.loads(binding.read_text(encoding="utf-8-sig"))
-            if binding.is_file()
-            else None
-        )
-        if doc and doc.get("mesh_sha256") != hashlib.sha256(raw).hexdigest():
-            raise ValueError(
-                "Planner material binding does not match its model: " + str(source)
-            )
+        count, doc = _part_binding(source)
         if doc:
             coords = doc.get("uv", [])
             if len(coords) != count:
@@ -157,7 +212,11 @@ def combine_materials(parts, model: Path):
             uv.extend([[0.0, 0.0]] * count)
             unresolved = True
         offset += count
-    expected = struct.unpack_from("<II", model.read_bytes(), 8)[1]
+    expected = (
+        model_count
+        if model_count is not None
+        else struct.unpack_from("<II", model.read_bytes(), 8)[1]
+    )
     if offset != expected:
         raise ValueError("Combined planner material ranges do not match geometry")
     write_bindings(
@@ -170,10 +229,12 @@ def combine_materials(parts, model: Path):
             unresolved=unresolved,
         ),
         bundles,
+        mesh_sha256=model_sha256,
+        _owned=True,
     )
 
 
-def export_textures(args, output: Path, work: Path):
+def export_textures(args, output: Path, work: Path, workers=4):
     """Decode each requested local texture once and publish renderer descriptors.
 
     The map renderer already consumes this material schema. Planner descriptors
@@ -187,13 +248,12 @@ def export_textures(args, output: Path, work: Path):
     model_root = output / "base-planner-models"
     texture_root = model_root / "textures"
     texture_root.mkdir(parents=True, exist_ok=True)
-    docs = []
-    bundles = set()
-    ids = set()
-    for path in sorted(model_root.rglob("*.materials.json")):
+    workers = max(1, workers)
+
+    def load_doc(path):
         model = path.with_name(path.name.removesuffix(".materials.json") + ".bin")
         if not model.is_file():
-            continue
+            return None
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
         if doc.get("unresolved"):
             raise ValueError(
@@ -204,7 +264,14 @@ def export_textures(args, output: Path, work: Path):
             raise ValueError(
                 "Planner material binding does not match model: " + str(model)
             )
-        docs.append((model, doc))
+        return model, doc
+
+    paths = sorted(model_root.rglob("*.materials.json"))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        docs = [doc for doc in pool.map(load_doc, paths) if doc is not None]
+    bundles = set()
+    ids = set()
+    for _model, doc in docs:
         bundles.update(doc.get("bundles", []))
         ids.update(
             str(m["texture_id"])
@@ -218,11 +285,11 @@ def export_textures(args, output: Path, work: Path):
         args.dotnet,
         args.game / "Managed",
     )
-    cache.prepare(bundles, ids)
+    cache.prepare(bundles, ids, workers=workers)
     # Recover descriptive culling metadata from existing cached material dumps
     # too, so texture-only refreshes do not require another geometry import.
     source_materials = {}
-    from extract_encyclopedia_prefabs import index
+    from extract_encyclopedia_prefabs import index, json_file
 
     for folder in [
         *(work / "views").glob("*"),
@@ -233,44 +300,72 @@ def export_textures(args, output: Path, work: Path):
         for ident, _, kind, source, path in index(folder):
             if kind == "Material" and path:
                 source_materials[(source, str(ident))] = path
-    copied = {}
-    texture_count = 0
-    for completed, (model, doc) in enumerate(docs, 1):
+
+    # Resolve every referenced texture once, then hash/copy the unique
+    # images in parallel; descriptors are written in parallel below.
+    images = {}
+    for _model, doc in docs:
+        for material in doc.get("materials", []):
+            ident = material.get("texture_id")
+            if not ident:
+                continue
+            key = (str(ident), material.get("texture_source"))
+            if key not in images:
+                image = cache.find(*key)
+                if image is None:
+                    raise ValueError(
+                        "Cannot resolve planner texture "
+                        + str(ident)
+                        + " from "
+                        + str(material.get("texture_source"))
+                    )
+                images[key] = image
+
+    def copy_image(image):
+        name = hashlib.sha256(image.read_bytes()).hexdigest() + ".png"
+        target = texture_root / name
+        if not target.is_file():
+            shutil.copy2(image, target)
+        return name
+
+    unique_images = sorted({str(image): image for image in images.values()}.items())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        names = list(pool.map(lambda item: copy_image(item[1]), unique_images))
+    copied = {path: name for (path, _image), name in zip(unique_images, names)}
+    texture_count = len(copied)
+
+    cull_cache = {}
+    cull_lock = threading.Lock()
+
+    def cull_mode(original):
+        with cull_lock:
+            hit = cull_cache.get(original)
+        if hit is None:
+            floats = {
+                row["Key"]: row["Value"]
+                for row in json_file(original)
+                .get("m_SavedProperties", {})
+                .get("m_Floats", [])
+            }
+            hit = int(floats.get("_MyCullVariable", floats.get("_Cull", 2)))
+            if hit not in (0, 1, 2):
+                raise ValueError("Unsupported planner material culling mode")
+            with cull_lock:
+                cull_cache[original] = hit
+        return hit
+
+    def write_doc(item):
+        model, doc = item
         for material in doc.get("materials", []):
             original = source_materials.get(
                 (material.get("material_source"), str(material.get("material_id")))
             )
             if original:
-                floats = {
-                    row["Key"]: row["Value"]
-                    for row in json.loads(original.read_text(encoding="utf-8-sig"))
-                    .get("m_SavedProperties", {})
-                    .get("m_Floats", [])
-                }
-                value = int(floats.get("_MyCullVariable", floats.get("_Cull", 2)))
-                if value not in (0, 1, 2):
-                    raise ValueError("Unsupported planner material culling mode")
-                material["cull_mode"] = value
+                material["cull_mode"] = cull_mode(original)
             ident = material.get("texture_id")
-            if not ident:
-                continue
-            image = cache.find(str(ident), material.get("texture_source"))
-            if image is None:
-                raise ValueError(
-                    "Cannot resolve planner texture "
-                    + str(ident)
-                    + " from "
-                    + str(material.get("texture_source"))
-                )
-            key = str(image.resolve())
-            if key not in copied:
-                name = hashlib.sha256(image.read_bytes()).hexdigest() + ".png"
-                target = texture_root / name
-                if not target.is_file():
-                    shutil.copy2(image, target)
-                copied[key] = name
-                texture_count += 1
-            material["texture"] = copied[key]
+            if ident:
+                image = images[(str(ident), material.get("texture_source"))]
+                material["texture"] = copied[str(image)]
         doc["materials"] = [
             planner_material(material) for material in doc.get("materials", [])
         ]
@@ -288,12 +383,23 @@ def export_textures(args, output: Path, work: Path):
         (texture_root / (model.stem + ".json")).write_text(
             json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8"
         )
-        print(
-            json.dumps(
-                dict(event="base-planner-texture", completed=completed, total=len(docs))
-            ),
-            flush=True,
-        )
+
+    completed = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(write_doc, item) for item in docs]
+        for future in concurrent.futures.as_completed(futures):
+            future.result()
+            completed += 1
+            print(
+                json.dumps(
+                    dict(
+                        event="base-planner-texture",
+                        completed=completed,
+                        total=len(docs),
+                    )
+                ),
+                flush=True,
+            )
     print(
         json.dumps(
             dict(

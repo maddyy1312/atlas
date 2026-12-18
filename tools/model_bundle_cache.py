@@ -70,13 +70,23 @@ def rows_and_containers(folder):
     """One assets.xml parse for both asset rows and prefab containers."""
     result = []
     containers = {}
+    # One walk instead of a stat per asset row (thousands per batch on
+    # every cache hit, discarded by most consumers).
+    existing = set()
+    for dirpath, _dirs, files in os.walk(folder):
+        parent = Path(dirpath).name
+        for name in files:
+            if name.endswith(".txt"):
+                existing.add((parent, name[:-4]))
     for asset in ET.parse(folder / "assets.xml").getroot():
         ident = int(asset.findtext("PathID"))
         source = Path(asset.findtext("Source")).name
         name = asset.findtext("Name") or ""
         kind = asset.findtext("Type")
         path = folder / source / (str(ident) + ".txt")
-        result.append((ident, name, kind, source, path if path.is_file() else None))
+        result.append(
+            (ident, name, kind, source, path if (source, str(ident)) in existing else None)
+        )
         container = asset.findtext("Container")
         if container:
             containers[container.lower()] = source
@@ -420,7 +430,7 @@ class TextureCache:
         self.cache = BundleCache(root, bundles, assetstudio, dotnet, managed, None)
         self.files = {}
 
-    def prepare(self, names, identifiers):
+    def prepare(self, names, identifiers, workers=2):
         paths = [self.cache.bundles / n for n in sorted(set(names))]
         self.cache.root.mkdir(parents=True, exist_ok=True)
         ids = sorted(set(identifiers))
@@ -449,13 +459,16 @@ class TextureCache:
                     ],
                     folder / "export.log",
                 )
-            marker.write_text(
-                json.dumps(sorted(done | set(ids))) + "\n", encoding="utf-8"
-            )
+            if missing:
+                marker.write_text(
+                    json.dumps(sorted(done | set(ids))) + "\n", encoding="utf-8"
+                )
             return list((folder / "textures").rglob("*.png"))
 
         groups = list(batches(paths))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, min(workers, len(groups) or 1))
+        ) as pool:
             futures = [pool.submit(export, group) for group in groups]
             for n, future in enumerate(concurrent.futures.as_completed(futures), 1):
                 files = future.result()
@@ -467,10 +480,19 @@ class TextureCache:
                     ),
                     flush=True,
                 )
+        self._find_cache = {}
 
     def find(self, ident, source=None):
-        paths = self.files.get(ident, [])
-        if source:
-            paths = [p for p in paths if p.parent.name == Path(source).name]
-        unique = {p.resolve(): p for p in paths}
-        return next(iter(unique.values())) if len(unique) == 1 else None
+        # Called per material occurrence; resolve() per call was a
+        # measurable Windows cost.  Results are stable after prepare().
+        cache = getattr(self, "_find_cache", None)
+        if cache is None:
+            cache = self._find_cache = {}
+        key = (ident, source)
+        if key not in cache:
+            paths = self.files.get(ident, [])
+            if source:
+                paths = [p for p in paths if p.parent.name == Path(source).name]
+            unique = {p.resolve(): p for p in paths}
+            cache[key] = next(iter(unique.values())) if len(unique) == 1 else None
+        return cache[key]
