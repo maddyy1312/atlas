@@ -61,6 +61,27 @@ MAX_BATCH_BYTES = 32 * 1024 * 1024
 MAX_BATCH_FILES = 24
 
 
+def _unique_dir(parent, prefix):
+    """Create a fresh directory under ``parent``, retrying on collision.
+
+    Parallel sections share this cache (on Windows through junctions),
+    and a plain ``mkdir`` of a uuid-named directory has been seen to
+    raise FileExistsError (WinError 183) under that concurrency.
+    Never reuse an existing directory -- another export may own it --
+    so retry with a new name instead of exist_ok.
+    """
+    parent = Path(parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(100):
+        candidate = parent / (prefix + uuid.uuid4().hex)
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"could not create a unique directory in {parent}")
+
+
 def _walk_files(folder):
     """Yield ``(relative path, stat)`` for every file below ``folder``.
 
@@ -487,8 +508,7 @@ class ExportCache:
                 f"export cache {'hit' if hit else 'miss'}: " + source.name
             )
             if not hit:
-                produced = self.root / (".tmp-" + uuid.uuid4().hex)
-                produced.mkdir(parents=True)
+                produced = _unique_dir(self.root, ".tmp-")
                 try:
                     self._run(self._command(source, produced, options), log)
                     entry = self._store(key, produced)
@@ -688,11 +708,12 @@ class ExportCache:
         return identified
 
     def _export_batched(self, chunk, options):
-        staging = self.root / (".stage-" + uuid.uuid4().hex)
-        produced = self.root / (".tmp-" + uuid.uuid4().hex)
+        staging = _unique_dir(self.root, ".stage-")
+        produced = None
         try:
+            produced = _unique_dir(self.root, ".tmp-")
             bundles = staging / "bundles"
-            bundles.mkdir(parents=True)
+            bundles.mkdir()
             for job in chunk:
                 target = bundles / job["source"].name
                 try:
@@ -707,7 +728,6 @@ class ExportCache:
                         f"{job['source'].name} ({size:,} bytes)"
                     )
                     shutil.copy2(job["source"], target)
-            produced.mkdir(parents=True)
             filter_ids = None
             if any(job.get("filter_ids") for job in chunk):
                 filter_ids = sorted(
@@ -746,7 +766,8 @@ class ExportCache:
             return identified, failures
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-            shutil.rmtree(produced, ignore_errors=True)
+            if produced is not None:
+                shutil.rmtree(produced, ignore_errors=True)
 
 
 class _BatchSplitError(Exception):
@@ -898,8 +919,7 @@ def _split_batch(produced, chunk):
                 )
             )
             continue
-        folder = produced.parent / (".split-" + uuid.uuid4().hex)
-        folder.mkdir(parents=True)
+        folder = _unique_dir(produced.parent, ".split-")
         for path in sorted(exported.rglob("*")):
             if path.is_file():
                 if job.get("filter_ids") and path.stem not in wanted:

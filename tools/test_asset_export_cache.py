@@ -1,13 +1,16 @@
 """Batched AssetStudio exports split back to per-bundle layout; cache reuse."""
 
 import sys
+import threading
+import uuid as uuid_module
+from unittest import mock
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from asset_export_cache import ExportCache, _manifest, _stat_fingerprint
+from asset_export_cache import ExportCache, _manifest, _stat_fingerprint, _unique_dir
 
 
 def fake_assetstudio(calls, ambiguous=False, layout=None):
@@ -414,3 +417,38 @@ class SharedExportTests(unittest.TestCase):
             )
             self.assertEqual(cache.spawns, 1)
             self.assertIn("1 AssetStudio spawn(s)", cache.summary())
+
+
+class UniqueDirTests(unittest.TestCase):
+    def test_collision_retries_with_a_new_name(self):
+        # Windows parallel sections sharing the cache through junctions
+        # raised FileExistsError (WinError 183) creating the uuid temp
+        # directory; an existing directory must never be reused.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            taken = uuid_module.UUID(int=1)
+            fresh = uuid_module.UUID(int=2)
+            (root / (".tmp-" + taken.hex)).mkdir()
+            with mock.patch(
+                "asset_export_cache.uuid.uuid4", side_effect=[taken, fresh]
+            ):
+                made = _unique_dir(root, ".tmp-")
+            self.assertEqual(made, root / (".tmp-" + fresh.hex))
+            self.assertTrue(made.is_dir())
+
+    def test_concurrent_creation_never_collides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            made = []
+            threads = [
+                threading.Thread(
+                    target=lambda: made.append(_unique_dir(root, ".tmp-"))
+                )
+                for _ in range(32)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(len(set(made)), 32)
+            self.assertTrue(all(path.is_dir() for path in made))
