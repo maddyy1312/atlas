@@ -328,60 +328,68 @@ impl Planner {
     fn row(&mut self, ui: &mut egui::Ui, index: usize, interior: bool) {
         let piece = self.data.pieces[index].clone();
         let active = self.selected_piece.as_deref() == Some(piece.key());
-        crate::ui_polish::selectable_frame(ui, active, Color32::TRANSPARENT, 5., |ui| {
-            ui.horizontal(|ui| {
-                self.icon(ui, &piece);
-                ui.vertical(|ui| {
-                    if ui
-                        .selectable_label(active, crate::format::piece_name(&piece.name))
-                        .clicked()
-                    {
-                        if self.selected_piece.as_deref() != Some(piece.key()) {
-                            self.auto_slot = true;
-                            self.slot = 0;
+        // Tightest spacing token, matching other list rows: the
+        // catalogue/interior rows carry icon + two text lines already.
+        crate::ui_polish::selectable_frame(
+            ui,
+            active,
+            Color32::TRANSPARENT,
+            crate::ui_polish::SPACE_XS,
+            |ui| {
+                ui.horizontal(|ui| {
+                    self.icon(ui, &piece);
+                    ui.vertical(|ui| {
+                        if ui
+                            .selectable_label(active, crate::format::piece_name(&piece.name))
+                            .clicked()
+                        {
+                            if self.selected_piece.as_deref() != Some(piece.key()) {
+                                self.auto_slot = true;
+                                self.slot = 0;
+                            }
+                            self.selected_piece = Some(piece.key().into());
+                            self.yaw %= rules::rotation_count(&piece).max(1);
+                            self.inspect = false;
+                            self.message = None;
                         }
-                        self.selected_piece = Some(piece.key().into());
-                        self.yaw %= rules::rotation_count(&piece).max(1);
-                        self.inspect = false;
-                        self.message = None;
-                    }
-                    ui.weak(RichText::new(self.compact_cost(&piece)).small());
-                    if piece.mesh.is_empty() {
-                        ui.weak(RichText::new("No imported model available").small());
-                    }
-                    let integrity =
-                        crate::base_planner_energy::piece_integrity(&self.data.rules, &piece);
-                    if integrity != 0. {
-                        ui.weak(RichText::new(format!("Integrity {integrity:+.2}")).small());
-                    }
-                });
-            });
-            if interior {
-                let parent = self.selected;
-                let target_slot = self.component_slot(&piece, parent);
-                let allowed = parent
-                    .ok_or_else(|| "Select a base piece".to_string())
-                    .and_then(|id| {
-                        rules::interior_allowed(
-                            &self.data.pieces,
-                            &self.plan.placements,
-                            &self.plan.attachments,
-                            id,
-                            &piece,
-                            target_slot,
-                        )
+                        ui.weak(RichText::new(self.compact_cost(&piece)).small());
+                        if piece.mesh.is_empty() {
+                            ui.weak(RichText::new("No imported model available").small());
+                        }
+                        let integrity =
+                            crate::base_planner_energy::piece_integrity(&self.data.rules, &piece);
+                        if integrity != 0. {
+                            ui.weak(RichText::new(format!("Integrity {integrity:+.2}")).small());
+                        }
                     });
-                let button = ui.add_enabled(allowed.is_ok(), egui::Button::new("Add"));
-                if button.clicked()
-                    && let Some(parent) = parent
-                {
-                    self.add_attachment(parent, &piece, target_slot);
+                });
+                if interior {
+                    let parent = self.selected;
+                    let target_slot = self.component_slot(&piece, parent);
+                    let allowed = parent
+                        .ok_or_else(|| "Select a base piece".to_string())
+                        .and_then(|id| {
+                            rules::interior_allowed(
+                                &self.data.pieces,
+                                &self.plan.placements,
+                                &self.plan.attachments,
+                                id,
+                                &piece,
+                                target_slot,
+                            )
+                        });
+                    let button = ui.add_enabled(allowed.is_ok(), egui::Button::new("Add"));
+                    if button.clicked()
+                        && let Some(parent) = parent
+                    {
+                        self.add_attachment(parent, &piece, target_slot);
+                    }
+                    if let Err(reason) = allowed {
+                        button.on_disabled_hover_text(reason);
+                    }
                 }
-                if let Err(reason) = allowed {
-                    button.on_disabled_hover_text(reason);
-                }
-            }
-        });
+            },
+        );
     }
     fn categories(&mut self, ui: &mut egui::Ui, branch: &Branch, path: &str, interior: bool) {
         // Open-set model: a catalog search forces groups open without
@@ -687,7 +695,7 @@ impl Planner {
                 self.plan.placements.len() + self.plan.attachments.len()
             ));
         });
-        ui.add_space(5.);
+        ui.add_space(crate::ui_polish::SPACE_XS);
         let remove_all = ui.add_enabled(
             !self.plan.placements.is_empty(),
             crate::ui_polish::danger_button("Remove all\u{2026}"),
