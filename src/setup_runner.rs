@@ -156,10 +156,66 @@ pub(super) fn read_lines_lossy<R: Read + Send + 'static>(reader: R) -> mpsc::Rec
     rx
 }
 
+/// Elapsed clock for import-log prefixes: [00:03:24] since the import
+/// (bootstrap included) started, so a copied log shows when each line ran.
+pub(super) fn format_elapsed(elapsed: std::time::Duration) -> String {
+    let total = elapsed.as_secs();
+    format!(
+        "[{:02}:{:02}:{:02}]",
+        total / 3600,
+        total % 3600 / 60,
+        total % 60
+    )
+}
+
+fn forward_line(
+    line: String,
+    tx: &mpsc::Sender<Message>,
+    events: &mut Vec<serde_json::Value>,
+    started: std::time::Instant,
+) {
+    if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+        if send_script_progress(&event, tx) {
+            return;
+        }
+        let message = event
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&line);
+        let _ = tx.send(Message::Log(format!(
+            "{} {message}",
+            format_elapsed(started.elapsed())
+        )));
+        if let Some(progress) = event
+            .get("progress")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
+            let _ = tx.send(Message::Progress(progress as f32));
+        } else if event
+            .get("progress")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            let _ = tx.send(Message::ProgressUnknown);
+        }
+        // Bound retention: keep the ready event and recent events.
+        if events.len() >= 200 && event.get("event").and_then(|v| v.as_str()) != Some("ready") {
+            events.remove(0);
+        }
+        events.push(event);
+    } else {
+        let _ = tx.send(Message::Log(format!(
+            "{} {line}",
+            format_elapsed(started.elapsed())
+        )));
+    }
+}
+
 pub(super) fn run_command(
     command: &mut Command,
     tx: &mpsc::Sender<Message>,
     cancelled: &Arc<AtomicBool>,
+    started: std::time::Instant,
 ) -> Result<Vec<serde_json::Value>, String> {
     // Python's Windows locale can be cp1252. Every worker and its children
     // must agree with Rust's UTF-8 JSON/log readers.
@@ -187,37 +243,7 @@ pub(super) fn run_command(
         let mut progressed = false;
         while let Ok(line) = lines_rx.try_recv() {
             progressed = true;
-            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
-                if send_script_progress(&event, tx) {
-                    continue;
-                }
-                let message = event
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&line);
-                let _ = tx.send(Message::Log(message.into()));
-                if let Some(progress) = event
-                    .get("progress")
-                    .and_then(|v| v.as_f64())
-                    .filter(|v| v.is_finite())
-                {
-                    let _ = tx.send(Message::Progress(progress as f32));
-                } else if event
-                    .get("progress")
-                    .is_some_and(serde_json::Value::is_null)
-                {
-                    let _ = tx.send(Message::ProgressUnknown);
-                }
-                // Bound retention: keep the ready event and recent events.
-                if events.len() >= 200
-                    && event.get("event").and_then(|v| v.as_str()) != Some("ready")
-                {
-                    events.remove(0);
-                }
-                events.push(event);
-            } else {
-                let _ = tx.send(Message::Log(line));
-            }
+            forward_line(line, tx, &mut events, started);
         }
         while let Ok(line) = errors_rx.try_recv() {
             progressed = true;
@@ -233,13 +259,7 @@ pub(super) fn run_command(
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 while std::time::Instant::now() < deadline && (stdout_open || stderr_open) {
                     match lines_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                        Ok(line) => {
-                            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line)
-                                && !send_script_progress(&event, tx)
-                            {
-                                events.push(event);
-                            }
-                        }
+                        Ok(line) => forward_line(line, tx, &mut events, started),
                         Err(mpsc::RecvTimeoutError::Disconnected) => stdout_open = false,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
@@ -272,7 +292,10 @@ pub(super) fn run_command(
         }
     };
     for line in errors.iter().rev().take(20).rev() {
-        let _ = tx.send(Message::Log(line.clone()));
+        let _ = tx.send(Message::Log(format!(
+            "{} {line}",
+            format_elapsed(started.elapsed())
+        )));
     }
     if cancelled.load(Ordering::Acquire) {
         return Err("Import cancelled. The existing cache, if any, was retained.".into());
@@ -293,6 +316,7 @@ pub(super) fn run_import(
     tx: &mpsc::Sender<Message>,
     cancelled: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let started = std::time::Instant::now();
     std::fs::create_dir_all(&options.home).map_err(|e| e.to_string())?;
     let cancel = options.cancel_file.clone();
     if cancel.exists() {
@@ -315,7 +339,7 @@ pub(super) fn run_import(
             .arg("--cancel-file")
             .arg(&cancel);
         profile_arguments(&mut command, request);
-        run_command(&mut command, tx, cancelled)?;
+        run_command(&mut command, tx, cancelled, started)?;
         return Ok(());
     }
     let mut command = crate::process::command(&options.python);
@@ -342,7 +366,7 @@ pub(super) fn run_import(
     if !options.dotnet.trim().is_empty() {
         command.arg("--dotnet").arg(&options.dotnet);
     }
-    let events = run_command(&mut command, tx, cancelled)?;
+    let events = run_command(&mut command, tx, cancelled, started)?;
     if cancel.exists() {
         return Err("Import cancelled. The existing cache, if any, was retained.".into());
     }
@@ -417,7 +441,7 @@ pub(super) fn run_import(
     if let ImportMode::Profile(request) = &options.mode {
         profile_arguments(&mut command, request);
     }
-    run_command(&mut command, tx, cancelled)?;
+    run_command(&mut command, tx, cancelled, started)?;
     if !options.data.join("manifest.json").is_file() {
         return Err("The importer finished without publishing a complete data manifest.".into());
     }

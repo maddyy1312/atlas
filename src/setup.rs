@@ -401,7 +401,9 @@ impl Setup {
             self.scripts = Some(event);
             return;
         }
-        if self.logs.len() >= 300 {
+        // Timing markers and the end-of-import summary must survive in a
+        // copied log; 300 lines dropped early stages on long imports.
+        if self.logs.len() >= 1000 {
             self.logs.pop_front();
         }
         self.logs.push_back(line);
@@ -646,13 +648,20 @@ impl Setup {
                 14.,
             );
         }
-        if !pending.is_empty() {
+        if self.error.is_some() && !pending.is_empty() {
+            ui.colored_label(
+                egui::Color32::LIGHT_RED,
+                format!(
+                    "Import stopped — {} step{} did not run.",
+                    pending.len(),
+                    if pending.len() == 1 { "" } else { "s" }
+                ),
+            );
+        } else if !pending.is_empty() {
             let names: Vec<_> = pending.iter().map(|(label, _, _)| label.as_str()).collect();
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("Next: {}", names.join(", "))).weak(),
-                )
-                .truncate(),
+                egui::Label::new(egui::RichText::new(format!("Next: {}", names.join(", "))).weak())
+                    .truncate(),
             );
         }
     }
@@ -799,7 +808,12 @@ impl Setup {
         egui::CentralPanel::default().show(ctx, |ui| {
             if ui.button("Back").clicked() { self.back_requested = true; }
             ui.separator();
-            if self.running || (!self.logs.is_empty() && !self.show_options) {
+            // A failed import stays on the progress view (error, stopped
+            // steps, log) until the user chooses to change options; it
+            // must not silently fall back to the options form.
+            if self.running
+                || ((!self.logs.is_empty() || self.error.is_some()) && !self.show_options)
+            {
                 self.progress_view(ui, ctx);
                 return;
             }
@@ -1086,10 +1100,10 @@ mod tests {
         assert!(!setup.running);
         assert_eq!(setup.error.as_deref(), Some("Missing game files"));
         assert_eq!(setup.logs.back().unwrap(), "Reading local game files");
-        for _ in 0..400 {
+        for _ in 0..1200 {
             setup.push("progress".into());
         }
-        assert_eq!(setup.logs.len(), 300);
+        assert_eq!(setup.logs.len(), 1000);
     }
     #[test]
     fn resolves_installation_root_and_direct_data_folder() {
@@ -1340,6 +1354,109 @@ mod progress_tests {
     }
 
     #[test]
+    fn elapsed_prefix_format() {
+        assert_eq!(
+            runner::format_elapsed(std::time::Duration::from_secs(204)),
+            "[00:03:24]"
+        );
+        assert_eq!(
+            runner::format_elapsed(std::time::Duration::from_secs(3725)),
+            "[01:02:05]"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn log_lines_carry_elapsed_prefix_and_final_summary_survives_drain() {
+        let (tx, rx) = mpsc::channel();
+        let mut command = crate::process::command("python3");
+        // Summary lines print immediately before exit: the post-exit drain
+        // must forward them as log lines, not swallow them.
+        command.args([
+            "-c",
+            r#"import json
+print(json.dumps({"event":"progress","message":"Starting Map stage","progress":None}))
+print(json.dumps({"event":"timing","message":"=== Import timing summary ==="}))
+print(json.dumps({"event":"timing","message":"Total importer time: 12m 34s"}))
+"#,
+        ]);
+        run_command(
+            &mut command,
+            &tx,
+            &Arc::new(AtomicBool::new(false)),
+            std::time::Instant::now(),
+        )
+        .unwrap();
+        let logs: Vec<_> = rx
+            .try_iter()
+            .filter_map(|m| match m {
+                Message::Log(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            logs.iter()
+                .any(|line| line.starts_with("[00:00:") && line.contains("Starting Map stage")),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("=== Import timing summary ===")),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("Total importer time: 12m 34s")),
+            "{logs:?}"
+        );
+    }
+
+    #[test]
+    fn failed_import_marks_remaining_steps_as_not_run() {
+        let mut setup = Setup::new(None);
+        setup.running = false;
+        setup.error = Some("same file".into());
+        setup.scripts = Some(serde_json::json!({
+            "script_progress": 0.4,
+            "steps": [
+                {"name": "extract_world.py", "state": "done", "fraction": 1.0},
+                {"name": "extract_encyclopedia.py", "state": "pending", "fraction": 0.0},
+                {"name": "extract_recipes.py", "state": "pending", "fraction": 0.0}
+            ]
+        }));
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            ));
+        }
+        let texts: Vec<_> = output
+            .unwrap()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Import stopped") && t.contains("2 steps did not run")),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.starts_with("Next:")), "{texts:?}");
+    }
+
+    #[test]
     #[cfg(unix)]
     fn importer_script_event_updates_overall_bar_without_logging_json() {
         let (tx, rx) = mpsc::channel();
@@ -1348,7 +1465,13 @@ mod progress_tests {
 print(json.dumps({"event":"script-progress","script_index":2,"script_completed":1,"script_total":3,"script_progress":0.38446601941747577,"script_name":"extract_encyclopedia_prefabs.py","remaining_seconds":38.745381635664884}))
 print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15}))
 "#]);
-        run_command(&mut command, &tx, &Arc::new(AtomicBool::new(false))).unwrap();
+        run_command(
+            &mut command,
+            &tx,
+            &Arc::new(AtomicBool::new(false)),
+            std::time::Instant::now(),
+        )
+        .unwrap();
         let messages: Vec<_> = rx.try_iter().collect();
         assert!(messages.iter().any(
             |m| matches!(m, Message::Scripts(v) if v["script_index"] == 2 && v["script_total"] == 3)
