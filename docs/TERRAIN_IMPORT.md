@@ -15,7 +15,7 @@ The currently supported world layout is version 4 compact octrees, 128 × 100 ×
 
 Each meshed root includes a three-voxel neighbour halo, including adjoining batches, so the game's density positioning and relaxation can work across root boundaries. The adapter uses the game's high-resolution face subdivision, density intersection, vertex welding, relaxation and normal calculations. It disables grass generation and supplies neutral material metadata because materials do not change these terrain vertex positions. The shipped scene uses density surface value 0 and non-blocky geometry, as used by this adapter.
 
-The mesher writes world-coordinate `ATLASM01` triangle batches. Up to four isolated mesher processes work ahead, each retaining at most one batch. `tools/extract_full_terrain.py` sends batches to the native rasterizers and viewing-mesh builder in the original sorted source order. A worker proceeds only after every consumer acknowledges its previous file. This overlaps meshing and processing without changing floating-point sums or vertex/triangle ordering. Temporary geometry is bounded by the worker count. All children stop before cleanup on failure or cancellation. `--terrain-workers 1` selects serial operation; the importer accepts one to eight workers and defaults to at most four.
+The mesher writes world-coordinate `ATLASM01` triangle batches. Isolated mesher processes work ahead into a bounded prefetch queue of three retained batches each, so a slow batch at the head of the order does not idle the other workers or the consumers. `tools/extract_full_terrain.py` still sends batches to the native rasterizers and viewing-mesh builder in the original sorted source order, and a batch file is removed only after every consumer acknowledges it. This overlaps meshing and processing without changing floating-point sums or vertex/triangle ordering. Temporary geometry is bounded by three batches per worker, plus at most four detail tiles awaiting compression on a small thread pool. All children stop before cleanup on failure or cancellation. `--terrain-workers 1` selects a single mesher; the importer accepts one to eight workers and defaults to the CPU count minus two (capped at eight), leaving cores for the native consumers. Each run records startup, mesher wait/production, per-consumer service, compression and finalize times in `full-terrain-report.json` and a summary log line.
 
 The same triangle projections produce surface/island depth, major cave floors, and enclosed floor/ceiling intervals. Existing small-cave processing then runs normally. Map grid metadata and biome labels are staged with those rasters, and validation must pass before cache replacement. A failed import retains the active cache. Mini2 uses its existing export path and never requires the full-terrain adapter.
 
@@ -47,6 +47,11 @@ blocks rather than one I/O call per triangle. The viewing-mesh builder uses flat
 cell/face lookup tables, preserving insertion IDs and the original accumulation
 order. Mini2 depth, cave and viewing-mesh processors run concurrently. The managed
 mesher writes each eight-triangle face in one buffered operation.
+
+Terrain material sampling runs the overview and detail tiles concurrently
+(each thread with its own octree batch cache, results kept in index order),
+and the importer logs sampled vertices, tiles, unmapped vertices and probe
+stages for attribution.
 
 Completed terrain results are retained under
 `data.import-work/build/work/terrain-cache/`, with at most four variants. Cache keys

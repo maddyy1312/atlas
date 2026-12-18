@@ -121,8 +121,9 @@ cave views cut roofs above the selected floor. This is an albedo preview, withou
 separate scene objects or animated game rendering effects. Texture deletion and
 replacement reload independently and do not invalidate the core map cache.
 
-Terrain imports use up to four isolated mesher workers automatically; pass
-`--terrain-workers 1` for serial operation or choose one to eight workers. No
+Terrain imports use isolated mesher workers automatically (CPU count minus
+two, up to eight, each with a bounded prefetch queue); pass
+`--terrain-workers 1` for a single mesher or choose one to eight workers. No
 terrain detail is reduced by the speed optimizations. Completed terrain variants
 are verified and reused on matching reimports; remove the private `terrain-cache`
 folder to force fresh extraction. See [terrain import](../docs/TERRAIN_IMPORT.md)

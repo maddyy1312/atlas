@@ -198,15 +198,14 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
         ws.SetSize(meshRes);
         VoxelandChunk.BuildMesh(this, false, int.MaxValue);
         long count = 0;
-        int[] tri = { 0, 1, 7, 1, 8, 7, 8, 1, 2, 2, 3, 8, 5, 8, 3, 3, 4, 5, 6, 7, 8, 8, 5, 6 };
         var offset = new Vector3(offsetX, offsetY, offsetZ) + origin;
         Span<float> faceValues = stackalloc float[96];
         foreach (var face in ws.visibleFaces)
         {
-            for (int i = 0; i < tri.Length; i += 3)
+            for (int i = 0; i < FaceTriangles.Length; i += 3)
             {
                 var values = faceValues.Slice(i / 3 * 12, 12);
-                var a = face.verts[tri[i]]; var b = face.verts[tri[i + 1]]; var c = face.verts[tri[i + 2]];
+                var a = face.verts[FaceTriangles[i]]; var b = face.verts[FaceTriangles[i + 1]]; var c = face.verts[FaceTriangles[i + 2]];
                 var pa = a.pos + offset; var pb = b.pos + offset; var pc = c.pos + offset;
                 values[0] = pa.x; values[1] = pa.y; values[2] = pa.z; values[3] = pb.x; values[4] = pb.y; values[5] = pb.z;
                 values[6] = pc.x; values[7] = pc.y; values[8] = pc.z; values[9] = a.normal.y; values[10] = b.normal.y; values[11] = c.normal.y;
@@ -263,6 +262,8 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
         }
         probeStage = 0; return 0;
     }
+    static readonly int[] FaceTriangles = { 0, 1, 7, 1, 8, 7, 8, 1, 2, 2, 3, 8, 5, 8, 3, 3, 4, 5, 6, 7, 8, 8, 5, 6 };
+    static readonly (int, int, int)[] NeighbourTrees = { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) };
     static readonly Vector3[] MaterialAxes = { new(1,0,0), new(-1,0,0), new(0,1,0), new(0,-1,0), new(0,0,1), new(0,0,-1) };
     int SampleMaterials(string output, string mesh)
     {
@@ -441,7 +442,7 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
                             if (nodes.Length == 4)
                             {
                                 bool solid = Solid(nodes[0], nodes[1]); bool same = true;
-                                foreach (var d in new[] { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) })
+                                foreach (var d in NeighbourTrees)
                                 {
                                     var q = terrain.Tree(xyz[0] * 5 + x + d.Item1, xyz[1] * 5 + y + d.Item2, xyz[2] * 5 + z + d.Item3);
                                     if (q != null && q.Length != 4 || (q == null ? false : Solid(q[0], q[1])) != solid) { same = false; break; }
