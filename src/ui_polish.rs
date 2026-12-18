@@ -227,12 +227,36 @@ pub fn reading_column<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) 
 /// `empty_state` below is for list/section contexts) with nothing selected, instead
 /// of a lone weak label stranded at the top of a tall empty pane.
 pub fn empty_detail_state(ui: &mut egui::Ui, message: &str) {
-    let drop = (ui.available_height() * 0.35).clamp(24.0, 220.0);
-    ui.add_space(drop);
-    ui.vertical_centered(|ui| {
-        ui.set_max_width(ui.available_width().min(480.0));
-        ui.add(egui::Label::new(RichText::new(message).weak()).wrap());
-    });
+    // Left-aligned and compact: auto-fit sections (Interior, detail
+    // panes) must not balloon when nothing is selected.
+    ui.add(
+        egui::Label::new(RichText::new(message).weak())
+            .wrap()
+            .halign(egui::Align::Min),
+    );
+}
+
+/// A truncating label in a fixed-width slot, left-aligned. Plain
+/// `add_sized` centres a short label in its slot, which made rows in
+/// Completion and Import data look centre-aligned.
+pub fn left_label(
+    ui: &mut egui::Ui,
+    width: f32,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width.max(0.0), row_height(ui)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(text)
+                    .truncate()
+                    .halign(egui::Align::Min)
+                    .sense(egui::Sense::click()),
+            )
+        },
+    )
+    .inner
 }
 
 /// Measured width of a normal button showing `text` (never wraps).
@@ -303,10 +327,7 @@ pub fn labelled_path_field(
     path: &mut String,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [label_width, row_height(ui)],
-            egui::Label::new(label).truncate(),
-        );
+        left_label(ui, label_width, label);
         path_field(ui, path, 0.0, None)
     })
     .inner
@@ -332,7 +353,9 @@ pub fn labelled_path_field(
 ///   row's label selects/inspects, the checkbox toggles. Mode switches
 ///   are selectable values, not checkboxes.
 pub fn danger_button(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(RED)).fill(RED.gamma_multiply(0.14))
+    egui::Button::new(RichText::new(text).color(RED))
+        .fill(RED.gamma_multiply(0.14))
+        .wrap_mode(egui::TextWrapMode::Extend)
 }
 
 /// In-row destructive action (the small-button rule above).
@@ -1219,6 +1242,34 @@ mod tests {
         assert_eq!(color_tint(GREEN), [91. / 255., 220. / 255., 155. / 255.]);
         assert!(color_tint(RED).iter().all(|v| *v < 1.));
         assert!(color_tint(ACCENT).iter().all(|v| *v > 0.));
+    }
+
+    #[test]
+    fn left_label_text_starts_at_slot_left_edge() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 200.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    left_label(ui, 600., "Alien Eggs");
+                });
+            },
+        );
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Alien Eggs" => Some(text.pos),
+                _ => None,
+            })
+            .unwrap();
+        assert!(pos.x < 40., "label centred in its slot at x={}", pos.x);
     }
 
     #[test]

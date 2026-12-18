@@ -303,11 +303,7 @@ impl Manager {
         let row_height = crate::ui_polish::row_height(ui);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            ui.add_sized(
-                [label_width, row_height],
-                egui::Label::new(label).truncate(),
-            )
-            .on_hover_text(label);
+            crate::ui_polish::left_label(ui, label_width, label).on_hover_text(label);
             ui.vertical(|ui| {
                 ui.set_width(status_width);
                 ui.add(egui::Label::new(egui::RichText::new(&status).weak()).truncate())
@@ -418,12 +414,6 @@ impl Manager {
                         group == "Map",
                         sections_open,
                         |ui| {
-                            if group == "Map"
-                                && let Some(request) =
-                                    crate::map_imports::panel(ui, root, self.is_busy())
-                            {
-                                action = Some(Action::Profile(request));
-                            }
                             let key = group.to_lowercase();
                             if let Some(a) = self.row(ui, root, &key, "Entire section", &[]) {
                                 action = Some(a)
@@ -437,6 +427,24 @@ impl Manager {
                             }
                         },
                     );
+                    if group == "Map" {
+                        crate::ui_polish::resizable_section_state(
+                            ui,
+                            "game-data-map-imports",
+                            "Map imports",
+                            crate::ui_polish::SECTION_HEIGHT_LG,
+                            crate::ui_polish::SECTION_MIN_HEIGHT,
+                            true,
+                            sections_open,
+                            |ui| {
+                                if let Some(request) =
+                                    crate::map_imports::panel(ui, root, self.is_busy())
+                                {
+                                    action = Some(Action::Profile(request));
+                                }
+                            },
+                        );
+                    }
                 }
             });
         });

@@ -97,22 +97,56 @@ fn size(bytes: u64) -> String {
 }
 pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
     let mut request = None;
-    egui::CollapsingHeader::new("Map imports").id_salt("independent_map_imports").show(ui, |ui| {
-        ui.label("Save each source and detail separately, then select a saved map from the map toolbar.");
+    {
+        ui.label(
+            "Save each source and detail separately, then select a saved map from the map toolbar.",
+        );
         ui.weak("Sub-metre settings retain finer smoothed surfaces; source voxels are 1 m. Height grids are capped at 1 m.");
-        let core_ready = ["metadata.json", "biomes.bin", "slots.bin", "cave-batches.json"].iter().all(|name| root.join(name).is_file());
-        if !core_ready { ui.label("Import the core map data before adding map imports."); }
+        let core_ready = [
+            "metadata.json",
+            "biomes.bin",
+            "slots.bin",
+            "cave-batches.json",
+        ]
+        .iter()
+        .all(|name| root.join(name).is_file());
+        if !core_ready {
+            ui.label("Import the core map data before adding map imports.");
+        }
         let background_id = ui.id().with("map_import_background");
-        let mut background = ui.ctx().data_mut(|data| data.get_temp::<bool>(background_id)).unwrap_or(false);
+        let mut background = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<bool>(background_id))
+            .unwrap_or(false);
         ui.checkbox(&mut background, "Import in background").on_hover_text("Queue imports using the last selected Subnautica installation. Continue using any tab while they run.");
-        ui.ctx().data_mut(|data| data.insert_temp(background_id, background));
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(background_id, background));
         let part_id = ui.id().with("map_import_global_part");
-        let mut part = ui.ctx().data_mut(|data| data.get_temp::<String>(part_id)).unwrap_or_else(|| "all".into());
+        let mut part = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<String>(part_id))
+            .unwrap_or_else(|| "all".into());
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("map_import_global_part").selected_text(match part.as_str() { "mesh" => "Mesh", "textures" => "Textures", _ => "Mesh + textures" }).show_ui(ui, |ui| {
-                for (value, label) in [("all", "Mesh + textures"), ("mesh", "Mesh"), ("textures", "Textures")] { ui.selectable_value(&mut part, value.into(), label); }
-            });
-            for (action, label) in [("import", "Import all missing"), ("reimport", "Reimport all"), ("delete", "Delete all\u{2026}")] {
+            egui::ComboBox::from_id_salt("map_import_global_part")
+                .selected_text(match part.as_str() {
+                    "mesh" => "Mesh",
+                    "textures" => "Textures",
+                    _ => "Mesh + textures",
+                })
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        ("all", "Mesh + textures"),
+                        ("mesh", "Mesh"),
+                        ("textures", "Textures"),
+                    ] {
+                        ui.selectable_value(&mut part, value.into(), label);
+                    }
+                });
+            for (action, label) in [
+                ("import", "Import all missing"),
+                ("reimport", "Reimport all"),
+                ("delete", "Delete all\u{2026}"),
+            ] {
                 let button = if action == "delete" {
                     crate::ui_polish::danger_button(label)
                 } else {
@@ -124,7 +158,12 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                 } else if !core_ready && action != "delete" {
                     response.on_disabled_hover_text("Import the core map data first.");
                 } else if response.clicked() {
-                    request = Some(Request { background: background && action != "delete", id: "all".into(), part: part.clone(), action: action.into() });
+                    request = Some(Request {
+                        background: background && action != "delete",
+                        id: "all".into(),
+                        part: part.clone(),
+                        action: action.into(),
+                    });
                 }
             }
         });
@@ -141,23 +180,19 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
         let pair_width = crate::ui_polish::button_width(ui, "Reimport")
             + crate::ui_polish::button_width(ui, "Delete\u{2026}")
             + ui.spacing().item_spacing.x;
-        let saved_width = (ui.available_width() * 0.30).clamp(220.0, 380.0);
+        let saved_width = (ui.available_width() * 0.34).clamp(260.0, 460.0);
         let source_width =
             (ui.available_width() - pair_width * 2.0 - saved_width - gap * 3.0).max(120.0);
         let widths = [source_width, pair_width, pair_width, saved_width];
         let header = |ui: &mut egui::Ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for (width, title) in widths.into_iter().zip([
-                    "Source / detail",
-                    "Mesh",
-                    "Textures",
-                    "Saved size",
-                ]) {
-                    ui.add_sized(
-                        [width, crate::ui_polish::row_height(ui)],
-                        egui::Label::new(egui::RichText::new(title).strong()).truncate(),
-                    );
+                for (width, title) in
+                    widths
+                        .into_iter()
+                        .zip(["Source / detail", "Mesh", "Textures", "Saved size"])
+                {
+                    crate::ui_polish::left_label(ui, width, egui::RichText::new(title).strong());
                 }
             });
         };
@@ -169,20 +204,22 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                 .expect("Catalogue row");
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                ui.add_sized(
-                    [source_width, crate::ui_polish::row_height(ui)],
-                    egui::Label::new(&status.label).truncate(),
-                )
-                .on_hover_text(format!(
-                    "Mesh spacing: {}/{} m ({:.6} m). Height grid: {} m.",
-                    option.detail_numerator,
-                    option.detail_denominator,
-                    option.cell_metres,
-                    4096 / option.raster_resolution
-                ));
+                crate::ui_polish::left_label(ui, source_width, &status.label).on_hover_text(
+                    format!(
+                        "Mesh spacing: {}/{} m ({:.6} m). Height grid: {} m.",
+                        option.detail_numerator,
+                        option.detail_denominator,
+                        option.cell_metres,
+                        4096 / option.raster_resolution
+                    ),
+                );
                 for (part, ready, enabled) in [
                     ("mesh", status.mesh_ready, core_ready),
-                    ("textures", status.textures_ready, core_ready && status.mesh_ready),
+                    (
+                        "textures",
+                        status.textures_ready,
+                        core_ready && status.mesh_ready,
+                    ),
                 ] {
                     ui.vertical(|ui| {
                         ui.set_width(pair_width);
@@ -193,8 +230,9 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                                 egui::Button::new(if ready { "Reimport" } else { "Import" }),
                             );
                             if busy {
-                                import
-                                    .on_disabled_hover_text("Wait for the current import to finish.");
+                                import.on_disabled_hover_text(
+                                    "Wait for the current import to finish.",
+                                );
                             } else if !enabled {
                                 import.on_disabled_hover_text(if part == "textures" {
                                     "Import the core map data and this mesh first."
@@ -214,8 +252,9 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                                 crate::ui_polish::danger_button("Delete\u{2026}"),
                             );
                             if busy {
-                                delete
-                                    .on_disabled_hover_text("Wait for the current import to finish.");
+                                delete.on_disabled_hover_text(
+                                    "Wait for the current import to finish.",
+                                );
                             } else if !ready {
                                 delete.on_disabled_hover_text("Nothing imported to delete.");
                             } else if delete.clicked() {
@@ -236,7 +275,9 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                     ui.set_width(saved_width);
                     ui.label(size(status.bytes));
                     ui.add(
-                        egui::Label::new(egui::RichText::new(&estimate).weak()).truncate(),
+                        egui::Label::new(egui::RichText::new(&estimate).weak())
+                            .wrap()
+                            .halign(egui::Align::Min),
                     )
                     .on_hover_text(&estimate);
                 })
@@ -248,7 +289,7 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                 ));
             });
         }
-    });
+    }
     request
 }
 

@@ -294,19 +294,10 @@ impl Dashboard {
                                 } else {
                                     ui.visuals().text_color()
                                 };
-                                let title = ui.add_sized(
-                                    [
-                                        (ui.available_width() - reserved).max(60.0),
-                                        crate::ui_polish::row_height(ui),
-                                    ],
-                                    egui::Label::new(RichText::new(&row.title).color(title_color))
-                                        .truncate()
-                                        .halign(egui::Align::Min)
-                                        .sense(if recorded {
-                                            egui::Sense::hover()
-                                        } else {
-                                            egui::Sense::click()
-                                        }),
+                                let title = crate::ui_polish::left_label(
+                                    ui,
+                                    (ui.available_width() - reserved).max(60.0),
+                                    RichText::new(&row.title).color(title_color),
                                 );
                                 if recorded {
                                     title.on_hover_text(format!(
