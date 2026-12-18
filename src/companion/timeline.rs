@@ -231,7 +231,7 @@ impl Dashboard {
                         .contains(&crate::ui_polish::normalised_query(&self.search))
             })
             .collect::<Vec<_>>();
-        ui.weak(format!("{} matching events · in story order", rows.len()));
+        ui.weak(format!("{} matching events, in story order", rows.len()));
         if self.selected.is_empty()
             && let Some(e) = rows.first()
         {

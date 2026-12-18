@@ -535,7 +535,7 @@ impl Setup {
                     .find(|o| o.id == request.id)
                     .map(|o| o.label)
                     .unwrap_or_else(|| "All map imports".into());
-                format!("{name} · {} · {}", request.part, request.action)
+                format!("{name}, {}, {}", request.part, request.action)
             }
             ImportMode::Section(key) => crate::data_manager::parts()
                 .into_iter()
@@ -559,12 +559,12 @@ impl Setup {
         };
         let eta = if self.running && !self.queued && self.progress.is_finite() {
             self.started
-                .map(|t| format!(" · {}", crate::estimates::remaining(t, self.progress)))
+                .map(|t| format!(", {}", crate::estimates::remaining(t, self.progress)))
                 .unwrap_or_default()
         } else {
             String::new()
         };
-        format!("{status} · {title}{eta}")
+        format!("{status}, {title}{eta}")
     }
     /// Overall fraction from script telemetry, if any has arrived.
     pub(crate) fn overall_fraction(&self) -> Option<f32> {
@@ -818,19 +818,19 @@ impl Setup {
     }
     pub fn footer(&self) -> (String, f32, String, String) {
         let label = self.label();
-        let (status, info) = label.split_once(" · ").unwrap_or((&label, ""));
+        let (status, info) = label.split_once(", ").unwrap_or((&label, ""));
         let info = info
-            .split(" · ~")
+            .split(", ~")
             .next()
             .unwrap_or(info)
-            .split(" · Estimating")
+            .split(", Estimating")
             .next()
             .unwrap_or(info)
             .to_owned();
         let info = if self.running {
             self.logs
                 .back()
-                .map(|message| format!("{info} · {message}"))
+                .map(|message| format!("{info}, {message}"))
                 .unwrap_or(info)
         } else {
             info
@@ -946,11 +946,11 @@ impl Setup {
                         crate::ui_polish::labelled_combo_box(
                             ui,
                             "Terrain import detail",
-                            match self.terrain_resolution { 4096 => "Ultra · 1 m", 2048 => "High · 2 m", _ => "Standard · 4 m" },
+                            match self.terrain_resolution { 4096 => "Ultra, 1 m", 2048 => "High, 2 m", _ => "Standard, 4 m" },
                             |ui| {
-                                ui.selectable_value(&mut self.terrain_resolution, 1024, "Standard · 1024 × 1024 · 4 m");
-                                ui.selectable_value(&mut self.terrain_resolution, 2048, "High · 2048 × 2048 · 2 m");
-                                ui.selectable_value(&mut self.terrain_resolution, 4096, "Ultra · 4096 × 4096 · 1 m");
+                                ui.selectable_value(&mut self.terrain_resolution, 1024, "Standard, 1024 × 1024, 4 m");
+                                ui.selectable_value(&mut self.terrain_resolution, 2048, "High, 2048 × 2048, 2 m");
+                                ui.selectable_value(&mut self.terrain_resolution, 4096, "Ultra, 4096 × 4096, 1 m");
                             });
                         ui.weak("Grid detail controls map sampling; finer detail takes longer.");
                         } else {
@@ -994,7 +994,7 @@ impl Setup {
                     if let ImportMode::Profile(request) = &self.mode {
                         let label = crate::map_imports::options().into_iter().find(|o| o.id == request.id).map(|o| o.label).unwrap_or_else(|| "All map imports".into());
                         ui.label(format!(
-                            "{} · {} · {}",
+                            "{}, {}, {}",
                             label,
                             match request.part.as_str() {
                                 "mesh" => "3D mesh",

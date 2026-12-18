@@ -211,7 +211,7 @@ impl Dashboard {
             .map(|e| Entity {
                 tech: e.tech.clone(),
                 name: if e.tech.starts_with("Drillable") {
-                    format!("Large deposit · {}", e.name)
+                    format!("Large deposit, {}", e.name)
                 } else {
                     e.name.clone()
                 },
@@ -427,7 +427,7 @@ impl Dashboard {
             return;
         };
         ui.weak(format!(
-            "Within {:.0} m in all directions · expected totals · noon temperature estimate",
+            "Within {:.0} m in all directions, expected totals, noon temperature estimate",
             comparison.radius
         ));
         crate::ui_polish::central_scroll(ui, "site-comparison", |ui| {
@@ -496,7 +496,7 @@ impl Dashboard {
                                 .flat_map(|s| s.groups)
                                 .fold(1_f64, f64::max),
                         );
-                        egui::CollapsingHeader::new("Nearby resources · most expected first")
+                        egui::CollapsingHeader::new("Nearby resources, most expected first")
                             .default_open(true)
                             .id_salt(("site-resources", &result.site.name))
                             .show(ui, |ui| {
@@ -742,7 +742,7 @@ mod tests {
             .map(|e| Entity {
                 tech: e.tech.clone(),
                 name: if e.tech.starts_with("Drillable") {
-                    format!("Large deposit · {}", e.name)
+                    format!("Large deposit, {}", e.name)
                 } else {
                     e.name.clone()
                 },

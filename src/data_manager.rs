@@ -130,7 +130,7 @@ impl Snapshot {
                 };
                 terrain
                     .pixel_metres
-                    .map(|metres| format!("{source} · {metres} m grid"))
+                    .map(|metres| format!("{source}, {metres} m grid"))
             });
         Self {
             root: root.to_path_buf(),
@@ -259,12 +259,12 @@ impl Manager {
             "Not imported".into()
         } else {
             format!(
-                "{}{} · {}",
+                "{}{}, {}",
                 if owned(key).iter().any(|n| !n.ends_with("icons.json")
                     && !n.ends_with("event-audio.json")
                     && snapshot.is_some_and(|s| !s.present.contains(n)))
                 {
-                    "Partial · "
+                    "Partial, "
                 } else {
                     ""
                 },

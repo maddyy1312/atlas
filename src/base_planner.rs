@@ -321,7 +321,7 @@ impl Planner {
                         )
                     })
                     .collect::<Vec<_>>()
-                    .join(" · ")
+                    .join(", ")
             })
             .unwrap_or_else(|| "No imported recipe".into())
     }
@@ -1156,12 +1156,12 @@ impl Planner {
                 ui,
                 "base-component-slot",
                 if self.auto_slot {
-                    "Placement · Automatic".into()
+                    "Placement, Automatic".into()
                 } else {
                     label(self.slot)
                 },
                 |ui| {
-                    ui.selectable_value(&mut self.auto_slot, true, "Automatic · first available");
+                    ui.selectable_value(&mut self.auto_slot, true, "Automatic, first available");
                     for slot in 0..count {
                         let allowed = component.as_ref().map(|p| {
                             rules::interior_allowed(
@@ -1174,7 +1174,7 @@ impl Planner {
                             )
                         });
                         let caption = if allowed.as_ref().is_some_and(|result| result.is_err()) {
-                            format!("{} · unavailable", label(slot))
+                            format!("{}, unavailable", label(slot))
                         } else {
                             label(slot)
                         };
@@ -1305,7 +1305,7 @@ impl Planner {
                                 crate::ui_polish::RED
                             },
                             format!(
-                                "Base {} · {} pieces · {:.2} integrity",
+                                "Base {}, {} pieces, {:.2} integrity",
                                 i + 1,
                                 network.members.len(),
                                 network.integrity
@@ -1365,7 +1365,7 @@ impl Planner {
                                         ui.checkbox(
                                             &mut powered,
                                             format!(
-                                                "{} · {}",
+                                                "{}, {}",
                                                 crate::format::piece_name(&piece.name),
                                                 placement.id
                                             ),
@@ -1974,7 +1974,7 @@ impl Planner {
                     crate::ui_polish::badge(
                         ui,
                         &format!(
-                            "{} · {}",
+                            "{}, {}",
                             if self.inspect {
                                 "Inspecting"
                             } else {
@@ -2001,7 +2001,7 @@ impl Planner {
                     ui.weak(format!("{:.1} m", self.level as f32 * rules::CELL_SIZE[1]));
                 });
                 if ui
-                    .button(format!("Rotate · {}°", self.yaw as u16 * 90))
+                    .button(format!("Rotate, {}°", self.yaw as u16 * 90))
                     .clicked()
                 {
                     self.rotate_selection();
@@ -2057,7 +2057,7 @@ impl Planner {
                             .sum::<usize>()
                 }
                 ui.weak(format!(
-                    "{} matching pieces · grouped by category",
+                    "{} matching pieces, grouped by category",
                     count(&tree)
                 ));
                 let mut expand_all = None;

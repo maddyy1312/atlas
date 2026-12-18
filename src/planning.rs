@@ -551,7 +551,7 @@ impl Tools {
                 egui::vec2(left, ui.available_height()),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.weak("Fuel · power per item");
+                    ui.weak("Fuel, power per item");
                     crate::ui_polish::bounded_list_scroll(ui, "fuel-catalog", None, |ui| {
                         if let Some(fuels) = fuels {
                             let mut items: Vec<_> = fuels.iter().collect();
@@ -732,7 +732,7 @@ fn blueprint_ui(
                         let required = route.count.unwrap_or(1);
                         let done = data.scanned(save, source, tech).min(required);
                         ui.label(format!(
-                            "Scan {} · {done}/{required} · {:.1}s per scan",
+                            "Scan {}, {done}/{required}, {:.1}s per scan",
                             data.name(source),
                             route.seconds.unwrap_or(0.)
                         ));
@@ -904,7 +904,7 @@ impl MapTools {
                 &mut self.target_search,
                 "Search scanner targets…",
             );
-            ui.weak(format!("{} targets · A\u{2013}Z", targets.len()));
+            ui.weak(format!("{} targets, A\u{2013}Z", targets.len()));
            if search.changed() {
                // Keep the popup open while typing.
                ui.ctx().request_repaint();
@@ -944,7 +944,7 @@ impl MapTools {
     ui.horizontal(|ui|{for axis in 0..3{ui.label(["X","Y","Z"][axis]);self.dirty|=ui.add(egui::DragValue::new(&mut scanner.position[axis]).speed(1.)).changed();}});
     self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades"), "Range upgrades", "100").changed();
     self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades"), "Speed upgrades", "100").changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
-    if let Some((range,seconds))=data.scan_rules(scanner.range,scanner.speed){ui.weak(format!("{range:.0} m range · {seconds:.0}s scan interval"));}
+    if let Some((range,seconds))=data.scan_rules(scanner.range,scanner.speed){ui.weak(format!("{range:.0} m range, {seconds:.0}s scan interval"));}
    });}
    if let Some(i)=remove{self.scanners.remove(i);self.dirty=true;}
    ui.label(format!("Expected in coverage: {}", (self.counts.0 as f64 + self.counts.1 + 1e-7).floor() as u64));
@@ -1221,7 +1221,7 @@ impl PowerSimulation {
     let points:Vec<_>=result.stored.iter().enumerate().map(|(i,v)|Pos2::new(rect.left()+rect.width()*i as f32/(result.stored.len()-1).max(1) as f32,rect.bottom()-rect.height()*(v/max))).collect();
     painter.add(egui::Shape::line(points,Stroke::new(1.5_f32,ACCENT)));
     ui.label(format!("Stored: {:.0} → {} / {}",result.stored[0],crate::format::power(*result.stored.last().unwrap_or(&0.)),crate::format::power(light.capacity)));
-    if let Some(t)=result.first_empty{ui.colored_label(RED,format!("Insufficient power after {} of unpaused play · {} unmet",crate::format::duration_seconds(t),crate::format::power(result.unmet)));}else{ui.colored_label(GREEN,"No power shortage in this forecast");}
+    if let Some(t)=result.first_empty{ui.colored_label(RED,format!("Insufficient power after {} of unpaused play, {} unmet",crate::format::duration_seconds(t),crate::format::power(result.unmet)));}else{ui.colored_label(GREEN,"No power shortage in this forecast");}
     if !dark.unknown.is_empty()||!light.unknown.is_empty(){ui.colored_label(GOLD,"Incomplete: some components have missing power rules.");}
    }
   });

@@ -242,7 +242,7 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                 })
                 .response
                 .on_hover_text(format!(
-                    "Mesh and grids: {} · Textures: {}",
+                    "Mesh and grids: {}, Textures: {}",
                     size(status.mesh_bytes),
                     size(status.textures_bytes)
                 ));

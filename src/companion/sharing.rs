@@ -290,7 +290,7 @@ pub(super) fn base_diagram(ui: &mut egui::Ui, plan: &Value) {
     painter.text(
         rect.left_bottom() + egui::vec2(8., -8.),
         egui::Align2::LEFT_BOTTOM,
-        "Layout preview · top down",
+        "Layout preview, top down",
         crate::ui_polish::diagram_font(ui, 0.61),
         MUTED,
     );

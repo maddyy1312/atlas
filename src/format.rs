@@ -307,7 +307,7 @@ pub fn friendly_script_refs(text: &str) -> String {
             out.push_str(&format!("{action_words} {subject_words}"));
         } else {
             let method_words = split_camel(method).join(" ");
-            out.push_str(&format!("{subject_words} · {method_words}"));
+            out.push_str(&format!("{subject_words}, {method_words}"));
         }
         rest = &after[method_len..];
     }

@@ -393,7 +393,7 @@ impl DistributionApp {
             String::new()
         };
         if queued > 0 {
-            info.push_str(&format!(" · {queued} in queue"));
+            info.push_str(&format!(", {queued} in queue"));
         }
         let mut details = None;
         let mut cancel = false;

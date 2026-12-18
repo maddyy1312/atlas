@@ -384,7 +384,7 @@ impl Queue {
         if let Some(job) = &self.active {
             egui::TopBottomPanel::bottom("png_export_progress").show(ctx, |ui| {
                 let info = format!(
-                    "{} · {}",
+                    "{}, {}",
                     job.destination
                         .file_name()
                         .unwrap_or_default()
@@ -485,7 +485,7 @@ impl Queue {
                                 } else {
                                     "Small cave"
                                 };
-                                ui.weak(format!("{detail} · {layer}"));
+                                ui.weak(format!("{detail}, {layer}"));
                             }
                         },
                     );
@@ -757,7 +757,7 @@ impl Viewer {
                         .unwrap_or(atlas.meta.world_size as f64 / atlas.meta.width as f64);
                     let side = (atlas.meta.world_size as f64 / detail).ceil();
                     ui.label(format!(
-                        "{} × {} pixels · {:.3} m/pixel",
+                        "{} × {} pixels, {:.3} m/pixel",
                         side as u64, side as u64, detail
                     ));
                     let saved = statuses
@@ -803,7 +803,7 @@ impl Viewer {
                         crate::ui_polish::BAR_HEIGHT,
                     );
                     ui.weak(format!(
-                        "Rendering section · mesh {} / {}",
+                        "Rendering section, mesh {} / {}",
                         job.next,
                         job.candidates.len()
                     ));

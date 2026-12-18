@@ -181,7 +181,7 @@ impl Events {
                     "Search events, messages or triggers…",
                 );
                 ui.weak(format!(
-                    "{} matching events · grouped by category",
+                    "{} matching events, grouped by category",
                     groups.values().map(Vec::len).sum::<usize>()
                 ));
                 ui.horizontal(|ui| {
@@ -289,7 +289,7 @@ impl Events {
                     {
                         crate::ui_polish::badge(
                             ui,
-                            &format!("{} remaining · saved clock", duration(remaining)),
+                            &format!("{} remaining, saved clock", duration(remaining)),
                             crate::ui_polish::GOLD,
                         );
                     }
@@ -505,7 +505,7 @@ fn friendly_condition(text: &str, events: &[Event]) -> String {
         .strip_suffix(" game-time seconds.")
         .and_then(|s| s.parse::<f64>().ok());
     if let Some(seconds) = delay {
-        format!("{body} · after {}", duration(seconds))
+        format!("{body}, after {}", duration(seconds))
     } else if delay.is_none() && text.contains(" Then schedule after ") {
         text.to_string()
     } else {

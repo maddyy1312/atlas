@@ -135,7 +135,7 @@ impl Dashboard {
                                                 });
                                             } else {
                                                 ui.weak(format!(
-                                                    "{} · {}",
+                                                    "{}, {}",
                                                     if food.land == Some(true) {
                                                         "Land"
                                                     } else if food.water_crop == Some(true) {
@@ -482,7 +482,7 @@ impl Dashboard {
                         incomplete = true
                     }
                     ui.weak(format!(
-                        "First harvest {} · {} in this plan",
+                        "First harvest {}, {} in this plan",
                         duration(growth),
                         crate::format::plural(n, "harvest", "harvests")
                     ));

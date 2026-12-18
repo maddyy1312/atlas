@@ -279,7 +279,7 @@ impl Crafting {
                             .on_hover_text(&item.name);
                             ui.label(
                                 RichText::new(if item.legacy {
-                                    format!("{} · Legacy", item.category)
+                                    format!("{}, Legacy", item.category)
                                 } else {
                                     item.category.clone()
                                 })
@@ -456,7 +456,7 @@ impl Crafting {
                     if item.output > 1 {
                         ui.label(
                             RichText::new(format!(
-                                "{} · {} produced · {} spare",
+                                "{}, {} produced, {} spare",
                                 crate::format::plural(node.batches, "craft", "crafts"),
                                 crate::format::grouped(node.batches * item.output),
                                 crate::format::grouped(node.batches * item.output - node.quantity)
@@ -625,7 +625,7 @@ impl Crafting {
                     let items = &browse.items;
                     ui.label(
                         RichText::new(format!(
-                            "{} matching items · A\u{2013}Z · Set quantity to add to your plan",
+                            "{} matching items, A\u{2013}Z, Set quantity to add to your plan",
                             items.len()
                         ))
                         .small()
@@ -698,7 +698,7 @@ impl Crafting {
                     for (id,locations) in &self.stock_locations{if let Some(item)=self.catalog.items.get(id){ui.collapsing(format!("{} × {}",item.name,self.stock[id]),|ui|{
                         for (owner,count) in locations{
                             let marker=self.snapshot.as_ref().and_then(|s|s["map_objects"].as_array()).and_then(|v|v.iter().find(|v|v["id"]==owner.as_str()));
-                            let location=marker.map(|v|format!("{} · {}",v["name"].as_str().unwrap_or(owner),v["position"])).unwrap_or_else(||owner.clone());
+                            let location=marker.map(|v|format!("{}, {}",v["name"].as_str().unwrap_or(owner),v["position"])).unwrap_or_else(||owner.clone());
                             ui.label(format!("{location} × {count}"));
                         }
                     });}}
@@ -707,9 +707,9 @@ impl Crafting {
             }
             let complete = self.checklist.checklist.total.keys().filter(|id| self.checklist.checklist.is_complete(id)).count();
             let summary = if self.checklist.checklist.total.is_empty() {
-                format!("{} selected items · {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())
+                format!("{} selected items, {} total requested", self.plan.selected.len(), self.plan.selected.values().sum::<u64>())
             } else {
-                format!("{} selected items · {} total requested · {} of {} checklist items complete", self.plan.selected.len(), self.plan.selected.values().sum::<u64>(), complete, self.checklist.checklist.total.len())
+                format!("{} selected items, {} total requested, {} of {} checklist items complete", self.plan.selected.len(), self.plan.selected.values().sum::<u64>(), complete, self.checklist.checklist.total.len())
             };
             ui.label(RichText::new(summary).color(MUTED));
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });

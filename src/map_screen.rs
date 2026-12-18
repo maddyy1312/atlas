@@ -1367,15 +1367,19 @@ impl Atlas {
                     ui.available_width() * 0.47,
                     |ui| {
                         for (key, value) in properties {
+                            // Property keys are imported data and
+                            // separate their parts with middle dots;
+                            // match on those, display with commas.
                             let label = if key.contains("WaterParkCreatureData · ") {
                                 key.split(" · ").last().unwrap_or(key).to_string()
                             } else {
-                                key.replace("FleeOnDamage · ", "Escape · ").replace(
+                                key.replace("FleeOnDamage · ", "Escape, ").replace(
                                     "DropTool · Bleeder damage",
                                     "Damage to attached bleeders",
                                 )
                             };
-                            ui.label(label).on_hover_text(key);
+                            ui.label(label.replace(" · ", ", "))
+                                .on_hover_text(key.replace(" · ", ", "));
                             if let Some(text) = value.as_str() {
                                 ui.label(text);
                             } else {
@@ -1518,7 +1522,7 @@ impl Atlas {
         {
             ui.heading("Loaded possible slot");
             ui.label(format!(
-                "Slot type {} · biome {}",
+                "Slot type {}, biome {}",
                 slot["slot_type"], slot["biome"]
             ));
             return;
@@ -1555,7 +1559,7 @@ impl Atlas {
                         .unwrap_or_else(|| s.biome.to_string()),
                 );
                 ui.label(format!(
-                    "Allowed types: {} · Density {:.3}",
+                    "Allowed types: {}, Density {:.3}",
                     ["Small", "Medium", "Large", "Tall", "Creature"]
                         .iter()
                         .enumerate()
@@ -1605,7 +1609,7 @@ impl Atlas {
                         .selectable_label(
                             self.inspect_entity == Some(c.entity),
                             format!(
-                                "{} · weight {:.4}",
+                                "{}, weight {:.4}",
                                 crate::format::quantity(
                                     &self.names.label(&self.meta.types[c.entity]),
                                     c.count

@@ -403,7 +403,7 @@ impl Atlas {
                                 }
                                 self.object_categories_expand = None;
                                 ui.weak(format!("{matching_types} matching object types"));
-                                ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots · grouped by category").small().weak());
+                                ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots, grouped by category").small().weak());
                                 ui.collapsing("Unfilled possible slots", |ui| {
                                     ui.add_enabled_ui(self.save.is_some(), |ui| { let slots = ui.checkbox(&mut self.save_slots, "Show saved slot locations"); if self.save.is_none() { slots.on_disabled_hover_text("Load a save in Saves first."); } });
                                     if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", crate::format::grouped(save["slots"].as_array().map_or(0, Vec::len)))); }
@@ -466,7 +466,7 @@ impl Atlas {
                             ui.colored_label(crate::overlays::BLUE_BRINE_COLOR, "Non-acidic brine");
                             ui.label(
                             egui::RichText::new(
-                                "Dots = placement · Small squares = possible slot · Grey = visited",
+                                "Dots = placement, Small squares = possible slot, Grey = visited",
                             )
                             .small()
                             .weak(),
@@ -489,7 +489,7 @@ impl Atlas {
                     );
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} · {}",
+                            "{}, {}",
                             crate::format::plural(self.objects.len(), "placement", "placements"),
                             crate::format::plural(self.slots.len(), "slot", "slots")
                         ))
@@ -922,7 +922,7 @@ impl Atlas {
                         if let Some(i) = slot {
                             let s = self.slots[i];
                             ui.label(format!(
-                                "Slot · X {:.1} Y {:.1} Z {:.1}",
+                                "Slot, X {:.1} Y {:.1} Z {:.1}",
                                 s.position[0], s.position[1], s.position[2]
                             ));
                             if let Some(name) = self.meta.slot_biomes.get(&s.biome.to_string()) {
@@ -1121,20 +1121,20 @@ impl Atlas {
                     .filter(|h| h.is_finite())
                     .map(|h| {
                         if h > 0.0 {
-                            format!(" · Elevation {h:.0} m")
+                            format!(", Elevation {h:.0} m")
                         } else {
-                            format!(" · Terrain depth {:.0} m", -h)
+                            format!(", Terrain depth {:.0} m", -h)
                         }
                     })
                     .unwrap_or_default();
                 self.status = format!(
-                    "{} placed · {} slots · {} drawn · {} save markers{}",
+                    "{} placed, {} slots, {} drawn, {} save markers{}",
                     crate::format::grouped(self.visible_objects.len()),
                     crate::format::grouped(self.visible_slots.len()),
                     crate::format::grouped(drawn),
                     crate::format::grouped(saved_drawn),
                     coords
-                        .map(|p| format!(" · X {:.0}, Z {:.0}", p[0], p[1]))
+                        .map(|p| format!(", X {:.0}, Z {:.0}", p[0], p[1]))
                         .unwrap_or_default()
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

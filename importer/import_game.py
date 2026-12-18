@@ -1048,7 +1048,7 @@ class Importer:
                         "techtype", record.get("tech", record.get("piece"))
                     )
                     if detail:
-                        message += " · " + str(detail)
+                        message += ", " + str(detail)
                     activity = message
                     last_notice = time.monotonic()
                     emit(
@@ -2773,7 +2773,7 @@ class Importer:
 
             def retained(count, name):
                 self.check_cancel()
-                self.finalising(f"Retaining unchanged files: {count:,} · {name}")
+                self.finalising(f"Retaining unchanged files: {count:,}, {name}")
 
             sections.clone_unchanged(self.output, ready, retained)
         else:
@@ -2793,7 +2793,7 @@ class Importer:
                 def copied(fraction, detail):
                     self.check_cancel()
                     self.finalising(
-                        "Copying " + name + " · " + detail,
+                        "Copying " + name + ", " + detail,
                         0.4 * (position + fraction) / max(1, len(owned)),
                     )
 
@@ -3679,7 +3679,7 @@ class Importer:
             def copied(fraction, detail):
                 self.check_cancel()
                 self.finalising(
-                    "Copying " + name + " · " + detail,
+                    "Copying " + name + ", " + detail,
                     0.4 * (index + fraction) / max(1, len(names)),
                 )
 

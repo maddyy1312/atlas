@@ -32,7 +32,7 @@ pub const RANGE_FACTORS: (f64, f64, f64, f64) = (0.75, 1.35, 0.65, 1.5);
 pub fn range(bytes: f64, seconds: f64) -> String {
     let (size_low, size_high, time_low, time_high) = RANGE_FACTORS;
     format!(
-        "Estimated size {}–{} · time {}–{}",
+        "Estimated size {}–{}, time {}–{}",
         size(bytes * size_low),
         size(bytes * size_high),
         time(seconds * time_low),

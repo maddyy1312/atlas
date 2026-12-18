@@ -287,7 +287,7 @@ impl Encyclopedia {
                         crate::ui_polish::page_header(ui, "Encyclopedia");
                         crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
                         ui.weak(format!(
-                            "{} · grouped by category",
+                            "{}, grouped by category",
                             crate::format::plural(
                                 matches
                                     .pda

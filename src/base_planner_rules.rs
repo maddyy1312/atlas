@@ -1408,7 +1408,7 @@ pub fn slot_label(owner: &Piece, component: &Piece, slot: usize) -> String {
             .get(slot / 4)
             .map(|c| {
                 format!(
-                    "Cell {}, {} · {}",
+                    "Cell {}, {}, {}",
                     c[0] + 1,
                     c[2] + 1,
                     ["North", "South", "East", "West"][slot % 4]

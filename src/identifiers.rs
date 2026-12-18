@@ -97,13 +97,15 @@ impl Names {
         entities: impl Iterator<Item = impl std::borrow::Borrow<Entity>>,
     ) -> String {
         if !self.show_techtype && !self.show_techtype_id {
-            return regular.into();
+            // Imported names separate variants with a middle dot;
+            // display uses a comma like every other list.
+            return regular.replace(" · Variant ", ", Variant ");
         }
         let names: std::collections::BTreeSet<_> =
             entities.map(|e| self.label(e.borrow())).collect();
         let mut name = names.into_iter().collect::<Vec<_>>().join(" / ");
         if let Some((_, variant)) = regular.split_once(" · Variant ") {
-            name.push_str(&format!(" · Variant {variant}"));
+            name.push_str(&format!(", Variant {variant}"));
         }
         name
     }
@@ -139,7 +141,7 @@ mod tests {
         assert_eq!(names.label(&e), "PrecursorIonCrystal [42]");
         assert_eq!(
             names.row("Ion cube · Variant 2", std::iter::once(&e)),
-            "PrecursorIonCrystal [42] · Variant 2"
+            "PrecursorIonCrystal [42], Variant 2"
         );
         names.show_techtype = false;
         assert_eq!(names.label(&e), "Ion cube [42]");

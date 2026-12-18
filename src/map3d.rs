@@ -216,7 +216,7 @@ impl Viewer {
                                 .map(str::to_owned)
                                 .unwrap_or_else(|| {
                                     format!(
-                                        "{} · {} m",
+                                        "{}, {} m",
                                         if source == "mini2" {
                                             "Mini2"
                                         } else {
@@ -345,7 +345,7 @@ impl Viewer {
             }
             if self.tile_failed.is_empty() {
                 self.detail_status = format!(
-                    "{} · fixed resolution · {} / {} sections · {} triangles",
+                    "{}, fixed resolution, {} / {} sections, {} triangles",
                     self.detail_label,
                     g.tiles.len(),
                     self.tile_index.len(),
@@ -438,11 +438,11 @@ impl Viewer {
         }
         if !self.tile_index.is_empty() && self.tile_failed.is_empty() {
             self.detail_status = format!(
-                "{} / {} detail tiles loaded · {} triangles{}",
+                "{} / {} detail tiles loaded, {} triangles{}",
                 g.tiles.len(),
                 self.tile_index.len(),
                 g.tiles.iter().map(|t| t.count as usize / 3).sum::<usize>(),
-                " · distance-based LOD"
+                ", distance-based LOD"
             );
         }
     }
@@ -1004,7 +1004,11 @@ impl Viewer {
                         self.camera.set_first_person(fp);
                     }
                     if fp {
-                        ui.add(egui::Slider::new(&mut self.speed, 5.0..=400.0).text("Speed").suffix(" m/s"));
+                        ui.add(
+                            egui::Slider::new(&mut self.speed, 5.0..=400.0)
+                                .text("Speed")
+                                .suffix(" m/s"),
+                        );
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -1029,16 +1033,34 @@ impl Viewer {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Focus selected cave").clicked() && let Some(a)=atlas.as_deref(){self.focus_cave(a);}
-                    ui.add(egui::Label::new(egui::RichText::new(if self.camera.first_person {
-                        "Hold left mouse to look · WASD move · Space up · C down · Shift faster"
-                    } else { "Drag to rotate · Right-drag or Shift-drag to pan · Scroll to zoom" }).weak()).wrap());
+                    if ui.button("Focus selected cave").clicked()
+                        && let Some(a) = atlas.as_deref()
+                    {
+                        self.focus_cave(a);
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if self.camera.first_person {
+                                "Hold left mouse to look, WASD move, Space up, C down, Shift faster"
+                            } else {
+                                "Drag to rotate, Right-drag or Shift-drag to pan, Scroll to zoom"
+                            })
+                            .weak(),
+                        )
+                        .wrap(),
+                    );
                 });
-                if !self.detail_status.is_empty(){ui.weak(&self.detail_status);}
+                if !self.detail_status.is_empty() {
+                    ui.weak(&self.detail_status);
+                }
                 let (response, painter) = ui.allocate_painter(
                     egui::vec2(
                         panel_rect.width(),
-                        (panel_rect.bottom() - ui.cursor().top() - ui.spacing().interact_size.y - ui.spacing().item_spacing.y).max(1.0),
+                        (panel_rect.bottom()
+                            - ui.cursor().top()
+                            - ui.spacing().interact_size.y
+                            - ui.spacing().item_spacing.y)
+                            .max(1.0),
                     ),
                     egui::Sense::click_and_drag(),
                 );
@@ -1100,7 +1122,9 @@ impl Viewer {
                     if self.last_layer != Some(layer) {
                         if a.layer >= 2 {
                             self.focus_cave(a);
-                        } else { self.reset(); }
+                        } else {
+                            self.reset();
+                        }
                         self.last_layer = Some(layer);
                     }
                     // Go-to and marker "Show" actions use the same shared target in either view.
@@ -1163,17 +1187,22 @@ impl Viewer {
                         .unwrap_or_default();
                     response.clone().on_hover_ui_at_pointer(|ui| {
                         ui.heading(name);
-                        ui.weak(format!("X {:.1} · Y {:.1} · Z {:.1}", p[0], p[1], p[2]));
+                        ui.weak(format!("X {:.1}, Y {:.1}, Z {:.1}", p[0], p[1], p[2]));
                     });
                 }
                 let output = self.pick_result.clone();
                 let eye = self.camera.eye();
                 let target = self.camera.target;
                 let biome = atlas.as_deref().is_none_or(|a| a.biome_map);
-                let relief=atlas.as_deref().is_none_or(|a|a.depth_view);
-                let terrain_colours=atlas.as_deref().is_some_and(|a|a.terrain_colours);
-                let terrain=atlas.as_deref().is_none_or(|a|a.biome_map||a.depth_view||a.terrain_colours);
-                let range=atlas.as_deref().map(|a|[a.min_y,a.max_y]).unwrap_or([-10000.0,10000.0]);
+                let relief = atlas.as_deref().is_none_or(|a| a.depth_view);
+                let terrain_colours = atlas.as_deref().is_some_and(|a| a.terrain_colours);
+                let terrain = atlas
+                    .as_deref()
+                    .is_none_or(|a| a.biome_map || a.depth_view || a.terrain_colours);
+                let range = atlas
+                    .as_deref()
+                    .map(|a| [a.min_y, a.max_y])
+                    .unwrap_or([-10000.0, 10000.0]);
                 let repaint = ctx.clone();
                 let cut = if self.cutaway && !inside {
                     self.cut_height
@@ -1194,7 +1223,10 @@ impl Viewer {
                                 target,
                                 opening,
                                 biome,
-                                relief, terrain, terrain_colours, range,
+                                relief,
+                                terrain,
+                                terrain_colours,
+                                range,
                                 scene: &scene,
                                 pick,
                                 cursor,
@@ -1228,9 +1260,18 @@ impl Viewer {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(crate::game_profile::switcher_horizontal_clearance());
                     if let Some(a) = atlas.as_deref()
-                        && ui.button("Export map PNG").clicked() { self.request_export(a); }
+                        && ui.button("Export map PNG").clicked()
+                    {
+                        self.request_export(a);
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&self.detail_status).small().weak()).truncate()).on_hover_text(&self.detail_status);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.detail_status).small().weak(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&self.detail_status);
                     });
                 });
             } else {

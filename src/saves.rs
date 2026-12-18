@@ -120,7 +120,7 @@ impl Saves {
                 ui.colored_label(crate::ui_polish::GOLD, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts.");
             }
             if self.error.is_some() {
-                ui.colored_label(crate::ui_polish::GOLD, "Previous save · refresh failed");
+                ui.colored_label(crate::ui_polish::GOLD, "Previous save, refresh failed");
             } else if self.receiver.is_some() {
                 crate::ui_polish::loading_row(ui, "Refreshing…");
             } else if let Some(age) = self.loaded.and_then(|time| time.elapsed().ok()) {
@@ -201,7 +201,7 @@ impl Saves {
             }
             let time = save["game_info"]["gameTime"].as_u64().unwrap_or(0);
             ui.label(format!(
-                "Play time: {} · Game build {}",
+                "Play time: {}, Game build {}",
                 crate::format::duration_short(time as f64),
                 save["game_info"]["changeSet"]
             ));
@@ -235,7 +235,7 @@ impl Saves {
                             let remaining = value["time"].as_f64().unwrap_or_default()
                                 - save["world_time"].as_f64().unwrap_or_default();
                             format!(
-                                "{} · {} from save time",
+                                "{}, {} from save time",
                                 value["goal"].as_str().unwrap_or_default(),
                                 crate::format::duration_seconds(remaining.max(0.))
                             )
@@ -259,7 +259,7 @@ impl Saves {
             let total: usize = sections.iter().map(|(_, _, labels)| labels.len()).sum();
             let shown: usize = sections.iter().map(|(_, _, labels)| matching(labels)).sum();
             ui.weak(format!(
-                "{} of {} records · in save order",
+                "{} of {} records, in save order",
                 crate::format::grouped(shown),
                 crate::format::grouped(total)
             ));
@@ -367,7 +367,7 @@ pub fn coverage_ui(ui: &mut egui::Ui, save: &Value) {
         ui.colored_label(
             crate::ui_polish::GOLD,
             format!(
-                "Partial read: {} skipped · {} unresolved positions",
+                "Partial read: {} skipped, {} unresolved positions",
                 crate::format::plural(skipped, "record", "records"),
                 crate::format::grouped(unresolved)
             ),
