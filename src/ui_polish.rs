@@ -1019,15 +1019,23 @@ pub fn central_scroll<R>(
 }
 
 /// A collapsible section whose body height the user can drag-resize.
-/// Until the user drags the divider, the body auto-fits its content:
-/// as small as it can be without a scrollbar, capped at
-/// `default_height` for long content, and following content as it
-/// grows or shrinks. A dragged height persists in egui memory and is
-/// respected thereafter (double-click the divider to return to
-/// auto-fit). The body scrolls internally (bounded both ways, so
-/// content can never widen or black out the panel). The divider under
-/// the section is the separator between stacked sections: callers
-/// must not add `ui.separator()` between resizable sections.
+/// Until the user drags the divider, the body auto-fits its *full*
+/// content height however long the content is: there is no internal
+/// vertical scrollbar or cutoff, following sections are pushed down,
+/// and the surrounding panel (sidebar/central scroll area, which
+/// every caller must provide) scrolls instead. Content rows were
+/// already all laid out inside the old capped scroll area, so
+/// auto-fitting does not render any more rows than before.
+/// A dragged height persists in egui memory and is respected
+/// thereafter, scrolling internally (bounded both ways, so content
+/// can never widen or black out the panel); double-click the divider
+/// to return to auto-fit. `default_height` no longer caps auto-fit;
+/// it only seeds the height if the divider is dragged while the
+/// section is closed, and is kept so existing call sites (including
+/// ones being edited in parallel) do not all have to change at once.
+/// The divider under the section is the separator between stacked
+/// sections: callers must not add `ui.separator()` between
+/// resizable sections.
 pub fn resizable_section<R>(
     ui: &mut egui::Ui,
     id: &str,
@@ -1096,25 +1104,20 @@ pub fn resizable_section_enabled<R>(
     // versioned id: heights stored by older builds were defaults the
     // user never chose, so they must not pin sections open at e.g.
     // 320px around three rows.
+    // Sanity bound only, far above any real list: a user may drag a
+    // section taller than the window and the outer panel scrolls.
+    const MAX_SECTION_HEIGHT: f32 = 100_000.;
     let height_id = ui.make_persistent_id(("resizable-section-user-height-v2", id));
     let user_height = ui
         .ctx()
         .data_mut(|data| data.get_persisted::<f32>(height_id))
-        .map(|height| height.clamp(min_height, 900.));
-    // Auto-fit cap: content shorter than this shrinks the body to fit
-    // with no scrollbar; longer content scrolls inside the cap.
-    let cap = default_height.clamp(min_height, 900.);
-    // Never let a section push following sections off a non-scrolling
-    // panel; a stored user height itself is kept.
-    let available = ui.available_height();
-    let limit = if available.is_finite() {
-        (available - 64.).max(min_height)
-    } else {
-        900.
-    };
-    let shown_height = user_height.unwrap_or(cap).min(limit);
+        .filter(|height| height.is_finite())
+        .map(|height| height.clamp(min_height, MAX_SECTION_HEIGHT));
     let mut result = None;
-    let mut body_height = shown_height;
+    // Seed for a divider drag while closed (body not measured);
+    // overwritten with the measured height whenever the body shows.
+    let mut body_height =
+        user_height.unwrap_or_else(|| default_height.clamp(min_height, MAX_SECTION_HEIGHT));
     let heading = match hint {
         Some(hint) if !enabled => format!("{title} — {hint}"),
         _ => title.to_owned(),
@@ -1126,28 +1129,49 @@ pub fn resizable_section_enabled<R>(
                 .default_open(default_open && enabled)
                 .open(if enabled { open } else { Some(false) })
                 .show(ui, |ui| {
-                    let output = egui::ScrollArea::both()
+                    // Auto-fit: horizontal-only scrolling, so the
+                    // body takes its full content height and the
+                    // vertical wheel reaches the outer panel instead
+                    // of being swallowed by a nested scroll area
+                    // with nowhere to scroll. Only a user-dragged
+                    // height scrolls internally, both ways.
+                    let area = match user_height {
+                        Some(height) => egui::ScrollArea::both()
+                            .auto_shrink([false, false])
+                            .max_height(height),
+                        None => egui::ScrollArea::horizontal().auto_shrink([false, true]),
+                    };
+                    let output = area
                         .id_salt(("resizable-section-scroll", id))
-                        // Auto-fit vertically until the user drags:
-                        // viewport shrinks to the content height.
-                        .auto_shrink([false, user_height.is_none()])
                         .max_width(ui.available_width())
-                        .max_height(shown_height)
                         .show(ui, |ui| {
                             let width = (ui.available_width() - SCROLLBAR_INSET).max(24.);
                             ui.set_width(width);
                             ui.set_max_width(width);
                             content(ui)
                         });
-                    body_height = output.inner_rect.height();
+                    // Drag seed: the height actually shown. In
+                    // auto-fit that is the content height (the
+                    // horizontal scroll viewport can be taller than
+                    // the content); at a user height it is the
+                    // viewport, even around shorter content.
+                    body_height = if user_height.is_some() {
+                        output.inner_rect.height()
+                    } else {
+                        output.content_size.y
+                    };
                     result = Some(output.inner);
                 })
         })
         .inner;
     // Drag divider under the section, rendered whether open or closed so
     // it can serve as the one separator line between stacked sections.
-    let (rect, divider) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.), egui::Sense::drag());
+    let (rect, divider) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 8.),
+        // click_and_drag, not drag: double-click reset needs
+        // click detection on the divider.
+        egui::Sense::click_and_drag(),
+    );
     let hovered = divider.hovered() || divider.dragged();
     let separator = ui.style().visuals.widgets.noninteractive.bg_stroke;
     ui.painter().line_segment(
@@ -1165,9 +1189,10 @@ pub fn resizable_section_enabled<R>(
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
     if divider.dragged() {
-        // Start from the height actually shown (auto-fitted content
-        // height), not the cap, so the first drag does not jump.
-        let height = (body_height + divider.drag_delta().y).clamp(min_height, 900.);
+        // Start from the height actually shown (the full auto-fitted
+        // content height, or the current user height), so the first
+        // drag does not jump.
+        let height = (body_height + divider.drag_delta().y).clamp(min_height, MAX_SECTION_HEIGHT);
         ui.ctx()
             .data_mut(|data| data.insert_persisted(height_id, height));
     }
@@ -1644,12 +1669,13 @@ mod tests {
     #[test]
     fn resizable_section_divider_drag_changes_height() {
         let ctx = egui::Context::default();
+        let marker_pos = std::cell::Cell::new(0f32);
         let render = |events| {
             ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(360., 700.),
+                        egui::vec2(360., 1000.),
                     )),
                     events,
                     ..Default::default()
@@ -1661,25 +1687,17 @@ mod tests {
                                 ui.label(format!("row {i}"));
                             }
                         });
-                        ui.label("Section B marker");
+                        marker_pos.set(ui.label("Section B marker").rect.top());
                     });
                 },
             )
         };
-        let marker_y = |output: &egui::FullOutput| {
-            output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == "Section B marker" => {
-                        Some(text.pos.y)
-                    }
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let before = marker_y(&render(vec![]));
-        // Divider sits just under the 120px body, below the header.
+        render(vec![]);
+        render(vec![]);
+        let before = marker_pos.get();
+        // Auto-fit: all 40 rows show, far past the 120px default.
+        assert!(before > 600., "40-row section marker at {before}");
+        // Divider sits just under the full-height body.
         let start = egui::pos2(180., before - 6.);
         let end = start + egui::vec2(0., 80.);
         render(vec![egui::Event::PointerMoved(start)]);
@@ -1696,14 +1714,121 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        let after = marker_y(&render(vec![]));
+        render(vec![]);
+        let after = marker_pos.get();
         assert!(after > before + 40., "marker {before} -> {after}");
     }
 
+    fn section_text_y(output: &egui::FullOutput, text: &str) -> f32 {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => Some(shape.pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text {text:?}"))
+    }
+
+    fn section_text_visible(output: &egui::FullOutput, text: &str) -> bool {
+        output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) if shape.galley.text() == text => {
+                shape.pos.y >= clipped.clip_rect.top() && shape.pos.y < clipped.clip_rect.bottom()
+            }
+            _ => false,
+        })
+    }
+
+    fn wheel_down() -> Vec<egui::Event> {
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -240.),
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
     #[test]
-    fn section_auto_fits_content_until_dragged() {
+    fn long_section_auto_fits_full_height_and_outer_panel_scrolls() {
         let ctx = egui::Context::default();
         let rows = std::cell::Cell::new(3usize);
+        // Layout positions, captured directly: painted text below
+        // the outer fold is culled from the output shapes.
+        let marker_pos = std::cell::Cell::new(0f32);
+        let last_row_pos = std::cell::Cell::new(0f32);
+        let render = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        sidebar_scroll(ui, "test-autofit-outer", |ui| {
+                            // 320px was the old auto-fit cap.
+                            resizable_section(ui, "test-fit", "Crafting", 320., 80., |ui| {
+                                for i in 0..rows.get() {
+                                    let row = ui.label(format!("row {i}"));
+                                    if i + 1 == rows.get() {
+                                        last_row_pos.set(row.rect.top());
+                                    }
+                                }
+                            });
+                            marker_pos.set(ui.label("next section marker").rect.top());
+                        });
+                    });
+                },
+            )
+        };
+        // Three rows: body shrinks to content, nowhere near 320px.
+        render(vec![]);
+        render(vec![]);
+        let small = marker_pos.get();
+        assert!(small < 170., "3-row section marker at {small}");
+        // Content grows: auto-fit follows without any drag.
+        rows.set(10);
+        render(vec![]);
+        render(vec![]);
+        let grown = marker_pos.get();
+        assert!(grown > small + 80., "grown {small} -> {grown}");
+        // Very long content auto-fits its full height instead of
+        // capping at the default and scrolling internally: the last
+        // row and the following section sit far below the fold.
+        rows.set(100);
+        render(vec![]);
+        render(vec![]);
+        let full = marker_pos.get();
+        assert!(full > 1500., "100-row section marker at {full}");
+        assert!(
+            last_row_pos.get() > 1400.,
+            "last row at {}",
+            last_row_pos.get()
+        );
+        // The wheel over the section body scrolls the outer panel
+        // (no internal vertical scrollbar to swallow it), bringing
+        // the pushed-down content towards the fold.
+        render(vec![egui::Event::PointerMoved(egui::pos2(180., 300.))]);
+        render(wheel_down());
+        for _ in 0..10 {
+            render(vec![]);
+        }
+        let scrolled = marker_pos.get();
+        assert!(
+            scrolled < full - 50.,
+            "outer panel did not scroll: {full} -> {scrolled}"
+        );
+    }
+
+    #[test]
+    fn dragged_section_height_sticks_scrolls_internally_and_double_click_resets() {
+        let ctx = egui::Context::default();
+        let rows = std::cell::Cell::new(40usize);
+        // Layout position of the first row, captured directly: once
+        // scrolled above the body clip its text shape is culled.
+        let first_row_pos = std::cell::Cell::new(0f32);
         let render = |events| {
             ctx.run(
                 egui::RawInput {
@@ -1716,10 +1841,12 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        // Import-data-like: 320px cap around a few rows.
-                        resizable_section(ui, "test-fit", "Crafting", 320., 80., |ui| {
+                        resizable_section(ui, "test-dragged", "Crafting", 320., 80., |ui| {
                             for i in 0..rows.get() {
-                                ui.label(format!("row {i}"));
+                                let row = ui.label(format!("row {i}"));
+                                if i == 0 {
+                                    first_row_pos.set(row.rect.top());
+                                }
                             }
                         });
                         ui.label("next section marker");
@@ -1727,36 +1854,28 @@ mod tests {
                 },
             )
         };
-        let marker_y = |output: &egui::FullOutput| {
-            output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == "next section marker" => {
-                        Some(text.pos.y)
-                    }
-                    _ => None,
-                })
-                .unwrap()
+        let click = |pos| {
+            render(vec![egui::Event::PointerMoved(pos)]);
+            render(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            render(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }])
         };
-        // Three rows: body shrinks to content, nowhere near the cap.
         render(vec![]);
-        let small = marker_y(&render(vec![]));
-        assert!(small < 170., "3-row section marker at {small}");
-        // Content grows: auto-fit follows without any drag.
-        rows.set(10);
-        render(vec![]);
-        let grown = marker_y(&render(vec![]));
-        assert!(grown > small + 80., "grown {small} -> {grown}");
-        // Very long content caps at the default height and scrolls.
-        rows.set(100);
-        render(vec![]);
-        let capped = marker_y(&render(vec![]));
-        assert!(capped > 320. && capped < 430., "capped marker at {capped}");
-        // Drag the divider down: the chosen height then sticks even
-        // when the content shrinks back to three rows.
-        let start = egui::pos2(180., capped - 6.);
-        let end = start + egui::vec2(0., 120.);
+        let full = section_text_y(&render(vec![]), "next section marker");
+        assert!(full > 600., "40-row section marker at {full}");
+        // Drag the divider up: the chosen height then sticks even
+        // when the content shrinks and grows back.
+        let start = egui::pos2(180., full - 6.);
+        let end = start - egui::vec2(0., 420.);
         render(vec![egui::Event::PointerMoved(start)]);
         render(vec![egui::Event::PointerButton {
             pos: start,
@@ -1771,14 +1890,53 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        let dragged = marker_y(&render(vec![]));
-        assert!(dragged > capped + 60., "dragged {capped} -> {dragged}");
+        let dragged = section_text_y(&render(vec![]), "next section marker");
+        assert!(dragged < full - 300., "dragged {full} -> {dragged}");
         rows.set(3);
         render(vec![]);
-        let stuck = marker_y(&render(vec![]));
+        let stuck_small = section_text_y(&render(vec![]), "next section marker");
+        assert!(
+            (stuck_small - dragged).abs() < 30.,
+            "user height not kept for small content: {dragged} -> {stuck_small}"
+        );
+        rows.set(40);
+        render(vec![]);
+        let output = render(vec![]);
+        let stuck = section_text_y(&output, "next section marker");
         assert!(
             (stuck - dragged).abs() < 30.,
-            "user height not kept: {dragged} -> {stuck}"
+            "user height not kept for long content: {dragged} -> {stuck}"
+        );
+        // At the dragged height the body scrolls internally: the
+        // last row is clipped until the wheel scrolls the body,
+        // while the following section stays put.
+        assert!(section_text_visible(&output, "row 0"));
+        assert!(!section_text_visible(&output, "row 39"));
+        let row0_before = first_row_pos.get();
+        render(vec![egui::Event::PointerMoved(egui::pos2(180., 200.))]);
+        render(wheel_down());
+        let mut output = render(vec![]);
+        for _ in 0..10 {
+            output = render(vec![]);
+        }
+        let after_wheel = section_text_y(&output, "next section marker");
+        assert!(
+            (after_wheel - stuck).abs() < 30.,
+            "internal scroll moved following section: {stuck} -> {after_wheel}"
+        );
+        assert!(
+            first_row_pos.get() < row0_before - 50.,
+            "body did not scroll internally"
+        );
+        // Double-clicking the divider returns to full auto-fit.
+        let divider = egui::pos2(180., after_wheel - 6.);
+        click(divider);
+        click(divider);
+        render(vec![]);
+        let reset = section_text_y(&render(vec![]), "next section marker");
+        assert!(
+            reset > full - 60.,
+            "double-click did not reset to auto-fit: {after_wheel} -> {reset} (full {full})"
         );
     }
 
