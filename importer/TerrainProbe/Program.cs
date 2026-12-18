@@ -36,8 +36,25 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
 {
     readonly string cache;
     readonly int[] dims;
-    readonly Dictionary<(int, int, int), byte[][]> batches = new();
-    readonly Queue<(int, int, int)> order = new();
+    // Meshing touches at most the eight batches around a tree's three-metre
+    // halo at once, so sixteen LRU entries keep that neighbourhood (and the
+    // next batch's) resident without retaining thirty-two batches in every
+    // worker process. Material sampling reuses the same bounded cache.
+    const int BatchCacheCapacity = 16;
+    readonly Dictionary<(int, int, int), LinkedListNode<((int, int, int) Key, byte[][] Batch)>> batches = new(BatchCacheCapacity);
+    readonly LinkedList<((int, int, int) Key, byte[][] Batch)> order = new();
+    // RasterizeVoxels and material probes ask for many trees from one batch
+    // in a row; remember it instead of hashing the key for every tree. The
+    // only eviction path is a Batch() load, which replaces this entry, so it
+    // can never point at an evicted batch.
+    int lastBatchX = int.MinValue, lastBatchY, lastBatchZ;
+    byte[][]? lastBatch;
+    // Likewise, consecutive Voxel() probes usually stay inside one tree.
+    int lastTreeX = int.MinValue, lastTreeY, lastTreeZ;
+    byte[]? lastTree;
+    // WriteTree accumulates faces here and flushes in large writes instead
+    // of one 384-byte BinaryWriter.Write per face.
+    readonly byte[] faceBuffer = new byte[128 * 384];
     readonly Vector3 origin;
     bool selfTest;
     public VoxelandChunkWorkspace ws { get; } = new();
@@ -87,38 +104,69 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
     }
     byte[][] Batch(int x, int y, int z)
     {
-        var key = (x, y, z); if (batches.TryGetValue(key, out var existing)) return existing;
+        if (x == lastBatchX && y == lastBatchY && z == lastBatchZ && lastBatch != null) return lastBatch;
+        var key = (x, y, z);
+        if (batches.TryGetValue(key, out var node))
+        {
+            // True LRU: a hit makes this the newest entry, so loading halo
+            // neighbours cannot evict the batch currently being meshed.
+            order.Remove(node); order.AddLast(node);
+            lastBatchX = x; lastBatchY = y; lastBatchZ = z; lastBatch = node.Value.Batch;
+            return lastBatch;
+        }
         var result = new byte[125][];
         var file = Path.Combine(cache, $"compiled-batch-{x}-{y}-{z}.optoctrees");
         if (File.Exists(file))
         {
-            using var reader = new BinaryReader(File.OpenRead(file));
-            if (reader.ReadInt32() != 4) throw new InvalidDataException($"Unsupported terrain version: {file}");
+            // Parse the whole file from one read instead of a BinaryReader
+            // call per tree. The record layout and validation are unchanged:
+            // out-of-world trees have no record in the file, every present
+            // tree is a little-endian node count followed by 4-byte nodes,
+            // and no trailing bytes are allowed.
+            byte[] raw = File.ReadAllBytes(file);
+            if (raw.Length < 4) throw new EndOfStreamException($"Truncated terrain batch: {file}");
+            if (BinaryPrimitives.ReadInt32LittleEndian(raw) != 4) throw new InvalidDataException($"Unsupported terrain version: {file}");
+            int position = 4;
             for (int a = 0; a < 5; a++) for (int b = 0; b < 5; b++) for (int c = 0; c < 5; c++)
                     {
                         if (x * 5 + a >= dims[0] || y * 5 + b >= dims[1] || z * 5 + c >= dims[2]) continue;
-                        int count = reader.ReadUInt16(); var bytes = reader.ReadBytes(count * 4);
-                        if (count == 0 || bytes.Length != count * 4) throw new InvalidDataException($"Truncated terrain tree: {file}");
-                        result[a * 25 + b * 5 + c] = bytes;
+                        if (position + 2 > raw.Length) throw new EndOfStreamException($"Truncated terrain tree: {file}");
+                        int count = BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(position));
+                        if (count == 0 || raw.Length - position - 2 < count * 4) throw new InvalidDataException($"Truncated terrain tree: {file}");
+                        result[a * 25 + b * 5 + c] = raw.AsSpan(position + 2, count * 4).ToArray();
+                        position += 2 + count * 4;
                     }
-            if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException($"Trailing terrain bytes: {file}");
+            if (position != raw.Length) throw new InvalidDataException($"Trailing terrain bytes: {file}");
         }
-        // A 3m halo can touch eight neighbouring batches. Keep enough for that neighbourhood.
-        if (order.Count >= 32) batches.Remove(order.Dequeue());
-        order.Enqueue(key); batches[key] = result; return result;
+        batches[key] = order.AddLast((key, result));
+        if (order.Count > BatchCacheCapacity)
+        {
+            var oldest = order.First!;
+            order.RemoveFirst(); batches.Remove(oldest.Value.Key);
+        }
+        lastBatchX = x; lastBatchY = y; lastBatchZ = z; lastBatch = result;
+        return result;
     }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     byte[]? Tree(int tx, int ty, int tz)
     {
         if (tx < 0 || ty < 0 || tz < 0 || tx >= dims[0] || ty >= dims[1] || tz >= dims[2]) return null;
         return Batch(tx / 5, ty / 5, tz / 5)[tx % 5 * 25 + ty % 5 * 5 + tz % 5];
     }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static bool Solid(byte type, byte density) => density == 0 ? type > 0 : density >= 126;
     (byte type, byte density) Voxel(int x, int y, int z)
     {
         if (selfTest) return y <= 10 ? ((byte)1, y == 10 ? (byte)189 : (byte)0) : ((byte)0, y == 11 ? (byte)63 : (byte)0);
         if (x < 0 || y < 0 || z < 0 || x >= dims[0] * 32 || y >= dims[1] * 32 || z >= dims[2] * 32) return (0, 0);
-        int tx = x / 32, ty = y / 32, tz = z / 32;
-        var nodes = Tree(tx, ty, tz);
+        int tx = x >> 5, ty = y >> 5, tz = z >> 5;
+        byte[]? nodes;
+        if (tx == lastTreeX && ty == lastTreeY && tz == lastTreeZ) nodes = lastTree;
+        else
+        {
+            nodes = Tree(tx, ty, tz);
+            lastTreeX = tx; lastTreeY = ty; lastTreeZ = tz; lastTree = nodes;
+        }
         if (nodes == null) return (0, 0);
         int node = 0;
         for (int bit = 16; ; bit >>= 1)
@@ -131,47 +179,108 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
             node = child + ((x & bit) != 0 ? 4 : 0) + ((y & bit) != 0 ? 2 : 0) + ((z & bit) != 0 ? 1 : 0);
         }
     }
+    static void ClearGrid(Span<byte> grid, int sizeX, int sizeY, int sizeZ, int strideX, int strideY)
+    {
+        // Tightly packed grids clear as one memset; padded grids clear row
+        // by row so nothing outside raster.size is touched.
+        if (strideY == sizeZ && strideX == sizeY * sizeZ) { grid.Slice(0, sizeX * sizeY * sizeZ).Clear(); return; }
+        for (int a = 0; a < sizeX; a++) for (int b = 0; b < sizeY; b++)
+                grid.Slice(a * strideX + b * strideY, sizeZ).Clear();
+    }
     public void RasterizeVoxels(Voxeland.RasterWorkspace raster, int x, int y, int z, int lod)
     {
         if (lod != 0) throw new InvalidOperationException("Full terrain must be meshed at LOD0.");
-        // Clear reused workspaces so absent and out-of-world roots remain air in the halo.
-        for (int a = 0; a < raster.size.x; a++) for (int b = 0; b < raster.size.y; b++) for (int c = 0; c < raster.size.z; c++)
-                {
-                    if (selfTest) { var v = Voxel(x + a, y + b, z + c); raster.typesGrid[a, b, c] = v.type; raster.densityGrid[a, b, c] = v.density; }
-                    else { raster.typesGrid[a, b, c] = 0; raster.densityGrid[a, b, c] = 0; }
-                }
-        if (selfTest) return;
-        int ex = x + raster.size.x, ey = y + raster.size.y, ez = z + raster.size.z;
-        for (int tx = Math.Max(0, (int)Math.Floor(x / 32.0)); tx <= Math.Min(dims[0] - 1, (ex - 1) / 32); tx++)
-            for (int ty = Math.Max(0, (int)Math.Floor(y / 32.0)); ty <= Math.Min(dims[1] - 1, (ey - 1) / 32); ty++)
-                for (int tz = Math.Max(0, (int)Math.Floor(z / 32.0)); tz <= Math.Min(dims[2] - 1, (ez - 1) / 32); tz++)
+        var typesGrid = raster.typesGrid;
+        var densityGrid = raster.densityGrid;
+        int sizeX = raster.size.x, sizeY = raster.size.y, sizeZ = raster.size.z;
+        if (selfTest)
+        {
+            for (int a = 0; a < sizeX; a++) for (int b = 0; b < sizeY; b++) for (int c = 0; c < sizeZ; c++)
+                    {
+                        var v = Voxel(x + a, y + b, z + c); typesGrid[a, b, c] = v.type; densityGrid[a, b, c] = v.density;
+                    }
+            return;
+        }
+        if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0) return;
+        // The grids are byte[,,] in both games, stored row-major with the
+        // last index contiguous, so one flat span covers each grid and a
+        // clipped leaf row is a single span fill. Only the raster.size
+        // region is cleared, exactly as the original triple loop did, so
+        // absent and out-of-world roots remain air in the halo.
+        var types = MemoryMarshal.CreateSpan(ref typesGrid[0, 0, 0], typesGrid.Length);
+        var densities = MemoryMarshal.CreateSpan(ref densityGrid[0, 0, 0], densityGrid.Length);
+        int typeStrideY = typesGrid.GetLength(2), typeStrideX = typesGrid.GetLength(1) * typeStrideY;
+        int densityStrideY = densityGrid.GetLength(2), densityStrideX = densityGrid.GetLength(1) * densityStrideY;
+        ClearGrid(types, sizeX, sizeY, sizeZ, typeStrideX, typeStrideY);
+        ClearGrid(densities, sizeX, sizeY, sizeZ, densityStrideX, densityStrideY);
+        int ex = x + sizeX, ey = y + sizeY, ez = z + sizeZ;
+        // Explicit octree stack instead of a capturing local function, which
+        // allocated a closure for every tree. Depth is at most six levels
+        // (32 down to 1), so pending siblings never exceed 1 + 7 * 5 = 36.
+        Span<int> stackNode = stackalloc int[64];
+        Span<int> stackX = stackalloc int[64];
+        Span<int> stackY = stackalloc int[64];
+        Span<int> stackZ = stackalloc int[64];
+        Span<int> stackSize = stackalloc int[64];
+        // Arithmetic shift is floor division by 32, including the negative
+        // halo coordinates at the world edge.
+        for (int tx = Math.Max(0, x >> 5); tx <= Math.Min(dims[0] - 1, (ex - 1) >> 5); tx++)
+            for (int ty = Math.Max(0, y >> 5); ty <= Math.Min(dims[1] - 1, (ey - 1) >> 5); ty++)
+                for (int tz = Math.Max(0, z >> 5); tz <= Math.Min(dims[2] - 1, (ez - 1) >> 5); tz++)
                 {
                     var nodes = Tree(tx, ty, tz); if (nodes == null) continue;
-                    void Fill(int node, int ox, int oy, int oz, int size)
+                    int sp = 0;
+                    stackNode[sp] = 0; stackX[sp] = tx * 32; stackY[sp] = ty * 32; stackZ[sp] = tz * 32; stackSize[sp] = 32; sp++;
+                    while (sp > 0)
                     {
+                        sp--;
+                        int node = stackNode[sp], ox = stackX[sp], oy = stackY[sp], oz = stackZ[sp], size = stackSize[sp];
                         int ax = Math.Max(x, ox), ay = Math.Max(y, oy), az = Math.Max(z, oz);
                         int bx = Math.Min(ex, ox + size), by = Math.Min(ey, oy + size), bz = Math.Min(ez, oz + size);
-                        if (ax >= bx || ay >= by || az >= bz) return;
+                        if (ax >= bx || ay >= by || az >= bz) continue;
                         int p = node * 4;
                         if (p < 0 || p + 4 > nodes.Length) throw new InvalidDataException("Terrain child outside tree.");
                         int child = nodes[p + 2] | nodes[p + 3] << 8;
                         if (child == 0)
                         {
                             byte type = nodes[p], density = nodes[p + 1];
-                            for (int a = ax; a < bx; a++) for (int b = ay; b < by; b++) for (int c = az; c < bz; c++)
-                                    {
-                                        raster.typesGrid[a - x, b - y, c - z] = type; raster.densityGrid[a - x, b - y, c - z] = density;
-                                    }
+                            // Leaves partition the raster without overlap and
+                            // the grids were just cleared, so a zero type or
+                            // density is already correct and needs no fill.
+                            if (type == 0 && density == 0) continue;
+                            int rowLength = bz - az, rowZ = az - z;
+                            int typeRow = (ax - x) * typeStrideX + (ay - y) * typeStrideY + rowZ;
+                            int densityRow = (ax - x) * densityStrideX + (ay - y) * densityStrideY + rowZ;
+                            for (int a = ax; a < bx; a++)
+                            {
+                                int t = typeRow, d = densityRow;
+                                for (int b = ay; b < by; b++)
+                                {
+                                    if (type != 0) types.Slice(t, rowLength).Fill(type);
+                                    if (density != 0) densities.Slice(d, rowLength).Fill(density);
+                                    t += typeStrideY; d += densityStrideY;
+                                }
+                                typeRow += typeStrideX; densityRow += densityStrideX;
+                            }
                         }
                         else
                         {
                             if (size <= 1) throw new InvalidDataException("Terrain tree exceeds one-metre depth.");
                             if ((child + 8) * 4 > nodes.Length) throw new InvalidDataException("Terrain child outside tree.");
                             int half = size / 2;
-                            for (int i = 0; i < 8; i++) Fill(child + i, ox + ((i & 4) != 0 ? half : 0), oy + ((i & 2) != 0 ? half : 0), oz + ((i & 1) != 0 ? half : 0), half);
+                            // Push in reverse so traversal order matches the
+                            // original recursion, and skip children that do
+                            // not overlap the raster at all (halo slivers).
+                            for (int i = 7; i >= 0; i--)
+                            {
+                                int cx = ox + ((i & 4) != 0 ? half : 0);
+                                int cy = oy + ((i & 2) != 0 ? half : 0);
+                                int cz = oz + ((i & 1) != 0 ? half : 0);
+                                if (cx + half <= x || cx >= ex || cy + half <= y || cy >= ey || cz + half <= z || cz >= ez) continue;
+                                stackNode[sp] = child + i; stackX[sp] = cx; stackY[sp] = cy; stackZ[sp] = cz; stackSize[sp] = half; sp++;
+                            }
                         }
                     }
-                    Fill(0, tx * 32, ty * 32, tz * 32, 32);
                 }
     }
     long ValidateRaster(int bx, int by, int bz)
@@ -198,25 +307,39 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
         ws.SetSize(meshRes);
         VoxelandChunk.BuildMesh(this, false, int.MaxValue);
         long count = 0;
-        var offset = new Vector3(offsetX, offsetY, offsetZ) + origin;
+        // Same float additions as (pos + (offset + origin)) componentwise,
+        // hoisted out of the per-vertex loop.
+        float ox = offsetX + origin.x, oy = offsetY + origin.y, oz = offsetZ + origin.z;
         Span<float> faceValues = stackalloc float[96];
+        int buffered = 0;
         foreach (var face in ws.visibleFaces)
         {
-            for (int i = 0; i < FaceTriangles.Length; i += 3)
+            var verts = face.verts;
+            for (int i = 0; i < 8; i++)
             {
-                var values = faceValues.Slice(i / 3 * 12, 12);
-                var a = face.verts[FaceTriangles[i]]; var b = face.verts[FaceTriangles[i + 1]]; var c = face.verts[FaceTriangles[i + 2]];
-                var pa = a.pos + offset; var pb = b.pos + offset; var pc = c.pos + offset;
-                values[0] = pa.x; values[1] = pa.y; values[2] = pa.z; values[3] = pb.x; values[4] = pb.y; values[5] = pb.z;
-                values[6] = pc.x; values[7] = pc.y; values[8] = pc.z; values[9] = a.normal.y; values[10] = b.normal.y; values[11] = c.normal.y;
-                count++;
+                int j = i * 3, k = i * 12;
+                var a = verts[FaceTriangles[j]]; var b = verts[FaceTriangles[j + 1]]; var c = verts[FaceTriangles[j + 2]];
+                faceValues[k] = a.pos.x + ox; faceValues[k + 1] = a.pos.y + oy; faceValues[k + 2] = a.pos.z + oz;
+                faceValues[k + 3] = b.pos.x + ox; faceValues[k + 4] = b.pos.y + oy; faceValues[k + 5] = b.pos.z + oz;
+                faceValues[k + 6] = c.pos.x + ox; faceValues[k + 7] = c.pos.y + oy; faceValues[k + 8] = c.pos.z + oz;
+                faceValues[k + 9] = a.normal.y; faceValues[k + 10] = b.normal.y; faceValues[k + 11] = c.normal.y;
             }
-            // All eight triangles share one buffered write; byte order and face order
-            // remain identical to the original per-triangle stream.
-            var bytes = MemoryMarshal.AsBytes(faceValues);
-            if (!BitConverter.IsLittleEndian) for (int j = 0; j < 96; j++) BinaryPrimitives.WriteSingleLittleEndian(bytes.Slice(j * 4, 4), faceValues[j]);
-            writer.Write(bytes);
+            count += 8;
+            // Faces accumulate in a reused buffer and flush in large writes;
+            // byte order and face order remain identical to the original
+            // per-triangle stream.
+            if (BitConverter.IsLittleEndian)
+            {
+                MemoryMarshal.AsBytes(faceValues).CopyTo(faceBuffer.AsSpan(buffered, 384));
+            }
+            else
+            {
+                for (int j = 0; j < 96; j++) BinaryPrimitives.WriteSingleLittleEndian(faceBuffer.AsSpan(buffered + j * 4, 4), faceValues[j]);
+            }
+            buffered += 384;
+            if (buffered == faceBuffer.Length) { writer.Write(faceBuffer, 0, buffered); buffered = 0; }
         }
+        if (buffered > 0) writer.Write(faceBuffer, 0, buffered);
         return count;
     }
     // Sample the original viewer vertices: geometry is never rebuilt or reordered here.
@@ -265,6 +388,25 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
     static readonly int[] FaceTriangles = { 0, 1, 7, 1, 8, 7, 8, 1, 2, 2, 3, 8, 5, 8, 3, 3, 4, 5, 6, 7, 8, 8, 5, 6 };
     static readonly (int, int, int)[] NeighbourTrees = { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) };
     static readonly Vector3[] MaterialAxes = { new(1,0,0), new(-1,0,0), new(0,1,0), new(0,-1,0), new(0,0,1), new(0,0,-1) };
+    // Per-tree state within one batch: 0 uniform air (including a missing
+    // tree), 1 uniform solid, 2 non-uniform. A uniform tree can be skipped
+    // only when every neighbour has the same state, because a differing
+    // neighbour can put a surface on the shared boundary. Neighbours inside
+    // the batch resolve from the precomputed states; only edge trees pay
+    // for a cross-batch Tree() lookup.
+    static byte TreeState(byte[]? nodes) => nodes == null ? (byte)0 : nodes.Length != 4 ? (byte)2 : Solid(nodes[0], nodes[1]) ? (byte)1 : (byte)0;
+    static bool UniformNeighboursSame(Terrain terrain, Span<byte> states, int bx, int by, int bz, int x, int y, int z, byte want)
+    {
+        foreach (var d in NeighbourTrees)
+        {
+            int nx = x + d.Item1, ny = y + d.Item2, nz = z + d.Item3;
+            byte state = nx >= 0 && nx < 5 && ny >= 0 && ny < 5 && nz >= 0 && nz < 5
+                ? states[nx * 25 + ny * 5 + nz]
+                : TreeState(terrain.Tree(bx * 5 + nx, by * 5 + ny, bz * 5 + nz));
+            if (state != want) return false;
+        }
+        return true;
+    }
     int SampleMaterials(string output, string mesh)
     {
         Directory.CreateDirectory(output);
@@ -421,16 +563,23 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
         if (shard != null)
         {
             var parts = shard[8..].Split('/').Select(int.Parse).ToArray();
-            if (parts.Length != 2 || parts[1] < 1 || parts[1] > 8 || parts[0] < 0 || parts[0] >= parts[1]) throw new ArgumentException("Invalid terrain worker shard.");
+            // Sixteen shards: the protocol is plain striding over the sorted
+            // files, so the cap is only a sanity bound. The coordinator owns
+            // the real limit (worker choices/defaults) and must raise it in
+            // step; each extra worker costs one process, its batch cache and
+            // its bounded prefetch files.
+            if (parts.Length != 2 || parts[1] < 1 || parts[1] > 16 || parts[0] < 0 || parts[0] >= parts[1]) throw new ArgumentException("Invalid terrain worker shard.");
             // Separate processes isolate the game's static mesher state. Striding the
             // sorted files lets the coordinator restore the original global order.
             files = files.Where((_, i) => i % parts[1] == parts[0]).ToArray();
         }
         long total = 0; int completed = 0;
+        Span<byte> states = stackalloc byte[125];
         foreach (var file in files)
         {
             var xyz = Path.GetFileNameWithoutExtension(file)[15..].Split('-').Select(int.Parse).ToArray();
             var batch = terrain.Batch(xyz[0], xyz[1], xyz[2]);
+            for (int i = 0; i < 125; i++) states[i] = TreeState(batch[i]);
             var output = Path.Combine(args[1], $"batch-{xyz[0]}-{xyz[1]}-{xyz[2]}.atlasmesh");
             using (var writer = new BinaryWriter(new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.Read, 1024 * 1024)))
             {
@@ -439,16 +588,8 @@ internal sealed class Terrain : IVoxeland, IVoxelandChunk
                         {
                             var nodes = batch[x * 25 + y * 5 + z]; if (nodes == null) continue;
                             // Uniform trees can still have a surface on a neighbouring-tree boundary.
-                            if (nodes.Length == 4)
-                            {
-                                bool solid = Solid(nodes[0], nodes[1]); bool same = true;
-                                foreach (var d in NeighbourTrees)
-                                {
-                                    var q = terrain.Tree(xyz[0] * 5 + x + d.Item1, xyz[1] * 5 + y + d.Item2, xyz[2] * 5 + z + d.Item3);
-                                    if (q != null && q.Length != 4 || (q == null ? false : Solid(q[0], q[1])) != solid) { same = false; break; }
-                                }
-                                if (same) continue;
-                            }
+                            byte state = states[x * 25 + y * 5 + z];
+                            if (state != 2 && UniformNeighboursSame(terrain, states, xyz[0], xyz[1], xyz[2], x, y, z, state)) continue;
                             count += terrain.WriteTree(writer, xyz[0] * 5 + x, xyz[1] * 5 + y, xyz[2] * 5 + z);
                         }
                 writer.BaseStream.Position = 8; writer.Write(count); total += count;
