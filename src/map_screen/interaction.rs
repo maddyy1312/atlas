@@ -15,7 +15,7 @@ impl Atlas {
     pub(crate) fn interface_maps(
         &mut self,
         ctx: &egui::Context,
-        mut view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
+        view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
         mut terrain_view: Option<(&mut map3d::Viewer, &eframe::Frame)>,
     ) -> bool {
         if self.aurora_visible && self.aurora_texture && self.layer <= 1 {
@@ -37,27 +37,6 @@ impl Atlas {
                 .collect();
             self.base_models.ensure_images(ctx, &ids);
         }
-        egui::TopBottomPanel::top("panel_toggles").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10., 7.);
-                ui.add_space(4.);
-                ui.toggle_value(&mut self.left_open, "Explore panel");
-                ui.toggle_value(&mut self.right_open, "Information panel");
-                if self.placing_site {
-                    ui.colored_label(crate::ui_polish::GOLD, "Choose a base site on the map");
-                    if ui.button("Cancel").clicked() {
-                        self.placing_site = false;
-                    }
-                }
-                if ui.button("Fit map").clicked() {
-                    self.center = [0.0, 0.0];
-                    self.zoom = 1.0;
-                    if let Some((viewer, _)) = view.as_mut() {
-                        viewer.reset();
-                    }
-                }
-            });
-        });
         egui::SidePanel::left("controls")
             .default_width(crate::ui_polish::LIST_SIDEBAR.default)
             .width_range(crate::ui_polish::LIST_SIDEBAR.range())

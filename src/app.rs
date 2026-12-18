@@ -580,6 +580,25 @@ impl DistributionApp {
                     ui.separator();
                     manage_save = self.saves.map_toolbar_contents(ui);
                 }
+                if let Some(atlas) = &mut self.atlas {
+                    if atlas.placing_site {
+                        ui.colored_label(crate::ui_polish::GOLD, "Choose a base site on the map");
+                        if ui.button("Cancel").clicked() {
+                            atlas.placing_site = false;
+                        }
+                    }
+                    // Panel toggles and Fit map pinned to the right of
+                    // the same toolbar row (was a separate third bar).
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Fit map").clicked() {
+                            atlas.center = [0.0, 0.0];
+                            atlas.zoom = 1.0;
+                            self.map3d.reset();
+                        }
+                        ui.toggle_value(&mut atlas.right_open, "Information panel");
+                        ui.toggle_value(&mut atlas.left_open, "Explore panel");
+                    });
+                }
             });
         });
         if manage_save {
