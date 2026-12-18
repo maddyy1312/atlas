@@ -359,24 +359,21 @@ for line in sys.stdin:
             # first group must fill the pipeline without exceeding it, cave
             # must not be held up by depth, and the batch files must still
             # exist while depth's acknowledgements are outstanding.
+            # Read stdin on a thread: select() only accepts sockets on
+            # Windows, so it cannot wait on this pipe there.
             args.depth_rasterizer.write_text(
-                "import json,os,pathlib,select,sys,time\n"
+                "import json,pathlib,queue,sys,threading,time\n"
                 f"trace=pathlib.Path({str(depth_trace)!r})\n"
                 f"cave_trace=pathlib.Path({str(cave_trace)!r})\n"
                 f"groups=pathlib.Path({str(groups)!r})\n"
-                "buffer=b''\n"
+                "lines=queue.Queue()\n"
+                "def reader():\n"
+                " for line in sys.stdin:lines.put(line.strip())\n"
+                " lines.put('')\n"
+                "threading.Thread(target=reader,daemon=True).start()\n"
                 "def read_line(timeout):\n"
-                " global buffer\n"
-                " deadline=time.monotonic()+timeout\n"
-                " while b'\\n' not in buffer:\n"
-                "  remaining=deadline-time.monotonic()\n"
-                "  if remaining<=0:return None\n"
-                "  if not select.select([0],[],[],remaining)[0]:return None\n"
-                "  chunk=os.read(0,65536)\n"
-                "  if not chunk:return ''\n"
-                "  buffer+=chunk\n"
-                " line,buffer=buffer.split(b'\\n',1)\n"
-                " return line.decode()\n"
+                " try:return lines.get(timeout=timeout)\n"
+                " except queue.Empty:return None\n"
                 "remaining=16\n"
                 "while remaining:\n"
                 " group=[]\n"
