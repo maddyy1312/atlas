@@ -3,8 +3,8 @@
 use eframe::egui;
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Read},
-    path::PathBuf,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc, OnceLock,
@@ -91,6 +91,58 @@ pub(super) struct ImportOptions {
     pub(super) data: PathBuf,
     pub(super) mode: ImportMode,
     pub(super) cancel_file: PathBuf,
+    pub(super) log_file: PathBuf,
+}
+
+/// Stable, discoverable home for the full timestamped import log:
+/// `<Atlas app folder>/atlas-import.log`, next to the tools/data folders
+/// rather than buried in the importer's scratch directory.
+pub(super) fn import_log_path(home: &Path) -> PathBuf {
+    home.join("atlas-import.log")
+}
+
+/// The uncapped on-disk copy of the UI log. Every line is written and
+/// flushed as it arrives, so the file (including the timing summary)
+/// survives failure, cancellation and the app closing. A write failure
+/// only loses the file copy; the in-app log keeps working.
+pub(super) struct LogFile {
+    file: Option<std::fs::File>,
+}
+impl LogFile {
+    pub(super) fn open(path: &Path) -> (Self, Option<String>) {
+        let opened = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::File::create(path));
+        match opened {
+            Ok(file) => (Self { file: Some(file) }, None),
+            Err(error) => (
+                Self { file: None },
+                Some(format!(
+                    "Could not write the import log file {}: {error}",
+                    path.display()
+                )),
+            ),
+        }
+    }
+    #[cfg(all(test, unix))]
+    pub(super) fn disabled() -> Self {
+        Self { file: None }
+    }
+    fn write_line(&mut self, line: &str) {
+        if let Some(file) = &mut self.file {
+            // Best effort: a full disk must not fail the import itself.
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+}
+
+/// One log line to both destinations: file first, so a line visible in
+/// the UI is already on disk if the app dies.
+fn send_log(tx: &mpsc::Sender<Message>, log: &mut LogFile, line: String) {
+    log.write_line(&line);
+    let _ = tx.send(Message::Log(line));
 }
 pub(super) struct QueuedImport {
     pub(super) options: ImportOptions,
@@ -106,6 +158,17 @@ pub(super) fn import_queue() -> &'static mpsc::Sender<QueuedImport> {
         thread::spawn(move || {
             while let Ok(job) = receiver.recv() {
                 let result = if job.cancelled.load(Ordering::Acquire) {
+                    // Still leave a log file for this attempt at the
+                    // advertised path instead of a stale previous import.
+                    let (mut log, warning) = LogFile::open(&job.options.log_file);
+                    if let Some(warning) = warning {
+                        let _ = job.sender.send(Message::Log(warning));
+                    }
+                    send_log(
+                        &job.sender,
+                        &mut log,
+                        "[00:00:00] Import cancelled while queued.".into(),
+                    );
                     Err("Queued import cancelled.".into())
                 } else {
                     let _ = job.sender.send(Message::Started);
@@ -173,6 +236,7 @@ fn forward_line(
     tx: &mpsc::Sender<Message>,
     events: &mut Vec<serde_json::Value>,
     started: std::time::Instant,
+    log: &mut LogFile,
 ) {
     if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
         if send_script_progress(&event, tx) {
@@ -182,10 +246,11 @@ fn forward_line(
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or(&line);
-        let _ = tx.send(Message::Log(format!(
-            "{} {message}",
-            format_elapsed(started.elapsed())
-        )));
+        send_log(
+            tx,
+            log,
+            format!("{} {message}", format_elapsed(started.elapsed())),
+        );
         if let Some(progress) = event
             .get("progress")
             .and_then(|v| v.as_f64())
@@ -204,10 +269,11 @@ fn forward_line(
         }
         events.push(event);
     } else {
-        let _ = tx.send(Message::Log(format!(
-            "{} {line}",
-            format_elapsed(started.elapsed())
-        )));
+        send_log(
+            tx,
+            log,
+            format!("{} {line}", format_elapsed(started.elapsed())),
+        );
     }
 }
 
@@ -216,6 +282,7 @@ pub(super) fn run_command(
     tx: &mpsc::Sender<Message>,
     cancelled: &Arc<AtomicBool>,
     started: std::time::Instant,
+    log: &mut LogFile,
 ) -> Result<Vec<serde_json::Value>, String> {
     // Python's Windows locale can be cp1252. Every worker and its children
     // must agree with Rust's UTF-8 JSON/log readers.
@@ -243,7 +310,7 @@ pub(super) fn run_command(
         let mut progressed = false;
         while let Ok(line) = lines_rx.try_recv() {
             progressed = true;
-            forward_line(line, tx, &mut events, started);
+            forward_line(line, tx, &mut events, started, log);
         }
         while let Ok(line) = errors_rx.try_recv() {
             progressed = true;
@@ -259,7 +326,7 @@ pub(super) fn run_command(
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 while std::time::Instant::now() < deadline && (stdout_open || stderr_open) {
                     match lines_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                        Ok(line) => forward_line(line, tx, &mut events, started),
+                        Ok(line) => forward_line(line, tx, &mut events, started, log),
                         Err(mpsc::RecvTimeoutError::Disconnected) => stdout_open = false,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
@@ -292,10 +359,11 @@ pub(super) fn run_command(
         }
     };
     for line in errors.iter().rev().take(20).rev() {
-        let _ = tx.send(Message::Log(format!(
-            "{} {line}",
-            format_elapsed(started.elapsed())
-        )));
+        send_log(
+            tx,
+            log,
+            format!("{} {line}", format_elapsed(started.elapsed())),
+        );
     }
     if cancelled.load(Ordering::Acquire) {
         return Err("Import cancelled. The existing cache, if any, was retained.".into());
@@ -317,6 +385,44 @@ pub(super) fn run_import(
     cancelled: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let started = std::time::Instant::now();
+    let (mut log, warning) = LogFile::open(&options.log_file);
+    if let Some(warning) = warning {
+        let _ = tx.send(Message::Log(format!(
+            "{} {warning}",
+            format_elapsed(started.elapsed())
+        )));
+    }
+    send_log(
+        tx,
+        &mut log,
+        format!(
+            "{} Atlas import log: {}",
+            format_elapsed(started.elapsed()),
+            options.log_file.display()
+        ),
+    );
+    let result = run_import_inner(options, tx, cancelled, started, &mut log);
+    // The file must say how the import ended even when the failure came
+    // from the runner itself, not a tool's own log lines.
+    let outcome = match &result {
+        Ok(()) => "Import finished.".to_owned(),
+        Err(error) => format!("Import stopped: {error}"),
+    };
+    send_log(
+        tx,
+        &mut log,
+        format!("{} {outcome}", format_elapsed(started.elapsed())),
+    );
+    result
+}
+
+fn run_import_inner(
+    options: ImportOptions,
+    tx: &mpsc::Sender<Message>,
+    cancelled: &Arc<AtomicBool>,
+    started: std::time::Instant,
+    log: &mut LogFile,
+) -> Result<(), String> {
     std::fs::create_dir_all(&options.home).map_err(|e| e.to_string())?;
     let cancel = options.cancel_file.clone();
     if cancel.exists() {
@@ -339,7 +445,7 @@ pub(super) fn run_import(
             .arg("--cancel-file")
             .arg(&cancel);
         profile_arguments(&mut command, request);
-        run_command(&mut command, tx, cancelled, started)?;
+        run_command(&mut command, tx, cancelled, started, log)?;
         return Ok(());
     }
     let mut command = crate::process::command(&options.python);
@@ -366,7 +472,7 @@ pub(super) fn run_import(
     if !options.dotnet.trim().is_empty() {
         command.arg("--dotnet").arg(&options.dotnet);
     }
-    let events = run_command(&mut command, tx, cancelled, started)?;
+    let events = run_command(&mut command, tx, cancelled, started, log)?;
     if cancel.exists() {
         return Err("Import cancelled. The existing cache, if any, was retained.".into());
     }
@@ -441,7 +547,7 @@ pub(super) fn run_import(
     if let ImportMode::Profile(request) = &options.mode {
         profile_arguments(&mut command, request);
     }
-    run_command(&mut command, tx, cancelled, started)?;
+    run_command(&mut command, tx, cancelled, started, log)?;
     if !options.data.join("manifest.json").is_file() {
         return Err("The importer finished without publishing a complete data manifest.".into());
     }

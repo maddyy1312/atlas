@@ -86,6 +86,16 @@ pub fn relocated_path(path: PathBuf) -> PathBuf {
     }
     path
 }
+/// Reveal a folder in the OS file manager; best effort, no error surface.
+fn open_folder(folder: &Path) {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    let _ = crate::process::command(program).arg(folder).spawn();
+}
 pub fn resources() -> PathBuf {
     if let Some(path) = std::env::var_os("ATLAS_DISTRIBUTION_RESOURCES") {
         return path.into();
@@ -182,6 +192,14 @@ pub struct Setup {
     cancelling: bool,
     picking: bool,
     logs: VecDeque<String>,
+    /// Full uncapped log on disk (see runner::import_log_path). The
+    /// in-memory view stays capped; Copy reads this file.
+    log_file: PathBuf,
+    /// True once a log line from the current import has arrived, which
+    /// proves the file was truncated for this import and is not stale.
+    log_file_current: bool,
+    /// Lines received this import, including ones the capped view dropped.
+    log_lines_total: usize,
     error: Option<String>,
     receiver: mpsc::Receiver<Message>,
     sender: mpsc::Sender<Message>,
@@ -244,6 +262,9 @@ impl Setup {
             cancelling: false,
             picking: false,
             logs: VecDeque::new(),
+            log_file: runner::import_log_path(&app_dir()),
+            log_file_current: false,
+            log_lines_total: 0,
             error,
             receiver,
             sender,
@@ -298,7 +319,7 @@ impl Setup {
     }
     pub(crate) fn mcp_status(&self) -> serde_json::Value {
         let (label, progress, info, remaining) = self.footer();
-        serde_json::json!({"label":label,"progress":progress,"info":info,"remaining":remaining,"running":self.running,"queued":self.queued,"ready":self.ready,"cancelled":self.cancelled.load(Ordering::Acquire),"cancelling":self.cancelling,"error":self.error,"logs":self.logs.iter().rev().take(20).collect::<Vec<_>>()})
+        serde_json::json!({"label":label,"progress":progress,"info":info,"remaining":remaining,"running":self.running,"queued":self.queued,"ready":self.ready,"cancelled":self.cancelled.load(Ordering::Acquire),"cancelling":self.cancelling,"error":self.error,"log_file":self.log_file.display().to_string(),"logs":self.logs.iter().rev().take(20).collect::<Vec<_>>()})
     }
     pub fn start_saved(&mut self, ctx: &egui::Context) -> bool {
         self.start(ctx);
@@ -339,6 +360,8 @@ impl Setup {
                 ));
                 self.error = None;
                 self.logs.clear();
+                self.log_file_current = false;
+                self.log_lines_total = 0;
                 self.scripts = None;
                 self.show_options = false;
                 self.cancelling = false;
@@ -358,6 +381,7 @@ impl Setup {
                     data: crate::storage::data_dir(),
                     mode: self.mode.clone(),
                     cancel_file: self.cancel_file.clone(),
+                    log_file: self.log_file.clone(),
                 };
                 if import_queue()
                     .send(QueuedImport {
@@ -401,8 +425,9 @@ impl Setup {
             self.scripts = Some(event);
             return;
         }
-        // Timing markers and the end-of-import summary must survive in a
-        // copied log; 300 lines dropped early stages on long imports.
+        // The view is capped for rendering; the full log is on disk.
+        self.log_file_current = true;
+        self.log_lines_total += 1;
         if self.logs.len() >= 1000 {
             self.logs.pop_front();
         }
@@ -672,15 +697,46 @@ impl Setup {
             ui.label(text);
         });
     }
+    /// The complete log for copying: the uncapped file once it belongs to
+    /// this import, otherwise whatever the capped view holds.
+    fn full_log_text(&self) -> String {
+        if self.log_file_current
+            && let Ok(text) = std::fs::read_to_string(&self.log_file)
+            && !text.trim().is_empty()
+        {
+            return text.trim_end().to_owned();
+        }
+        self.logs.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
     /// Log fills whatever vertical space remains; sticks to the newest line.
     fn log_ui(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong("Import log");
             if ui.small_button("Copy").clicked() {
-                ui.ctx()
-                    .copy_text(self.logs.iter().cloned().collect::<Vec<_>>().join("\n"));
+                ui.ctx().copy_text(self.full_log_text());
+            }
+            if ui.small_button("Copy path").clicked() {
+                ui.ctx().copy_text(self.log_file.display().to_string());
+            }
+            if ui.small_button("Open log folder").clicked() {
+                open_folder(self.log_file.parent().unwrap_or(&self.log_file));
             }
         });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Full log: {}", self.log_file.display()))
+                    .small()
+                    .weak(),
+            )
+            .selectable(true),
+        );
+        if self.log_lines_total > self.logs.len() {
+            ui.weak(format!(
+                "Showing the latest {} of {} lines; Copy and the file have all of them.",
+                self.logs.len(),
+                self.log_lines_total
+            ));
+        }
         let height = ui.available_height().max(80.);
         egui::ScrollArea::both()
             .id_salt("import_log")
@@ -1385,6 +1441,7 @@ print(json.dumps({"event":"timing","message":"Total importer time: 12m 34s"}))
             &tx,
             &Arc::new(AtomicBool::new(false)),
             std::time::Instant::now(),
+            &mut runner::LogFile::disabled(),
         )
         .unwrap();
         let logs: Vec<_> = rx
@@ -1409,6 +1466,99 @@ print(json.dumps({"event":"timing","message":"Total importer time: 12m 34s"}))
                 .any(|line| line.contains("Total importer time: 12m 34s")),
             "{logs:?}"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn log_file_holds_every_line_including_timing_summary() {
+        let path =
+            std::env::temp_dir().join(format!("atlas-import-log-test-{}.log", std::process::id()));
+        let (mut log, warning) = runner::LogFile::open(&path);
+        assert!(warning.is_none());
+        let (tx, _rx) = mpsc::channel();
+        let mut command = crate::process::command("python3");
+        // More lines than the 1000-line in-memory cap, summary last:
+        // the file must keep the first line and the summary alike.
+        command.args([
+            "-c",
+            "for i in range(1500): print(f'line {i}')\nprint('=== Import timing summary ===')\nprint('Total importer time: 12m 34s')",
+        ]);
+        run_command(
+            &mut command,
+            &tx,
+            &Arc::new(AtomicBool::new(false)),
+            std::time::Instant::now(),
+            &mut log,
+        )
+        .unwrap();
+        drop(log);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 1502);
+        assert!(lines[0].contains("line 0"), "{}", lines[0]);
+        assert!(lines[1499].contains("line 1499"), "{}", lines[1499]);
+        assert!(lines[1500].contains("=== Import timing summary ==="));
+        assert!(lines[1501].contains("Total importer time: 12m 34s"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn copy_uses_uncapped_log_file_and_path_is_shown() {
+        let path =
+            std::env::temp_dir().join(format!("atlas-import-copy-test-{}.log", std::process::id()));
+        let full: Vec<_> = (0..1500).map(|i| format!("[00:00:01] line {i}")).collect();
+        std::fs::write(&path, full.join("\n")).unwrap();
+        let mut setup = Setup::new(None);
+        setup.log_file = path.clone();
+        for line in &full {
+            setup.push(line.clone());
+        }
+        // View capped, copy not.
+        assert_eq!(setup.logs.len(), 1000);
+        assert_eq!(setup.log_lines_total, 1500);
+        let copied = setup.full_log_text();
+        assert_eq!(copied.lines().count(), 1500);
+        assert!(copied.starts_with("[00:00:01] line 0"));
+        assert!(copied.ends_with("[00:00:01] line 1499"));
+        // Path and truncation note are visible in the import view.
+        setup.running = true;
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            ));
+        }
+        let texts: Vec<_> = output
+            .unwrap()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(&path.display().to_string())),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("latest 1000 of 1500 lines")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "Open log folder"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1470,6 +1620,7 @@ print(json.dumps({"event":"progress","message":"Reading entries","progress":0.15
             &tx,
             &Arc::new(AtomicBool::new(false)),
             std::time::Instant::now(),
+            &mut runner::LogFile::disabled(),
         )
         .unwrap();
         let messages: Vec<_> = rx.try_iter().collect();
