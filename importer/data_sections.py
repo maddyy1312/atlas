@@ -586,7 +586,11 @@ def remove_tree(path, ignore_errors=False, stats=None):
     while stack:
         current = stack.pop()
         dirs.append(current)
-        with os.scandir(current) as entries:
+        try:
+            entries = os.scandir(current)
+        except FileNotFoundError:
+            continue  # concurrent deferred cleanup already removed it
+        with entries:
             for entry in entries:
                 child = Path(entry.path)
                 if entry.is_symlink() or is_link_dir(child):

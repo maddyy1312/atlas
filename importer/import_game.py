@@ -1408,6 +1408,7 @@ class Importer:
                 compiler,
                 "-O3",
                 "-std=c++17",
+                *([] if os.name == "nt" else ["-pthread"]),
                 self.build / "tools" / (name + ".cpp"),
                 "-o",
                 binary,

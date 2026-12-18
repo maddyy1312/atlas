@@ -369,6 +369,7 @@ def compile_rasterizers(target, compiler, platform_id):
                 compiler,
                 "-O3",
                 "-std=c++17",
+                "-pthread",
                 str(ROOT / "tools" / f"{name}.cpp"),
                 "-o",
                 str(output),
