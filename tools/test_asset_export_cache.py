@@ -43,8 +43,11 @@ def fake_assetstudio(calls, ambiguous=False, layout=None):
                 folder = destination / source_name
             else:
                 folder = destination / (bundle.name + "_export") / source_name
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / "1.txt").write_text("dump of " + stem, encoding="utf-8")
+            if layout != "missing-folder" or not source.is_dir():
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "1.txt").write_text(
+                    "dump of " + stem, encoding="utf-8"
+                )
             container = "" if ambiguous else f"assets/{stem}.prefab"
             if layout == "unmapped" and source.is_dir() and stem == "gamma":
                 container = "assets/shared.prefab"
@@ -286,6 +289,43 @@ class BatchSplitSalvageTests(unittest.TestCase):
                 (root / "work" / stem / "1.txt").read_text(),
                 "dump of " + stem,
             )
+
+    def test_missing_source_folders_disable_batching_for_later_stages(self):
+        # Regression shape from the import log: assets.xml maps every
+        # prefab to a CAB source, but no source folder exists in the
+        # batched output.  Later stage processes sharing the cache
+        # root must not pay for another wasted batch.
+        import shutil
+
+        root, calls, messages, cache = self.run_layout("missing-folder")
+        self.assertEqual(len(calls), 4)  # one batch + per-bundle fallback
+        self.assertFalse(cache._batching)
+        self.assertTrue(
+            any("export folder for source" in m for m in messages), messages
+        )
+        # Drop the cached entries but keep the marker, then simulate
+        # the next stage process with a fresh ExportCache.
+        for entry in (root / "cache").iterdir():
+            if entry.is_dir():
+                shutil.rmtree(entry)
+        calls.clear()
+        messages.clear()
+        later = ExportCache(
+            root / "cache",
+            "dotnet",
+            root / "AssetStudioModCLI.dll",
+            root / "game/Managed",
+            runner=fake_assetstudio(calls, layout="missing-folder"),
+            logger=messages.append,
+        )
+        later.export_many(
+            ExportCacheTests().jobs(root, root / "bundles")
+        )
+        self.assertEqual(len(calls), 3)  # per-bundle only, no wasted batch
+        self.assertTrue(
+            any("disabled by an earlier stage" in m for m in messages),
+            messages,
+        )
 
     def test_missing_asset_list_falls_back_and_disables_batching(self):
         root, calls, messages, cache = self.run_layout("no-list")

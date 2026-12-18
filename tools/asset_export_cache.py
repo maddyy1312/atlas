@@ -48,6 +48,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 VERSION = 1
+# Bump when the batch split logic changes: a persisted
+# batching-disabled marker from older split logic must not keep
+# batching off after the split is fixed.
+SPLIT_VERSION = 2
+BATCHING_MARKER = ".batching-disabled.json"
 MANIFEST = "atlas-export-cache.json"
 MAX_BATCH_BYTES = 32 * 1024 * 1024
 MAX_BATCH_FILES = 24
@@ -206,9 +211,14 @@ class ExportCache:
         self.managed = Path(managed)
         self.runner = runner
         self.extra = list(extra_fingerprint)
-        if self.assetstudio.is_file():
+        self._assetstudio_fingerprint = (
+            _stat_fingerprint(self.assetstudio)
+            if self.assetstudio.is_file()
+            else None
+        )
+        if self._assetstudio_fingerprint is not None:
             # A different AssetStudio build may export differently.
-            self.extra += _stat_fingerprint(self.assetstudio)
+            self.extra += self._assetstudio_fingerprint
         self.workers = workers or min(4, os.cpu_count() or 2)
         self._batching = True
         self._lock = threading.Lock()
@@ -219,6 +229,46 @@ class ExportCache:
             self._logger(message)
         else:
             print("[asset-export-cache] " + message, flush=True)
+
+    # The prefab stages run as separate processes (overlay, ion,
+    # capabilities, drillables, world features, encyclopedia), so an
+    # in-process "batching is broken" decision still paid for one
+    # wasted batch -- up to ``workers`` in parallel -- in every stage.
+    # Persist layout-signature failures in the cache root, keyed by
+    # split-logic version and AssetStudio build, so later stages go
+    # straight to per-bundle exports.  Data-dependent failures
+    # (ambiguous containers and the like) are not persisted: another
+    # chunk may split fine.
+    def _batching_marker(self):
+        try:
+            marker = json.loads(
+                (self.root / BATCHING_MARKER).read_text(encoding="utf-8-sig")
+            )
+        except (ValueError, OSError):
+            return None
+        if (
+            marker.get("split_version") == SPLIT_VERSION
+            and marker.get("assetstudio") == self._assetstudio_fingerprint
+        ):
+            return marker.get("reason") or "layout failure"
+        return None
+
+    def _disable_batching(self, reason, persist=False):
+        self._batching = False
+        if not persist:
+            return
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            marker = {
+                "split_version": SPLIT_VERSION,
+                "assetstudio": self._assetstudio_fingerprint,
+                "reason": str(reason)[:300],
+            }
+            temporary = self.root / (".marker-" + uuid.uuid4().hex)
+            temporary.write_text(json.dumps(marker) + "\n", encoding="utf-8")
+            os.replace(temporary, self.root / BATCHING_MARKER)
+        except OSError:
+            pass
 
     # -- single export ----------------------------------------------------
     def _command(self, source, destination, options):
@@ -304,6 +354,14 @@ class ExportCache:
         example raw colliders) split its batch the same way.
         """
         self.root.mkdir(parents=True, exist_ok=True)
+        if self._batching:
+            reason = self._batching_marker()
+            if reason is not None:
+                self._batching = False
+                self._log(
+                    "batched exports disabled by an earlier stage "
+                    f"({reason}); using per-bundle exports"
+                )
         identified = {}
         pending = []
         hits = 0
@@ -366,8 +424,8 @@ class ExportCache:
                 identified, failures = self._export_batched(chunk, options)
             except _BatchSplitError as error:
                 # The whole batch layout is unusable; never pay for a
-                # wasted batch again in this process.
-                self._batching = False
+                # wasted batch again, in this or later stage processes.
+                self._disable_batching(error, persist=True)
                 self._log(
                     f"batched export of {len(chunk)} bundles could not be "
                     f"split ({error}); falling back to per-bundle exports "
@@ -382,10 +440,17 @@ class ExportCache:
                         + f" ({reason}); falling back to a per-bundle export"
                     )
                 if failures and not identified:
-                    self._batching = False
+                    # Every source folder missing is a layout signature,
+                    # not bad data: persist it for later stages.
+                    layout = all(
+                        reason.startswith("export folder for source")
+                        for _, reason in failures
+                    )
+                    self._disable_batching(failures[0][1], persist=layout)
                     self._log(
                         "batched export salvaged no bundles; "
                         "disabling batching for this process"
+                        + (" and later stages" if layout else "")
                     )
         # Per-bundle fallback in parallel up to the worker bound: a
         # single-chunk caller (ion pedestals, drillables) otherwise
