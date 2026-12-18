@@ -8,7 +8,7 @@ not simulated. Every generated asset stays in the user's cache.
 """
 
 from import_status import status
-import argparse, base64, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess, xml.etree.ElementTree as ET
+import argparse, base64, concurrent.futures, hashlib, json, math, os, re, shutil, struct, subprocess, threading, xml.etree.ElementTree as ET
 from pathlib import Path
 from addressables_catalog import load as load_catalog
 from extract_encyclopedia_details import component_rows, scalar
@@ -358,6 +358,127 @@ def lod_identity(tid, transforms, names, parents, root):
     return tuple(reversed(chain)), max(levels, default=0)
 
 
+# --- Shared parse caches ---------------------------------------------------
+# Base Planning builds ~194 models over shared bundle views: the same dump
+# JSON documents, view asset lists and OBJ meshes recur across pieces.
+# Re-reading/re-parsing them per model dominated the catalogue phase.
+# Keys include inode+size+mtime so rewritten files are never served stale;
+# hard-linked view files share one entry.  Cached documents are read-only
+# for every consumer below (transforms, renderers, materials, indexes).
+
+_cache_lock = threading.Lock()
+_json_cache = {}
+_assets_maps_cache = {}
+_obj_cache = {}
+
+
+def _file_key(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def json_file(path):
+    """Parsed JSON document for path, cached; treat the result as read-only."""
+    key = _file_key(path)
+    with _cache_lock:
+        hit = _json_cache.get(key)
+    if hit is None:
+        hit = json.loads(path.read_text(encoding="utf-8-sig"))
+        with _cache_lock:
+            if len(_json_cache) >= 32768:
+                _json_cache.clear()
+            _json_cache[key] = hit
+    return hit
+
+
+def _assets_maps(assets):
+    """(byid, bykey) indexes over one asset list, built once per list."""
+    with _cache_lock:
+        hit = _assets_maps_cache.get(id(assets))
+        if hit is not None and hit[0] is assets:
+            return hit[1], hit[2]
+    byid = {}
+    bykey = {}
+    for ident, name, kind, src, path in assets:
+        byid.setdefault(ident, []).append((name, kind, src, path))
+        bykey[(src, ident)] = (kind, path)
+    with _cache_lock:
+        if len(_assets_maps_cache) >= 64:
+            _assets_maps_cache.clear()
+        _assets_maps_cache[id(assets)] = (assets, byid, bykey)
+    return byid, bykey
+
+
+def _parsed_obj(path):
+    """Parsed OBJ mesh, cached: (points, uvs, groups).
+
+    points is an Nx3 float64 array with Unity X restored, uvs Mx2 float64,
+    groups a list of (submesh, triangles, uv_triangles, invalid) runs in
+    file order, triangles already fan-triangulated with restored winding.
+    `invalid` records a face referencing a vertex not yet defined at that
+    point in the file; the caller raises only for groups it actually uses,
+    matching the line-by-line parser this replaces.
+    """
+    import numpy as np
+
+    key = _file_key(path)
+    with _cache_lock:
+        hit = _obj_cache.get(key)
+    if hit is not None:
+        return hit
+    points = []
+    uvs = []
+    groups = []
+    submesh = 0
+    group_count = 0
+    run = None  # [submesh, tris, uv_tris, invalid]
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        if line.startswith("v "):
+            q = [float(x) for x in line.split()[1:4]]
+            q[0] *= -1  # AssetStudio OBJ mirrors Unity X.
+            points.append(q)
+        elif line.startswith("vt "):
+            uvs.append([float(x) for x in line.split()[1:3]])
+        elif line.startswith("g "):
+            group_count += 1
+            suffix = re.search(r"_(\d+)$", line.split(maxsplit=1)[1])
+            submesh = int(suffix[1]) if suffix else 0
+            run = None
+        elif line.startswith("f "):
+            tokens = [t.split("/") for t in line.split()[1:]]
+            ids = [int(t[0]) - 1 for t in tokens]
+            uv_ids = [int(t[1]) - 1 if len(t) > 1 and t[1] else -1 for t in tokens]
+            if run is None or run[0] != submesh:
+                run = [submesh, [], [], False]
+                groups.append(run)
+            for j in range(1, len(ids) - 1):
+                corners = (0, j + 1, j)
+                face = [ids[k] for k in corners]
+                if any(i < 0 or i >= len(points) for i in face):
+                    run[3] = True
+                run[1].append(face)
+                run[2].append([uv_ids[k] for k in corners])
+    hit = (
+        np.asarray(points, dtype=np.float64).reshape(-1, 3),
+        np.asarray(uvs, dtype=np.float64).reshape(-1, 2),
+        [
+            (
+                sub,
+                np.asarray(tris, dtype=np.int64).reshape(-1, 3),
+                np.asarray(uv_tris, dtype=np.int64).reshape(-1, 3),
+                invalid,
+            )
+            for sub, tris, uv_tris, invalid in groups
+            if tris
+        ],
+    )
+    with _cache_lock:
+        if len(_obj_cache) >= 1024:
+            _obj_cache.clear()
+        _obj_cache[key] = hit
+    return hit
+
+
 def build_model(
     folder,
     meshes,
@@ -373,12 +494,8 @@ def build_model(
 ):
     """Resolve renderer -> mesh and transform links; reject ambiguous serialized identities."""
     assets = index(folder)
-    byid = {}
+    byid, bykey = _assets_maps(assets)
     components = []
-    root = None
-    source = None
-    for ident, name, kind, src, path in assets:
-        byid.setdefault(ident, []).append((name, kind, src, path))
     primary = (
         (folder / "primary-source").read_text(encoding="utf-8-sig")
         if (folder / "primary-source").is_file()
@@ -406,7 +523,7 @@ def build_model(
         ):
             continue
         try:
-            d = json.loads(path.read_text(encoding="utf-8-sig"))
+            d = json_file(path)
         except ValueError:
             continue
         if kind == "GameObject":
@@ -426,11 +543,7 @@ def build_model(
     if root_transform is None:
         return None
     state_path = folder / "render-state.json"
-    state = (
-        json.loads(state_path.read_text(encoding="utf-8-sig")).get(source, {})
-        if state_path.is_file()
-        else {}
-    )
+    state = json_file(state_path).get(source, {}) if state_path.is_file() else {}
     root_data = transforms[root_transform]
     world = {
         root_transform: matrix({}, {"W": 1}, {"X": 1, "Y": 1, "Z": 1})
@@ -470,11 +583,7 @@ def build_model(
                 for a in byid.get(key[1], [])
                 if a[1] == "Material" and a[2] == target and a[3]
             ]
-            doc = (
-                json.loads(docs[0][3].read_text(encoding="utf-8-sig"))
-                if len(docs) == 1
-                else {}
-            )
+            doc = json_file(docs[0][3]) if len(docs) == 1 else {}
             material_visibility[key] = not technical_surface(
                 doc.get("m_Name", pointer.get("Name", "")),
                 doc.get("m_Shader", {}).get("Name", ""),
@@ -497,30 +606,34 @@ def build_model(
         return True
 
     best_lod = {}
+    component_info = []
     for component in components:
         tid = go_transform.get(int(component["m_GameObject"]["m_PathID"]))
-        if tid is not None and resolve(tid) is not None and renderer_active(component):
+        transform = resolve(tid) if tid is not None else None
+        info = None
+        if transform is not None and renderer_active(component):
             key, level = lod_identity(tid, transforms, names, parents, root_transform)
             best_lod[key] = min(best_lod.get(key, level), level)
+            info = (tid, transform, key, level)
+        component_info.append(info)
     mesh_index = (
-        json.loads((folder / "mesh-index.json").read_text(encoding="utf-8-sig"))
+        json_file(folder / "mesh-index.json")
         if (folder / "mesh-index.json").is_file()
         else None
     )
     vertices = []
     faces = []
+    vertex_blocks = []
+    face_blocks = []
+    vertex_total = 0
     surface = []
-    for d in components:
-        go = int(d["m_GameObject"]["m_PathID"])
-        tid = go_transform.get(go)
-        transform = resolve(tid)
-        if transform is None:
+    for d, info in zip(components, component_info):
+        if info is None:
             continue
-        if not renderer_active(d):
-            continue
-        key, level = lod_identity(tid, transforms, names, parents, root_transform)
+        tid, transform, key, level = info
         if level != best_lod[key]:
             continue
+        go = int(d["m_GameObject"]["m_PathID"])
         fileid = d["m_Mesh"].get("m_FileID", 0)
         mesh_source = source if fileid == 0 else (links or {}).get((source, fileid))
         meshid = int(d["m_Mesh"]["m_PathID"])
@@ -545,12 +658,47 @@ def build_model(
         posed = (posed_vertices or {}).get(str(d.get("m_PathID")))
         points = []
         uvs = []
-        base = len(vertices)
+        base = vertex_total if root_override else len(vertices)
         submesh = 0
         groups = []
         renderer = renderers.get(go, {})
         materials = renderer.get("m_Materials", [])
         if root_override and (not renderer or not materials):
+            continue
+        if root_override and posed is None:
+            # Cached parse + vectorised transform.  Element-wise float64
+            # operations in the same order as the scalar sum below, so
+            # vertices are byte-identical to the line-by-line path.
+            import numpy as np
+
+            raw_points, raw_uvs, groups = _parsed_obj(source_mesh)
+            t = transform
+            x, y, z = raw_points[:, 0], raw_points[:, 1], raw_points[:, 2]
+            transformed = np.empty_like(raw_points)
+            for r in range(3):
+                transformed[:, r] = (
+                    t[r][0] * x + t[r][1] * y + t[r][2] * z + t[r][3]
+                )
+            if not np.isfinite(transformed).all() or (
+                len(transformed) and np.abs(transformed).max() > 10000
+            ):
+                raise ValueError("Invalid model vertex")
+            for submesh, tris, uv_tris, invalid in groups:
+                material = materials[min(submesh, len(materials) - 1)]
+                if not surface_visible(material):
+                    continue
+                if invalid:
+                    raise ValueError("Invalid model face")
+                face_blocks.append(tris + base)
+                if appearance is not None:
+                    rows = np.zeros((len(tris), 3, 2))
+                    valid = (uv_tris >= 0) & (uv_tris < len(raw_uvs))
+                    rows[valid] = raw_uvs[uv_tris[valid]]
+                    surface.append(
+                        (material, source, rows.reshape(-1, 2).tolist())
+                    )
+            vertex_blocks.append(transformed)
+            vertex_total += len(transformed)
             continue
         material = None
         for line in source_mesh.read_text(encoding="utf-8-sig").splitlines():
@@ -610,16 +758,30 @@ def build_model(
                                 "source": source,
                             }
                         )
-        vertices.extend(points)
-    if not faces:
+        if root_override:
+            import numpy as np
+
+            vertex_blocks.append(
+                np.asarray(points, dtype=np.float64).reshape(-1, 3)
+            )
+            if faces:
+                face_blocks.append(np.asarray(faces, dtype=np.int64).reshape(-1, 3))
+                faces = []
+            vertex_total += len(points)
+        else:
+            vertices.extend(points)
+    if root_override:
+        if not face_blocks:
+            return None
+    elif not faces:
         return None
     if root_override:
         # Large placed facilities reuse vertices across submeshes. Compact unused
         # OBJ vertices and accumulate normals in native arrays rather than Python loops.
         import numpy as np
 
-        points = np.asarray(vertices, dtype=np.float32)
-        triangles = np.asarray(faces, dtype=np.uint32)
+        points = np.concatenate(vertex_blocks).astype(np.float32)
+        triangles = np.concatenate(face_blocks).astype(np.uint32)
         used, inverse = np.unique(triangles, return_inverse=True)
         points = points[used]
         triangles = inverse.reshape((-1, 3)).astype(np.uint32)
@@ -642,7 +804,7 @@ def build_model(
         if appearance is not None:
             from extract_model_textures import material_bindings
 
-            appearance.update(material_bindings(assets, links or {}, surface, output))
+            appearance.update(material_bindings(assets, links or {}, surface, output, bykey))
         return {
             "vertices": len(points),
             "triangles": len(triangles),
@@ -673,7 +835,7 @@ def build_model(
     if appearance is not None:
         from extract_model_textures import material_bindings
 
-        appearance.update(material_bindings(assets, links or {}, surface, output))
+        appearance.update(material_bindings(assets, links or {}, surface, output, bykey))
     return {
         "vertices": len(vertices),
         "triangles": len(faces),

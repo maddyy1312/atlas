@@ -230,6 +230,89 @@ class ReferenceTests(unittest.TestCase):
                 appearance["batches"], [{"start": 0, "count": 3, "material": 0}]
             )
 
+    def test_root_override_fast_path_matches_scalar_geometry(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            dump, meshes = self.fixture(root)
+            # Add a renderer with two materials; the second is a fog
+            # volume, so its submesh group must be dropped entirely.
+            (dump / "5.txt").write_text(
+                json.dumps(
+                    {
+                        "m_GameObject": {"m_PathID": 1},
+                        "m_Materials": [
+                            {"m_FileID": 0, "m_PathID": 6},
+                            {"m_FileID": 0, "m_PathID": 7},
+                        ],
+                    }
+                )
+            )
+            (dump / "6.txt").write_text(
+                json.dumps({"m_Name": "Hull", "m_Shader": {"Name": "Standard"}})
+            )
+            (dump / "7.txt").write_text(
+                json.dumps(
+                    {"m_Name": "x_basewaterfog", "m_Shader": {"Name": "FogVolume"}}
+                )
+            )
+            rows = (dump / "assets.xml").read_text()
+            extra = "".join(
+                f"<Asset><Name>{name}</Name><Type>{kind}</Type>"
+                f"<PathID>{ident}</PathID><Source>owned</Source></Asset>"
+                for ident, name, kind in [
+                    (5, "Renderer", "MeshRenderer"),
+                    (6, "Hull", "Material"),
+                    (7, "Fog", "Material"),
+                ]
+            )
+            (dump / "assets.xml").write_text(rows.replace("</Assets>", extra + "</Assets>"))
+            (meshes / "4.obj").write_text(
+                "v 0 0 0\nv -2 0 0\nv 0 3 0\nv 0 0 4\n"
+                "vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\n"
+                "g part_0\nf 1/1 2/2 3/3 4/4\n"
+                "g fog_1\nf 1/1 9/2 3/3\n"
+            )
+            out = root / "model.bin"
+            appearance = {}
+            result = build_model(
+                dump,
+                meshes,
+                "Synthetic",
+                99,
+                out,
+                appearance=appearance,
+                root_override=(1, "owned"),
+                surface_filter=lambda doc: not doc.get("m_Name", "").startswith(
+                    "x_basewaterfog"
+                ),
+            )
+            self.assertTrue(result)
+            raw = out.read_bytes()
+            # Quad fan-triangulates to two triangles over four vertices;
+            # the invalid fog face is skipped with its material.
+            self.assertEqual(struct.unpack_from("<II", raw, 8), (4, 6))
+            self.assertEqual(
+                appearance["uv"],
+                [[0, 0], [0, 1], [1, 0], [0, 0], [1, 1], [0, 1]],
+            )
+            self.assertEqual(
+                appearance["batches"], [{"start": 0, "count": 6, "material": 0}]
+            )
+            # Cached second build is byte-identical.
+            again = root / "again.bin"
+            build_model(
+                dump,
+                meshes,
+                "Synthetic",
+                99,
+                again,
+                root_override=(1, "owned"),
+                surface_filter=lambda doc: not doc.get("m_Name", "").startswith(
+                    "x_basewaterfog"
+                ),
+            )
+            self.assertEqual(again.read_bytes(), raw)
+
     def test_external_mesh_pointer_is_not_joined_by_pathid(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

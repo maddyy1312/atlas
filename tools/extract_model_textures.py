@@ -10,8 +10,9 @@ import argparse, hashlib, json, os, shutil, struct, subprocess, sys
 from pathlib import Path
 
 
-def material_bindings(assets, links, surface, model):
-    bykey = {(src, ident): (kind, path) for ident, _, kind, src, path in assets}
+def material_bindings(assets, links, surface, model, bykey=None):
+    if bykey is None:
+        bykey = {(src, ident): (kind, path) for ident, _, kind, src, path in assets}
 
     def resolve(src, pointer, kind):
         if not pointer:
@@ -23,7 +24,9 @@ def material_bindings(assets, links, surface, model):
         )
         value = bykey.get((target, pointer.get("m_PathID")))
         if value and value[0] == kind and value[1]:
-            return json.loads(value[1].read_text(encoding="utf-8-sig")), target
+            from extract_encyclopedia_prefabs import json_file
+
+            return json_file(value[1]), target
         return None, None
 
     materials = []
@@ -32,10 +35,18 @@ def material_bindings(assets, links, surface, model):
     batches = []
     unresolved = False
     for face in surface:
-        pointer = face["material"]
-        key = (face["source"], json.dumps(pointer, sort_keys=True))
+        # Compact entries are (material, source, flat uv rows) for a whole
+        # submesh run; dict entries are one triangle (Aurora, previews).
+        if isinstance(face, tuple):
+            pointer, face_source, uv_rows = face
+        else:
+            pointer, face_source, uv_rows = face["material"], face["source"], face["uv"]
+        if pointer and pointer.get("m_PathID"):
+            key = (face_source, pointer.get("m_FileID", 0), pointer["m_PathID"])
+        else:
+            key = (face_source, json.dumps(pointer, sort_keys=True))
         if key not in keys:
-            doc, source = resolve(face["source"], pointer, "Material")
+            doc, source = resolve(face_source, pointer, "Material")
             material = {"color": [1.0, 1.0, 1.0, 1.0]}
             if not doc and pointer and pointer.get("m_PathID"):
                 unresolved = True
@@ -77,11 +88,11 @@ def material_bindings(assets, links, surface, model):
             materials.append(material)
         mat = keys[key]
         start = len(uv)
-        uv.extend(face["uv"])
+        uv.extend(uv_rows)
         if batches and batches[-1]["material"] == mat:
-            batches[-1]["count"] += 3
+            batches[-1]["count"] += len(uv_rows)
         else:
-            batches.append({"start": start, "count": 3, "material": mat})
+            batches.append({"start": start, "count": len(uv_rows), "material": mat})
     return {
         "schema_version": 1,
         "unresolved": unresolved,
