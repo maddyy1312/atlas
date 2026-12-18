@@ -1890,9 +1890,16 @@ impl Planner {
     }
     fn left(&mut self, ui: &mut egui::Ui) -> bool {
         let mut import = false;
-        egui::CollapsingHeader::new("Options")
-            .default_open(true)
-            .show(ui, |ui| {
+        // Same resizable/auto-fit section as Catalogue and the right
+        // panel: drag the divider to set a persisted height,
+        // double-click to return to auto-fit.
+        crate::ui_polish::resizable_section(
+            ui,
+            "base-options-section",
+            "Options",
+            crate::ui_polish::SECTION_HEIGHT_LG,
+            crate::ui_polish::SECTION_MIN_HEIGHT,
+            |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.inspect, false, "Place");
                     ui.selectable_value(&mut self.inspect, true, "Inspect");
@@ -1951,8 +1958,8 @@ impl Planner {
                     self.remove_selected();
                 }
                 import = ui.button("Manage planner data…").clicked();
-            });
-        ui.separator();
+            },
+        );
         self.saved_plans_panel(ui);
         crate::ui_polish::resizable_section(
             ui,
