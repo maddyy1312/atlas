@@ -80,3 +80,99 @@ class BundleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnePassDumpTests(unittest.TestCase):
+    def prepare(self, root, fail_type_dump=False):
+        import model_bundle_cache
+
+        bundles = root / "bundles"
+        bundles.mkdir()
+        (bundles / "a.bundle").write_bytes(b"a")
+        cache = BundleCache(
+            root / "cache", bundles, root / "tool.dll", "dotnet", root,
+            root / "SchemaProbe.dll",
+        )
+        calls = []
+
+        def asset_list(destination, rows):
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / "assets.xml").write_text(
+                "<Assets>"
+                + "".join(
+                    "<Asset><Name>%s</Name><Container>assets/a.prefab</Container>"
+                    "<Type>%s</Type><PathID>%s</PathID><Source>CAB-a</Source></Asset>"
+                    % row
+                    for row in rows
+                )
+                + "</Assets>"
+            )
+
+        def run(group, destination, options, log):
+            calls.append(options)
+            if options[:2] == ["-m", "info"]:
+                asset_list(
+                    destination,
+                    [("Root", "GameObject", 1), ("Box", "BoxCollider", 2),
+                     ("Mesh", "Mesh", 3)],
+                )
+            elif "-t" in options and "mesh" not in options:
+                if fail_type_dump:
+                    raise RuntimeError("unknown type")
+                asset_list(
+                    destination,
+                    [("Root", "GameObject", 1), ("Box", "BoxCollider", 2)],
+                )
+                folder = destination / "CAB-a"
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "1.txt").write_text("{}")
+                (folder / "2.txt").write_text("{}")
+            elif "--filter-by-pathid" in options:
+                asset_list(
+                    destination,
+                    [("Root", "GameObject", 1), ("Box", "BoxCollider", 2)],
+                )
+                folder = destination / "CAB-a"
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "1.txt").write_text("{}")
+                (folder / "2.txt").write_text("{}")
+            elif options == ["-t", "mesh"]:
+                folder = destination / "CAB-a"
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "3.obj").write_text("obj")
+
+        cache.run = run
+        original = model_bundle_cache.subprocess.run
+
+        def probe(command, **kwargs):
+            Path(command[4]).write_text(
+                json.dumps({"CAB-a": {}} if "state" in command[2] else {"CAB-a": []})
+            )
+
+        model_bundle_cache.subprocess.run = probe
+        try:
+            cache.prepare(["a.bundle"])
+        finally:
+            model_bundle_cache.subprocess.run = original
+        return cache, calls
+
+    def test_cold_batch_dumps_union_types_in_one_pass(self):
+        with tempfile.TemporaryDirectory() as t:
+            cache, calls = self.prepare(Path(t))
+            dumps = [c for c in calls if c[:2] == ["-m", "dump"]]
+            self.assertEqual(len(dumps), 1)
+            self.assertIn("boxCollider", dumps[0][dumps[0].index("-t") + 1])
+            self.assertFalse(any("--filter-by-pathid" in c for c in calls))
+            # info + dump + meshes via run(), plus the two probes
+            # counted directly (run() itself is mocked here).
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(cache.spawns, 2)
+            assets = cache.entries["a.bundle"][0]
+            self.assertTrue(any(row[2] == "BoxCollider" and row[4] for row in assets))
+
+    def test_type_dump_failure_falls_back_to_pathid_chunks(self):
+        with tempfile.TemporaryDirectory() as t:
+            cache, calls = self.prepare(Path(t), fail_type_dump=True)
+            self.assertTrue(any("--filter-by-pathid" in c for c in calls))
+            assets = cache.entries["a.bundle"][0]
+            self.assertTrue(any(row[2] == "BoxCollider" and row[4] for row in assets))

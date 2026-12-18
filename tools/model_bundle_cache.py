@@ -17,6 +17,25 @@ DUMP_TYPES = {
     "Material",
     "MonoBehaviour",
 }
+# Colliders are dumped with every batch now: one union-type dump pass
+# replaces the info-driven PathID chunks plus the later physics
+# extension pass that reloaded the same bundles.
+COLLIDER_TYPES = {"BoxCollider", "SphereCollider", "CapsuleCollider", "MeshCollider"}
+ALL_DUMP_TYPES = DUMP_TYPES | COLLIDER_TYPES
+# AssetStudio -t names (camelCase ClassIDType) for the union dump.
+TYPE_OPTIONS = {
+    "GameObject": "gameObject",
+    "Transform": "transform",
+    "MeshFilter": "meshFilter",
+    "MeshRenderer": "meshRenderer",
+    "SkinnedMeshRenderer": "skinnedMeshRenderer",
+    "Material": "material",
+    "MonoBehaviour": "monoBehaviour",
+    "BoxCollider": "boxCollider",
+    "SphereCollider": "sphereCollider",
+    "CapsuleCollider": "capsuleCollider",
+    "MeshCollider": "meshCollider",
+}
 VERSION = 1
 
 
@@ -44,7 +63,13 @@ def key(paths):
 
 
 def rows(folder):
+    return rows_and_containers(folder)[0]
+
+
+def rows_and_containers(folder):
+    """One assets.xml parse for both asset rows and prefab containers."""
     result = []
+    containers = {}
     for asset in ET.parse(folder / "assets.xml").getroot():
         ident = int(asset.findtext("PathID"))
         source = Path(asset.findtext("Source")).name
@@ -52,7 +77,34 @@ def rows(folder):
         kind = asset.findtext("Type")
         path = folder / source / (str(ident) + ".txt")
         result.append((ident, name, kind, source, path if path.is_file() else None))
-    return result
+        container = asset.findtext("Container")
+        if container:
+            containers[container.lower()] = source
+    return result, containers
+
+
+def merge_asset_list(target, extra):
+    """Merge ``extra/assets.xml`` entries into ``target/assets.xml``."""
+    target_file = Path(target) / "assets.xml"
+    extra_file = Path(extra) / "assets.xml"
+    if not extra_file.is_file():
+        return
+    if not target_file.is_file():
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_bytes(extra_file.read_bytes())
+        return
+    document = ET.parse(target_file)
+    root = document.getroot()
+    seen = {
+        (a.findtext("Source"), a.findtext("PathID"), a.findtext("Type"))
+        for a in root
+    }
+    for asset in ET.parse(extra_file).getroot():
+        identity = (asset.findtext("Source"), asset.findtext("PathID"), asset.findtext("Type"))
+        if identity not in seen:
+            root.append(asset)
+            seen.add(identity)
+    document.write(target_file, encoding="utf-8", xml_declaration=True)
 
 
 class BundleCache:
@@ -75,9 +127,12 @@ class BundleCache:
         self.entries = {}
         self.groups = []
         self.render_states = {}
-        self.dump_types = DUMP_TYPES | set(extra_dump_types or [])
+        self.physics = bool(extra_dump_types)
+        self.dump_types = ALL_DUMP_TYPES | set(extra_dump_types or [])
+        self.spawns = 0
 
     def run(self, source, destination, options, log):
+        self.spawns += 1
         from extract_encyclopedia_prefabs import stage_bundle
 
         stage = destination.parent / "bundles"
@@ -112,6 +167,49 @@ class BundleCache:
                 check=True,
             )
 
+    def _dump_types(self, group, folder, types, log, items=None):
+        """One AssetStudio dump pass for ``types`` into ``folder/dump``.
+
+        Falls back to the legacy info-driven PathID chunks when the
+        type-filtered pass fails or produces no asset list, so an
+        AssetStudio build rejecting a type name cannot break import.
+        """
+        options = [
+            "-m",
+            "dump",
+            "--load-all",
+            "-t",
+            ",".join(TYPE_OPTIONS[name] for name in sorted(types)),
+        ]
+        try:
+            self.run(group, folder / "dump", options, log)
+            if not (folder / "dump/assets.xml").is_file():
+                raise RuntimeError("type-filtered dump produced no assets.xml")
+            return
+        except Exception as error:  # noqa: BLE001 - legacy fallback below
+            print(
+                "[bundle-cache] type-filtered dump failed "
+                f"({error}); falling back to PathID chunks",
+                flush=True,
+            )
+        if items is None:
+            items = rows(folder / "info")
+        ids = sorted({str(r[0]) for r in items if r[2] in types})
+        # Leave headroom below Windows' command-line limit.
+        for i in range(0, len(ids), 700):
+            self.run(
+                group,
+                folder / "dump",
+                [
+                    "-m",
+                    "dump",
+                    "--load-all",
+                    "--filter-by-pathid",
+                    ",".join(ids[i : i + 700]),
+                ],
+                log,
+            )
+
     def prepare(self, names, universe=None):
         needed = set(names)
         paths = [self.bundles / n for n in sorted(set(universe or names))]
@@ -126,25 +224,12 @@ class BundleCache:
                 log = folder / "export.log"
                 self.run(group, folder / "info", ["-m", "info", "--load-all"], log)
                 items = rows(folder / "info")
-                ids = sorted({str(r[0]) for r in items if r[2] in DUMP_TYPES})
-                # Leave headroom below Windows' command-line limit.
-                for i in range(0, len(ids), 700):
-                    self.run(
-                        group,
-                        folder / "dump",
-                        [
-                            "-m",
-                            "dump",
-                            "--load-all",
-                            "--filter-by-pathid",
-                            ",".join(ids[i : i + 700]),
-                        ],
-                        log,
-                    )
+                self._dump_types(group, folder, self.dump_types, log, items)
                 if any(r[2] == "Mesh" for r in items):
                     self.run(group, folder / "meshes", ["-t", "mesh"], log)
                 stage = folder / "bundles"
                 mapping = folder / "sources.json"
+                self.spawns += 1
                 with log.open("a", encoding="utf-8") as stream:
                     subprocess.run(
                         [
@@ -164,48 +249,65 @@ class BundleCache:
                     json.dumps(
                         {
                             "bundles": [p.name for p in group],
-                            "dump_types": sorted(DUMP_TYPES),
+                            "dump_types": sorted(self.dump_types),
                         }
                     )
                     + "\n",
                     encoding="utf-8",
                 )
-            # Physics callers request native colliders in addition to the shared
-            # model export. Extend an existing batch in place: do not re-export
-            # meshes/textures or invalidate unrelated model caches.
+            # Batches cached before the union dump lack collider
+            # types. Extend an existing batch in place with one
+            # type-filtered pass: do not re-export meshes/textures
+            # or invalidate unrelated model caches. The extension
+            # dump lands beside the original so its assets.xml can
+            # be merged instead of replacing the original list.
             manifest = json.loads(marker.read_text(encoding="utf-8-sig"))
             missing = self.dump_types - set(manifest.get("dump_types", DUMP_TYPES))
             if missing:
-                items = rows(folder / "info")
-                ids = sorted({str(r[0]) for r in items if r[2] in missing})
-                for i in range(0, len(ids), 700):
-                    self.run(
-                        group,
-                        folder / "dump",
-                        [
-                            "-m",
-                            "dump",
-                            "--load-all",
-                            "--filter-by-pathid",
-                            ",".join(ids[i : i + 700]),
-                        ],
-                        folder / "export.log",
-                    )
+                extension = folder / "dump-extension"
+                self._dump_types(
+                    group,
+                    extension,
+                    missing,
+                    folder / "export.log",
+                    rows(folder / "info"),
+                )
+                # _dump_types writes below <folder>/dump; move its
+                # files into the batch dump and merge asset lists.
+                produced = extension / "dump"
+                if produced.is_dir():
+                    for path in produced.rglob("*"):
+                        if path.is_file() and path.name != "assets.xml":
+                            target = folder / "dump" / path.relative_to(produced)
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            if not target.exists():
+                                try:
+                                    os.link(path, target)
+                                except OSError:
+                                    import shutil
+
+                                    shutil.copy2(path, target)
+                    merge_asset_list(folder / "dump", produced)
+                    merge_asset_list(folder / "info", produced)
+                    import shutil
+
+                    shutil.rmtree(extension, ignore_errors=True)
                 manifest["dump_types"] = sorted(self.dump_types)
                 marker.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
             state_file = folder / (
                 "physics-state-v2.json"
-                if self.dump_types - DUMP_TYPES
+                if self.physics
                 else "render-state-v1.json"
             )
             if self.schema_probe and not state_file.is_file():
+                self.spawns += 1
                 with (folder / "export.log").open("a", encoding="utf-8") as stream:
                     subprocess.run(
                         [
                             str(self.dotnet),
                             str(self.schema_probe),
                             "--model-physics-state"
-                            if self.dump_types - DUMP_TYPES
+                            if self.physics
                             else "--model-render-state",
                             str(self.assetstudio.parent / "AssetStudio.dll"),
                             str(state_file),
@@ -216,7 +318,7 @@ class BundleCache:
                         stderr=stream,
                         check=True,
                     )
-            items = rows(folder / "info")
+            items, containers = rows_and_containers(folder / "info")
             dump = folder / "dump"
             assets = []
             meshes = {}
@@ -230,11 +332,6 @@ class BundleCache:
                 mesh = geometry.get((source, str(ident)))
                 if kind == "Mesh" and mesh:
                     meshes[source + "|" + str(ident)] = str(mesh)
-            containers = {
-                a.findtext("Container", "").lower(): Path(a.findtext("Source")).name
-                for a in ET.parse(folder / "info/assets.xml").getroot()
-                if a.findtext("Container")
-            }
             return (
                 group,
                 folder,
@@ -252,7 +349,7 @@ class BundleCache:
                 group, folder, assets, meshes, containers, links = future.result()
                 state_file = folder / (
                     "physics-state-v2.json"
-                    if self.dump_types - DUMP_TYPES
+                    if self.physics
                     else "render-state-v1.json"
                 )
                 if state_file.is_file():
@@ -269,6 +366,12 @@ class BundleCache:
                     ),
                     flush=True,
                 )
+
+        print(
+            f"[bundle-cache] {len(groups)} batch(es), {self.spawns} "
+            "AssetStudio/SchemaProbe spawn(s) so far",
+            flush=True,
+        )
 
     def view(self, names, folder, prefab=None):
         """A cheap virtual index joins sources, never numeric PathIDs alone."""
