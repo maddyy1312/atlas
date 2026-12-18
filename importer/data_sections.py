@@ -250,9 +250,9 @@ def clone_unchanged(source, destination, progress=None, exclude=("map-imports",)
 
     source, destination = Path(source), Path(destination)
     dirs, files = _walk_files(source, exclude_top=set(exclude))
-    destination.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination, parents=True, exist_ok=True)
     for relative in dirs:
-        (destination / relative).mkdir(parents=True, exist_ok=True)
+        ensure_dir(destination / relative, parents=True, exist_ok=True)
     last = 0.0
 
     def report(count, item):
@@ -431,12 +431,12 @@ def copy_progress(source, target, progress, stats=None):
     source, target = Path(source), Path(target)
     if source.is_dir():
         dirs, files = _walk_files(source)
-        target.mkdir(parents=True, exist_ok=True)
+        ensure_dir(target, parents=True, exist_ok=True)
         for relative in dirs:
-            (target / relative).mkdir(parents=True, exist_ok=True)
+            ensure_dir(target / relative, parents=True, exist_ok=True)
         items = [(relative, size, source / relative, target / relative) for relative, size in files]
     else:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir(target.parent, parents=True, exist_ok=True)
         items = [(target.name, source.stat().st_size, source, target)]
     total = sum(size for _, size, _, _ in items)
     done = 0
@@ -540,6 +540,55 @@ def is_link_dir(path):
         return False
     # FILE_ATTRIBUTE_REPARSE_POINT; only junctions/symlinks carry it here.
     return bool(attributes & 0x400)
+
+
+def resolve_path(path):
+    """Resolve links in the existing part of ``path``.
+
+    The non-existent tail is appended unchanged, so the result names
+    the same location without passing through a symlink or junction.
+    Keep in sync with ``tools/fs_utils.py``.
+    """
+    import os
+
+    path = Path(path)
+    tail = []
+    current = path
+    while not current.exists() and not current.is_symlink():
+        if current.parent == current:
+            break
+        tail.append(current.name)
+        current = current.parent
+    resolved = Path(os.path.realpath(current))
+    for name in reversed(tail):
+        resolved = resolved / name
+    return resolved
+
+
+def ensure_dir(path, parents=False, exist_ok=False):
+    """``Path.mkdir`` that works through Windows junctions.
+
+    Creating a directory through a junction path can raise
+    ``FileExistsError`` (WinError 183) even with ``exist_ok=True``
+    and even for names that do not exist, so creation happens below
+    the resolved real path instead. Semantics otherwise match
+    ``mkdir``. Keep in sync with ``tools/fs_utils.py``.
+    """
+    resolved = resolve_path(path)
+    if resolved.is_dir():
+        if exist_ok:
+            return resolved
+        raise FileExistsError(17, "File exists", str(path))
+    try:
+        resolved.mkdir(parents=parents, exist_ok=exist_ok)
+    except FileExistsError:
+        resolved = resolve_path(path)
+        if resolved.is_dir():
+            if exist_ok:
+                return resolved
+            raise
+        resolved.mkdir(parents=parents, exist_ok=exist_ok)
+    return resolved
 
 
 def link_dir(source, destination, runner=None, platform=None):
@@ -693,7 +742,7 @@ def defer_remove(path, logger=None, background=True, trash_root=None):
         return None
     if trash_root is not None:
         trash_root = Path(trash_root)
-        trash_root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(trash_root, parents=True, exist_ok=True)
         trash = trash_root / (path.name + "-" + uuid.uuid4().hex[:8])
     else:
         trash = path.parent / (".atlas-trash-" + path.name + "-" + uuid.uuid4().hex[:8])
