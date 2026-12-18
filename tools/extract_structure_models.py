@@ -20,6 +20,7 @@ from extract_encyclopedia_prefabs import (
 from extract_aurora_models import preview
 from model_bundle_cache import BundleCache, TextureCache
 from game_layout import bundle_dir
+from fs_utils import ensure_dir
 
 
 def facility(path):
@@ -290,8 +291,8 @@ def placeholder_instances(folder, root):
 def extract(a):
     from shapely import box, union_all
 
-    a.output.mkdir(parents=True, exist_ok=True)
-    a.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(a.output, parents=True, exist_ok=True)
+    ensure_dir(a.work, parents=True, exist_ok=True)
     meta = json.loads((a.data / "metadata.json").read_text(encoding="utf-8-sig"))
     catalog_labels = json.loads(
         (a.data / "catalog.json").read_text(encoding="utf-8-sig")
@@ -485,7 +486,7 @@ def extract(a):
     )
     tex.prepare(tex_bundles, textures)
     output_tex = a.output / "textures"
-    output_tex.mkdir(exist_ok=True)
+    ensure_dir(output_tex, exist_ok=True)
     for _, _, appearance in templates.values():
         for material in appearance["materials"]:
             if not material.get("texture_id"):

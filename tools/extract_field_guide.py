@@ -11,6 +11,7 @@ import math
 import re
 from collections import defaultdict
 from pathlib import Path
+from fs_utils import ensure_dir
 
 
 def read_json(path, default):
@@ -441,7 +442,7 @@ def extract(context, code, output, tech_data=None):
             unknown_resources=sum(r["category"] == "unknown" for r in resources),
         ),
     )
-    output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(output.parent, parents=True, exist_ok=True)
     output.write_text(
         json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",

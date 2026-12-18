@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 from addressables_catalog import load as load_catalog
 from asset_export_cache import ExportCache, managed_fingerprint
+from fs_utils import ensure_dir
 
 
 def atlas_dependencies(catalog, atlas="Items"):
@@ -88,7 +89,7 @@ def sprite_index(folder, dumps=None):
 def attach_icons(recipes, exported, output, dumps=None):
     index = sprite_index(exported, dumps)
     destination = output / "crafting-icons"
-    destination.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination, parents=True, exist_ok=True)
     missing = []
     for item in recipes:
         item.pop("icon", None)
@@ -119,7 +120,7 @@ def export_atlas_icons(exported, output, dumps=None):
     """
     index = sprite_index(exported, dumps)
     destination = output / "crafting-icons"
-    destination.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination, parents=True, exist_ok=True)
     result = {}
     for source in index.values():
         if not source.is_file():
@@ -151,7 +152,7 @@ def main():
     names = atlas_dependencies(catalog)
     stages = a.work / "bundles"
     exported = a.work / "sprites"
-    stages.mkdir(parents=True, exist_ok=True)
+    ensure_dir(stages, parents=True, exist_ok=True)
     # An isolated dependency set prevents unrelated same-name sprites being loaded.
     for old in stages.glob("*.bundle"):
         old.unlink()

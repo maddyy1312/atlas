@@ -30,6 +30,7 @@ from game_layout import bundle_dir
 from addressables_catalog import load as load_catalog
 from base_planner_textures import write_bindings, combine_materials, export_textures
 from base_planner_skin import prepare_skin as _prepare_skin
+from fs_utils import ensure_dir, resolve_path
 
 GROUPS = {
     "BasePieces",
@@ -158,8 +159,8 @@ class _ViewStore:
         # Shared files are keyed by in-process batch identity; never reuse
         # a previous run's copies.  Unlinking them leaves hard-linked view
         # folders from that run intact.
-        shutil.rmtree(self.root, ignore_errors=True)
-        self.root.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(resolve_path(self.root), ignore_errors=True)
+        ensure_dir(self.root, parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._views = {}
         self._converted = {}
@@ -250,7 +251,7 @@ class _ViewStore:
                     view = (ordered, files, _source_links(ordered, refs), primary)
                     self._views[key] = view
         ordered, files, links, primary = view
-        folder.mkdir(parents=True, exist_ok=True)
+        ensure_dir(folder, parents=True, exist_ok=True)
         for suffix, shared in files.items():
             _link_or_copy(shared, folder / suffix)
         if primary:
@@ -745,7 +746,7 @@ def _combine(parts, path):
     v = np.concatenate(vertices)
     i = np.concatenate(indices)
     bounds = [*v[:, :3].min(axis=0).tolist(), *v[:, :3].max(axis=0).tolist()]
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(path.parent, parents=True, exist_ok=True)
     payload = (
         b"ATLAS3D1"
         + struct.pack("<II6f", len(v), len(i), *bounds)
@@ -906,10 +907,10 @@ def _extract(args):
     game = args.game
     work = args.work
     output = args.output
-    work.mkdir(parents=True, exist_ok=True)
-    output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(work, parents=True, exist_ok=True)
+    ensure_dir(output, parents=True, exist_ok=True)
     evidence = work / "evidence"
-    evidence.mkdir(exist_ok=True)
+    ensure_dir(evidence, exist_ok=True)
     view_store = _ViewStore(work)
 
     def run(command):
@@ -1047,7 +1048,7 @@ def _extract(args):
             select_current_pda(pda)
 
     resources = work / "resources"
-    resources.mkdir(exist_ok=True)
+    ensure_dir(resources, exist_ok=True)
 
     def asset(mode, kind, names, destination):
         run(
@@ -1659,7 +1660,7 @@ def _extract(args):
             (existing / "crafting-icons.json").read_text(encoding="utf-8-sig")
         )
     icons = output / "base-planner-models/icons"
-    icons.mkdir(parents=True, exist_ok=True)
+    ensure_dir(icons, parents=True, exist_ok=True)
     if not icon_index:
         recipes_file = work / "builder-recipes.json"
         recipes_file.write_text(

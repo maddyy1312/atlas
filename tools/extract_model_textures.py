@@ -8,6 +8,7 @@ Only base colour/alpha is previewed; game-specific animated shaders are not run.
 
 import argparse, hashlib, json, os, shutil, struct, subprocess, sys
 from pathlib import Path
+from fs_utils import ensure_dir
 
 
 def material_bindings(assets, links, surface, model, bykey=None):
@@ -107,8 +108,8 @@ def extract(a):
     from extract_encyclopedia_prefabs import extract as recover, stage_bundle
     from game_layout import bundle_dir
 
-    a.output.mkdir(parents=True, exist_ok=True)
-    a.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(a.output, parents=True, exist_ok=True)
+    ensure_dir(a.work, parents=True, exist_ok=True)
     prefabs = json.loads(
         (a.data / "encyclopedia-prefab-data.json").read_text(encoding="utf-8-sig")
     )["by_tech"]

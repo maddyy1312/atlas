@@ -66,7 +66,7 @@ def safe_tree(root):
 
 
 def activate(stage, target):
-    target.parent.mkdir(parents=True, exist_ok=True)
+    sections.ensure_dir(target.parent, parents=True, exist_ok=True)
     backup = target.parent / ("." + target.name + ".previous-" + uuid.uuid4().hex)
     if target.exists():
         target.replace(backup)
@@ -134,7 +134,7 @@ def delete(root, identity, part="all"):
 
 def deduplicate_textures(folder, pool):
     """Immutable content-addressed PNG hardlinks, with cross-volume copy fallback."""
-    pool.mkdir(parents=True, exist_ok=True)
+    sections.ensure_dir(pool, parents=True, exist_ok=True)
     for image in folder.rglob("*.png"):
         key = hashlib.sha256(image.read_bytes()).hexdigest() + ".png"
         shared = pool / key
@@ -190,7 +190,7 @@ def execute(importer, identity, part="all", action="import"):
         try:
             if data.exists():
                 shutil.rmtree(data)
-            data.mkdir()
+            sections.ensure_dir(data)
             if target.exists():
                 shutil.copytree(target, data, dirs_exist_ok=True)
             if want_mesh:
@@ -231,7 +231,7 @@ def execute(importer, identity, part="all", action="import"):
                     data / "terrain-colours", importer.scratch / "texture-pool"
                 )
             importer.finalising("Preparing saved map files", 0.45)
-            stage.mkdir()
+            sections.ensure_dir(stage)
             for name in (*MAP_FILES, "mesh3d", "terrain-colours"):
                 source = data / name
                 if source.is_dir():

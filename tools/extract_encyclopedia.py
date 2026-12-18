@@ -8,6 +8,7 @@ PDAData's serialized Source file; unrelated same-number textures are rejected.
 
 from pathlib import Path
 import argparse, hashlib, json, re, shutil, xml.etree.ElementTree as ET
+from fs_utils import ensure_dir
 
 
 def jsonc(path):
@@ -103,9 +104,9 @@ def extract(dump, textures, language, output):
             if key in index:
                 raise ValueError("Ambiguous source-qualified encyclopedia texture")
             index[key] = asset.findtext("Name")
-    output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(output, parents=True, exist_ok=True)
     images = output / "encyclopedia-images"
-    images.mkdir(exist_ok=True)
+    ensure_dir(images, exist_ok=True)
     entries = []
     for record in records:
         key = record["id"]

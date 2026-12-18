@@ -14,6 +14,7 @@ import json
 import operator
 import re
 from pathlib import Path
+from fs_utils import ensure_dir
 
 _OPERATORS = {
     ast.Add: operator.add,
@@ -405,7 +406,7 @@ def main():
         if args.built_components
         else None,
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.output.parent, parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(rules, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )

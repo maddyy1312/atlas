@@ -7,6 +7,7 @@ Cache keys describe source bytes/mtime and export format, not Python file edits.
 
 import concurrent.futures, hashlib, json, os, subprocess, xml.etree.ElementTree as ET
 from pathlib import Path
+from fs_utils import ensure_dir, resolve_path
 
 DUMP_TYPES = {
     "GameObject",
@@ -100,7 +101,7 @@ def merge_asset_list(target, extra):
     if not extra_file.is_file():
         return
     if not target_file.is_file():
-        target_file.parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir(target_file.parent, parents=True, exist_ok=True)
         target_file.write_bytes(extra_file.read_bytes())
         return
     document = ET.parse(target_file)
@@ -146,7 +147,7 @@ class BundleCache:
         from extract_encyclopedia_prefabs import stage_bundle
 
         stage = destination.parent / "bundles"
-        stage.mkdir(parents=True, exist_ok=True)
+        ensure_dir(stage, parents=True, exist_ok=True)
         for path in source:
             stage_bundle(path, stage / path.name)
         command = [
@@ -224,11 +225,11 @@ class BundleCache:
         needed = set(names)
         paths = [self.bundles / n for n in sorted(set(universe or names))]
         groups = [g for g in batches(paths) if any(p.name in needed for p in g)]
-        self.root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self.root, parents=True, exist_ok=True)
 
         def export(group):
             folder = self.root / key(group)
-            folder.mkdir(parents=True, exist_ok=True)
+            ensure_dir(folder, parents=True, exist_ok=True)
             marker = folder / "complete.json"
             if not marker.is_file():
                 log = folder / "export.log"
@@ -289,7 +290,7 @@ class BundleCache:
                     for path in produced.rglob("*"):
                         if path.is_file() and path.name != "assets.xml":
                             target = folder / "dump" / path.relative_to(produced)
-                            target.parent.mkdir(parents=True, exist_ok=True)
+                            ensure_dir(target.parent, parents=True, exist_ok=True)
                             if not target.exists():
                                 try:
                                     os.link(path, target)
@@ -301,7 +302,7 @@ class BundleCache:
                     merge_asset_list(folder / "info", produced)
                     import shutil
 
-                    shutil.rmtree(extension, ignore_errors=True)
+                    shutil.rmtree(resolve_path(extension), ignore_errors=True)
                 manifest["dump_types"] = sorted(self.dump_types)
                 marker.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
             state_file = folder / (
@@ -430,7 +431,7 @@ class BundleCache:
                 assets[(row[3], row[0])] = row
             meshes.update(geometry)
             links.update(refs)
-        folder.mkdir(parents=True, exist_ok=True)
+        ensure_dir(folder, parents=True, exist_ok=True)
         primary = next(
             (
                 src
@@ -459,14 +460,14 @@ class TextureCache:
 
     def prepare(self, names, identifiers, workers=2):
         paths = [self.cache.bundles / n for n in sorted(set(names))]
-        self.cache.root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self.cache.root, parents=True, exist_ok=True)
         ids = sorted(set(identifiers))
         if not ids:
             return
 
         def export(group):
             folder = self.cache.root / key(group)
-            folder.mkdir(parents=True, exist_ok=True)
+            ensure_dir(folder, parents=True, exist_ok=True)
             marker = folder / "texture-ids.json"
             done = (
                 set(json.loads(marker.read_text(encoding="utf-8-sig")))

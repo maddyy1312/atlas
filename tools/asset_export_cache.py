@@ -49,6 +49,7 @@ import threading
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from fs_utils import ensure_dir
 
 VERSION = 1
 # Bump when the batch split logic changes: a persisted
@@ -78,7 +79,7 @@ def _unique_dir(parent, prefix, mkdir=None):
     mkdir = mkdir or os.mkdir
     parent = Path(os.path.realpath(parent))
     try:
-        parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir(parent, parents=True, exist_ok=True)
     except FileExistsError:
         if not parent.is_dir():
             raise
@@ -103,7 +104,7 @@ def _unique_dir(parent, prefix, mkdir=None):
         f"{fallback_root}",
         flush=True,
     )
-    fallback_root.mkdir(parents=True)
+    ensure_dir(fallback_root, parents=True)
     candidate = fallback_root / (prefix + uuid.uuid4().hex)
     mkdir(candidate)
     return candidate
@@ -253,15 +254,15 @@ def _materialise(entry, destination, mode="link"):
     """
     entry, destination = Path(entry), Path(destination)
     _remove_destination(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination.parent, parents=True, exist_ok=True)
     files = [
         (relative, stat.st_size)
         for relative, stat in _walk_files(entry)
         if Path(relative).name != MANIFEST
     ]
-    destination.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination, parents=True, exist_ok=True)
     for relative, _ in files:
-        (destination / relative).parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir((destination / relative).parent, parents=True, exist_ok=True)
 
     def place(item):
         relative, size = item
@@ -357,7 +358,7 @@ class ExportCache:
         # Resolve junctions/symlinks: creating cache entries through a
         # Windows junction path can fail with WinError 183 even though
         # reads through it work, so operate on the real target.
-        Path(root).mkdir(parents=True, exist_ok=True)
+        ensure_dir(Path(root), parents=True, exist_ok=True)
         self.root = Path(os.path.realpath(root))
         self.dotnet = str(dotnet)
         self.assetstudio = Path(assetstudio)
@@ -445,7 +446,7 @@ class ExportCache:
         if not persist:
             return
         try:
-            self.root.mkdir(parents=True, exist_ok=True)
+            ensure_dir(self.root, parents=True, exist_ok=True)
             marker = {
                 "split_version": SPLIT_VERSION,
                 "assetstudio": self._assetstudio_fingerprint,
@@ -478,7 +479,7 @@ class ExportCache:
             return
         env = dict(os.environ, DOTNET_ROLL_FORWARD="Major")
         if log is not None:
-            Path(log).parent.mkdir(parents=True, exist_ok=True)
+            ensure_dir(Path(log).parent, parents=True, exist_ok=True)
             with Path(log).open("a", encoding="utf-8") as stream:
                 subprocess.run(
                     command, env=env, stdout=stream, stderr=stream, check=True
@@ -527,7 +528,7 @@ class ExportCache:
         """
         source, destination = Path(source), Path(destination)
         options = [str(o) for o in options]
-        self.root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self.root, parents=True, exist_ok=True)
         key = cache_key(source, options, self.extra)
         spawns_before = self.spawns
         with self._key_lock(key):
@@ -566,7 +567,7 @@ class ExportCache:
         source was identified, which lets a follow-up filtered export (for
         example raw colliders) split its batch the same way.
         """
-        self.root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self.root, parents=True, exist_ok=True)
         if self._batching:
             reason = self._batching_marker()
             if reason is not None:
@@ -744,7 +745,7 @@ class ExportCache:
         try:
             produced = _unique_dir(self.root, ".tmp-")
             bundles = staging / "bundles"
-            bundles.mkdir()
+            ensure_dir(bundles)
             for job in chunk:
                 target = bundles / job["source"].name
                 try:
@@ -959,7 +960,7 @@ def _split_batch(produced, chunk):
                     # only this job's subset.
                     continue
                 target = folder / path.relative_to(exported)
-                target.parent.mkdir(parents=True, exist_ok=True)
+                ensure_dir(target.parent, parents=True, exist_ok=True)
                 try:
                     os.link(path, target)
                 except OSError:

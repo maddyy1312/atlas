@@ -10,6 +10,7 @@ Only local game inputs are read. The output is optional for older Atlas caches.
 from pathlib import Path
 import argparse, hashlib, json, math, os, re, struct
 import xml.etree.ElementTree as ET
+from fs_utils import ensure_dir
 
 
 def pointer(text, field):
@@ -209,7 +210,7 @@ def run(args):
 
     meta = json.loads((args.data / "metadata.json").read_text(encoding="utf-8-sig"))
     targets = {e["id"]: e for e in meta["types"] if selected_path(e["prefab"])}
-    args.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.work, parents=True, exist_ok=True)
     bundles = bundle_dir(args.game)
     used = set()
 
@@ -429,7 +430,7 @@ def run(args):
             brine="Authored transformed BoxCollider bounds. Acidic pools use AcidicBrineDamageTrigger.box; non-acidic pools use the atmosphere volume. Bounds describe triggers/atmospheres, not detailed visible fluid meshes.",
         ),
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.output.parent, parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     report = dict(
         arches=len(arches),

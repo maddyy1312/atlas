@@ -9,6 +9,7 @@ from import_status import status
 import argparse, hashlib, json, re
 from pathlib import Path
 from extract_encyclopedia import jsonc
+from fs_utils import ensure_dir
 
 KINDS = {0: "PDA", 1: "Radio", 2: "Encyclopedia", 3: "Story"}
 
@@ -434,7 +435,7 @@ def extract(dump, pda, language, tech_enum, code, output):
         ),
     )
     status("Writing event entries", 0.95)
-    output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(output, parents=True, exist_ok=True)
     (output / "events.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

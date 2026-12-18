@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import zlib
+from fs_utils import ensure_dir
 
 # Unconsumed batches retained per mesher worker, including the batch being
 # consumed. One batch gave no slack for the large batch-to-batch variance in
@@ -147,8 +148,8 @@ def receive(process, messages):
 
 
 def extract(args):
-    args.work.mkdir(parents=True, exist_ok=True)
-    args.output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.work, parents=True, exist_ok=True)
+    ensure_dir(args.output, parents=True, exist_ok=True)
     children = []
     receivers = []
     generators = []
@@ -335,7 +336,7 @@ def extract(args):
         workers = planned_workers
         for worker in range(workers):
             folder = temporary if workers == 1 else temporary / f"worker-{worker}"
-            folder.mkdir(exist_ok=True)
+            ensure_dir(folder, exist_ok=True)
             command = [
                 args.dotnet,
                 args.helper,

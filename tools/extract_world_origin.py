@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from fs_utils import ensure_dir
 
 
 def extract(scene):
@@ -51,7 +52,7 @@ def main():
     parser.add_argument("--scene", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.output.parent, parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(
             extract(json.loads(args.scene.read_text(encoding="utf-8-sig"))), indent=2

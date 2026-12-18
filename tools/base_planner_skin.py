@@ -29,6 +29,7 @@ def _probe_sha256(path):
             _probe_hash_cache[key] = hit
     return hit
 from extract_encyclopedia_prefabs import _parsed_obj, index, json_file, matrix
+from fs_utils import ensure_dir
 
 
 def prepare_skin(args, folder: Path, root_override, links=None):
@@ -88,7 +89,7 @@ def prepare_skin(args, folder: Path, root_override, links=None):
         ).encode()
     ).hexdigest()
     output = dump.parent / "skin-states" / (signature + ".json")
-    output.parent.mkdir(exist_ok=True)
+    ensure_dir(output.parent, exist_ok=True)
     if not output.is_file():
         with (output.parent / "read.log").open("a", encoding="utf-8") as log:
             subprocess.run(

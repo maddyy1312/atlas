@@ -6,6 +6,7 @@ import argparse, json, re, struct, xml.etree.ElementTree as ET
 from asset_export_cache import ExportCache, managed_fingerprint
 from extract_world import msg
 from game_world import is_below_zero
+from fs_utils import ensure_dir
 
 p = argparse.ArgumentParser()
 p.add_argument("game", type=Path)
@@ -46,7 +47,7 @@ def dump(items):
     for path, folder in items:
         stem = Path(path).stem.lower()
         dst = ROOT / "work" / folder / stem
-        dst.parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir(dst.parent, parents=True, exist_ok=True)
         if (dst / "assets.xml").exists() or (folder, stem) in seen:
             continue
         seen.add((folder, stem))
@@ -114,8 +115,8 @@ roots = [
         )
     )
 ]
-(ROOT / "work/poi-prefabs").mkdir(parents=True, exist_ok=True)
-(ROOT / "work/poi-targets").mkdir(parents=True, exist_ok=True)
+ensure_dir(ROOT / "work/poi-prefabs", parents=True, exist_ok=True)
+ensure_dir(ROOT / "work/poi-targets", parents=True, exist_ok=True)
 dump([(v, "poi-prefabs") for v in roots])
 targets = set()
 for folder in (ROOT / "work/poi-prefabs").iterdir():

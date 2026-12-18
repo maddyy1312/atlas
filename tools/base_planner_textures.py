@@ -16,6 +16,7 @@ import shutil
 import struct
 import threading
 from pathlib import Path
+from fs_utils import ensure_dir
 
 
 def planner_material(material):
@@ -247,7 +248,7 @@ def export_textures(args, output: Path, work: Path, workers=4):
 
     model_root = output / "base-planner-models"
     texture_root = model_root / "textures"
-    texture_root.mkdir(parents=True, exist_ok=True)
+    ensure_dir(texture_root, parents=True, exist_ok=True)
     workers = max(1, workers)
 
     def load_doc(path):

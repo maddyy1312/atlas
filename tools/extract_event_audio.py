@@ -8,6 +8,7 @@ bundled with Atlas. No sound is sent to the audio device during extraction.
 from import_status import status
 import argparse, array, concurrent.futures, ctypes as c, hashlib, json, os, re, shutil, struct, sys, time, uuid, wave
 from pathlib import Path
+from fs_utils import ensure_dir
 
 
 def raw_event(data):
@@ -760,7 +761,7 @@ class AudioCache:
     def __init__(self, root, fingerprint):
         self.root = Path(root)
         self.fingerprint = fingerprint
-        self.root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self.root, parents=True, exist_ok=True)
 
     def _paths(self, event):
         key = hashlib.sha256(
@@ -901,7 +902,7 @@ def main():
             "Audio extraction requires --dump, --events, --output, --work, --binding and --code"
         )
     document = json.loads(a.events.read_text(encoding="utf-8-sig"))
-    a.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(a.work, parents=True, exist_ok=True)
     renderer = Renderer(
         a.game, json.loads(a.binding.read_text(encoding="utf-8-sig"))["header_version"]
     )
@@ -921,8 +922,8 @@ def main():
                 record["code"] = file.read_text(encoding="utf-8-sig")
     events = sorted({t["source_event"] for tracks in refs.values() for t in tracks})
     destination = a.output / "event-audio"
-    destination.mkdir(parents=True, exist_ok=True)
-    a.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination, parents=True, exist_ok=True)
+    ensure_dir(a.work, parents=True, exist_ok=True)
     exported = {}
     unavailable = set()
     completed = 0

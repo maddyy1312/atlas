@@ -818,13 +818,13 @@ def _entry_signature(path):
 def _link_entry(source, destination, copy=False):
     """Hardlink (copy fallback) a file or tree; destination must not exist."""
     if source.is_dir():
-        destination.mkdir(parents=True)
+        sections.ensure_dir(destination, parents=True)
         for item in sorted(source.rglob("*")):
             target = destination / item.relative_to(source)
             if item.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
+                sections.ensure_dir(target, parents=True, exist_ok=True)
             elif item.is_file():
-                target.parent.mkdir(parents=True, exist_ok=True)
+                sections.ensure_dir(target.parent, parents=True, exist_ok=True)
                 if copy:
                     shutil.copy2(item, target)
                 else:
@@ -833,7 +833,7 @@ def _link_entry(source, destination, copy=False):
                     except OSError:
                         shutil.copy2(item, target)
     else:
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(destination.parent, parents=True, exist_ok=True)
         if copy:
             shutil.copy2(source, destination)
         else:
@@ -925,13 +925,13 @@ class Importer:
             )
         if self.output == self.game or self.game in self.output.parents:
             raise ValueError("Generated data must be outside the game directory")
-        self.output.parent.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(self.output.parent, parents=True, exist_ok=True)
         self.scratch = self.output.parent / (
             "map-import-work"
             if getattr(args, "map_profile", None)
             else self.output.name + ".import-work"
         )
-        self.scratch.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(self.scratch, parents=True, exist_ok=True)
         # Background deletion from a previous import may not have
         # finished before that process exited; sweep its trash and
         # any previous-dataset backups now, off the critical path.
@@ -970,9 +970,9 @@ class Importer:
         ):
             shutil.rmtree(self.build)
         marker.write_text(token, encoding="utf-8")
-        self.build.mkdir(exist_ok=True)
+        sections.ensure_dir(self.build, exist_ok=True)
         for name in ["data", "evidence", "work"]:
-            (self.build / name).mkdir(exist_ok=True)
+            sections.ensure_dir(self.build / name, exist_ok=True)
         shutil.copytree(
             APP / "tools",
             self.build / "tools",
@@ -1425,7 +1425,7 @@ class Importer:
             raise ValueError(
                 f"Expected one {name} export in {folder}; found {len(candidates)}"
             )
-        target.parent.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(target.parent, parents=True, exist_ok=True)
         shutil.copy2(candidates[0], target)
 
     def schema(self, events=False, reference=False, types=None):
@@ -1498,7 +1498,7 @@ class Importer:
             + ([",".join(union)] if union else []),
             label="Reading game enum, recipe and story schemas",
         )
-        evidence.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(evidence, parents=True, exist_ok=True)
         marker.write_text(
             json.dumps({"assembly": fingerprint, "types": union}) + "\n",
             encoding="utf-8",
@@ -1913,7 +1913,7 @@ class Importer:
             ]
         staging = cache.parent / (name + ".staging-" + uuid.uuid4().hex)
         try:
-            (staging / "files").mkdir(parents=True)
+            sections.ensure_dir(staging / "files", parents=True)
             for entry in changed:
                 _link_entry(data / entry, staging / "files" / entry)
             (staging / "fingerprint.json").write_text(
@@ -2009,7 +2009,7 @@ class Importer:
             )
             staging = materials.parent / ("terrain-colours-materials.staging-" + uuid.uuid4().hex)
             try:
-                staging.mkdir(parents=True)
+                sections.ensure_dir(staging, parents=True)
                 _link_entry(output, staging / "files")
                 (staging / "fingerprint.json").write_text(
                     json.dumps({"fingerprint": fingerprint}) + "\n", encoding="utf-8"
@@ -2361,7 +2361,7 @@ class Importer:
 
     def icons(self):
         config = self.build / "work/media-tools.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(config.parent, parents=True, exist_ok=True)
         config.write_text(
             json.dumps(
                 dict(
@@ -3195,7 +3195,7 @@ class Importer:
 
             def clone():
                 if not self.output.exists():
-                    ready.mkdir(parents=True)
+                    sections.ensure_dir(ready, parents=True)
                     return {}
                 def retained(count, name):
                     self.check_cancel()
@@ -3453,8 +3453,8 @@ class Importer:
         setup_started = time.monotonic()
         if isolated.exists() or isolated.is_symlink():
             sections.defer_remove(isolated)
-        (isolated / "data").mkdir(parents=True)
-        (isolated / "work").mkdir()
+        sections.ensure_dir(isolated / "data", parents=True)
+        sections.ensure_dir(isolated / "work")
         for name in ("tools", "evidence"):
             source = main / name
             if source.is_dir():
@@ -3464,12 +3464,12 @@ class Importer:
                     ignore=shutil.ignore_patterns("__pycache__"),
                 )
             else:
-                (isolated / name).mkdir()
+                sections.ensure_dir(isolated / name)
         cold = []
         junctions = 0
         for name in self._SHARED_WORK:
             source = main / "work" / name
-            source.mkdir(parents=True, exist_ok=True)
+            sections.ensure_dir(source, parents=True, exist_ok=True)
             try:
                 kind = sections.link_dir(source, isolated / "work" / name)
                 junctions += kind == "junction"
@@ -3483,7 +3483,7 @@ class Importer:
                     ),
                     progress=None,
                 )
-                (isolated / "work" / name).mkdir()
+                sections.ensure_dir(isolated / "work" / name)
         if junctions:
             emit(
                 stage=key,
@@ -3547,8 +3547,8 @@ class Importer:
         for folder in (isolated, proxy_output):
             if folder.exists() or folder.is_symlink():
                 shutil.rmtree(folder, ignore_errors=True)
-        (isolated / "data").mkdir(parents=True)
-        (isolated / "work").mkdir()
+        sections.ensure_dir(isolated / "data", parents=True)
+        sections.ensure_dir(isolated / "work")
         for name in ("tools", "evidence"):
             source = main / name
             if source.is_dir():
@@ -3558,17 +3558,17 @@ class Importer:
                     ignore=shutil.ignore_patterns("__pycache__"),
                 )
             else:
-                (isolated / name).mkdir()
+                sections.ensure_dir(isolated / name)
         for name in self._SHARED_WORK:
             source = main / "work" / name
-            source.mkdir(parents=True, exist_ok=True)
+            sections.ensure_dir(source, parents=True, exist_ok=True)
             try:
                 (isolated / "work" / name).symlink_to(
                     source, target_is_directory=True
                 )
             except OSError:
-                (isolated / "work" / name).mkdir()
-        proxy_output.mkdir(parents=True)
+                sections.ensure_dir(isolated / "work" / name)
+        sections.ensure_dir(proxy_output, parents=True)
         target = self.output / "map-imports" / option["id"]
         proxy_target = proxy_output / "map-imports" / option["id"]
         with self.__dict__.setdefault("_publish_lock", threading.Lock()):
@@ -3582,7 +3582,7 @@ class Importer:
                 # a mesh import rebuilds mesh/colours from the seeds and
                 # needs only the previous profile record (fingerprint
                 # and readiness) in the proxy.
-                proxy_target.mkdir(parents=True)
+                sections.ensure_dir(proxy_target, parents=True)
                 sections.copy_file(
                     target / "profile.json", proxy_target / "profile.json"
                 )
@@ -3628,7 +3628,7 @@ class Importer:
                 self.check_cancel()
                 with self.__dict__.setdefault("_publish_lock", threading.Lock()):
                     map_profiles.safe_tree(target)
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                    sections.ensure_dir(target.parent, parents=True, exist_ok=True)
                     map_profiles.activate(proxy_target, target)
         finally:
             shutil.rmtree(isolated, ignore_errors=True)
@@ -3973,7 +3973,7 @@ class Importer:
             target = self.output / "map-imports" / first["id"]
             stage = self.output.parent / ("map-profile.ready-" + uuid.uuid4().hex)
             try:
-                stage.mkdir()
+                sections.ensure_dir(stage)
                 for name in (*map_profiles.MAP_FILES, "mesh3d", "terrain-colours"):
                     if name == "terrain-colours" and first["id"] not in textured:
                         continue
@@ -4287,7 +4287,7 @@ class Importer:
         width = getattr(self.args, "terrain_resolution", 2048)
         self.resize_world(width)
         snapshot = self.build / "work/terrain-metadata.json"
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        sections.ensure_dir(snapshot.parent, parents=True, exist_ok=True)
         shutil.copy2(self.build / "data/metadata.json", snapshot)
 
         def catalog():
@@ -4468,7 +4468,7 @@ class Importer:
             # seeds their published outputs into the isolated build.
             data = self.build / "data"
             wait_file = self.build / "work/base-planner.join"
-            wait_file.parent.mkdir(parents=True, exist_ok=True)
+            sections.ensure_dir(wait_file.parent, parents=True, exist_ok=True)
             wait_file.unlink(missing_ok=True)
             build = self.build
             log = self.log
@@ -4701,7 +4701,7 @@ class Importer:
     def publish(self, counts, validated=False):
         self.finalising("Copying completed datasets", 0.0)
         ready = self.output.parent / (self.output.name + ".ready-" + uuid.uuid4().hex)
-        ready.mkdir()
+        sections.ensure_dir(ready)
         names = REQUIRED_FILES + [
             "mesh3d",
             "terrain-colours",

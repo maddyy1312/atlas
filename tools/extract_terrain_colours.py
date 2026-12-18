@@ -10,6 +10,7 @@ import argparse, hashlib, io, json, os, re, shutil, struct, subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from game_layout import bundle_dir
+from fs_utils import ensure_dir
 
 
 def lz4_block(data, expected):
@@ -104,10 +105,10 @@ def bundle_members(path):
 
 
 def run(a, inputs, output, options, assembly=True):
-    output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(output, parents=True, exist_ok=True)
     # A directory allows AssetStudio to handle multiple dependencies in one load.
     stage = output.parent / (output.name + "-sources")
-    stage.mkdir(exist_ok=True)
+    ensure_dir(stage, exist_ok=True)
     inputs = set(inputs)
     if any(p.suffix == ".assets" for p in inputs):
         metadata = a.game / "globalgamemanagers.assets"
@@ -155,8 +156,8 @@ def run(a, inputs, output, options, assembly=True):
 
 
 def extract(a):
-    a.output.mkdir(parents=True, exist_ok=True)
-    a.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(a.output, parents=True, exist_ok=True)
+    ensure_dir(a.work, parents=True, exist_ok=True)
     resources = a.game / "resources.assets"
     bundles = bundle_dir(a.game)
     if not resources.is_file():

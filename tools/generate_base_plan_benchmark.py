@@ -9,6 +9,7 @@ also includes solar and thermal generation. No existing plan is overwritten.
 import argparse
 import json
 from pathlib import Path
+from fs_utils import ensure_dir
 
 
 def generate(bases=12, rooms=10):
@@ -89,7 +90,7 @@ def main():
     if args.bases < 1 or args.rooms < 1:
         parser.error("bases and rooms must be positive")
     plan = generate(args.bases, args.rooms)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.output.parent, parents=True, exist_ok=True)
     with args.output.open("x") as stream:
         json.dump(plan, stream, indent=2)
         stream.write("\n")

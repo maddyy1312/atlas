@@ -6,6 +6,7 @@ from collections import Counter
 import json
 from pathlib import Path
 import re
+from fs_utils import ensure_dir
 
 
 def jsonc(path):
@@ -139,7 +140,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     result = extract(args.tech_data, args.enum, args.craft_data, args.language)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(args.output.parent, parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

@@ -11,6 +11,7 @@ import os
 import struct
 import uuid
 from pathlib import Path
+from fs_utils import ensure_dir
 
 LIMIT = 128 * 1024 * 1024
 
@@ -120,7 +121,7 @@ def load(path):
     if cache and fingerprint is not None:
         try:
             target = Path(cache)
-            target.parent.mkdir(parents=True, exist_ok=True)
+            ensure_dir(target.parent, parents=True, exist_ok=True)
             temporary = target.with_name(target.name + "." + uuid.uuid4().hex)
             temporary.write_text(
                 json.dumps({"fingerprint": fingerprint, "catalog": catalog}),

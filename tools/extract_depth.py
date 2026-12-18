@@ -8,6 +8,7 @@ Use --meshes /existing/obj/folder to reuse a previous AssetStudio export.
 from pathlib import Path
 from game_layout import game_root, bundle_dir, find_bundle, dotnet
 import argparse, subprocess, os, json, hashlib, struct, math
+from fs_utils import ensure_dir
 
 p = argparse.ArgumentParser()
 p.add_argument("game", type=Path)
@@ -16,7 +17,7 @@ p.add_argument("--meshes", type=Path)
 p.add_argument("--work", type=Path, default=Path("work/depth-extraction"))
 a = p.parse_args()
 base = Path(__file__).resolve().parents[1]
-a.work.mkdir(parents=True, exist_ok=True)
+ensure_dir(a.work, parents=True, exist_ok=True)
 bundle = find_bundle(a.game, "main-discrete_assets_worldmeshes_")
 meshdir = a.meshes or a.work / "meshes"
 if not a.meshes:

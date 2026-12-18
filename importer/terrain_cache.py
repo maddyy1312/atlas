@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import time
 import uuid
+from data_sections import ensure_dir
 
 VERSION = 1
 
@@ -154,7 +155,7 @@ class TerrainCache:
                     return False
             for name in files:
                 target = self.output / name
-                target.parent.mkdir(parents=True, exist_ok=True)
+                ensure_dir(target.parent, parents=True, exist_ok=True)
                 if target.exists():
                     target.unlink()
                 shutil.copy2(self.entry / name, target)
@@ -174,9 +175,9 @@ class TerrainCache:
     def _store(self):
         if not all((self.output / name).is_file() for name in self.required):
             return
-        self.root.mkdir(parents=True, exist_ok=True)
+        ensure_dir(self.root, parents=True, exist_ok=True)
         temporary = self.root / (self.key + ".ready-" + uuid.uuid4().hex)
-        temporary.mkdir()
+        ensure_dir(temporary)
         try:
             files = {}
             for name in list(
@@ -192,7 +193,7 @@ class TerrainCache:
             ):
                 source = self.output / name
                 target = temporary / name
-                target.parent.mkdir(parents=True, exist_ok=True)
+                ensure_dir(target.parent, parents=True, exist_ok=True)
                 shutil.copy2(source, target)
                 files[name] = dict(bytes=target.stat().st_size, sha256=digest(target))
             (temporary / "cache.json").write_text(

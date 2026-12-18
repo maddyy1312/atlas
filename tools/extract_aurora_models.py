@@ -14,6 +14,7 @@ from extract_aurora_shape import local_matrix
 from extract_model_textures import material_bindings
 from model_bundle_cache import BundleCache, TextureCache
 from game_layout import bundle_dir
+from fs_utils import ensure_dir
 
 EXPLODED = {
     "starship_exploded_exterior",
@@ -315,8 +316,8 @@ def preview(
 
 
 def extract(a):
-    a.output.mkdir(parents=True, exist_ok=True)
-    a.work.mkdir(parents=True, exist_ok=True)
+    ensure_dir(a.output, parents=True, exist_ok=True)
+    ensure_dir(a.work, parents=True, exist_ok=True)
     catalog = json.loads(
         (a.game / "StreamingAssets/aa/catalog.json").read_text(encoding="utf-8-sig")
     )
@@ -338,7 +339,7 @@ def extract(a):
     doc = cache.view(primary, view)
     links = source_links(view, doc)
     textures_folder = a.output / "textures"
-    textures_folder.mkdir(exist_ok=True)
+    ensure_dir(textures_folder, exist_ok=True)
     models = {}
     for state in ["intact", "exploded"]:
         mesh = a.output / (state + ".bin")

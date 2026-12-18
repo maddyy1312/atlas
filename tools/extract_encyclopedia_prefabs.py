@@ -13,6 +13,7 @@ from pathlib import Path
 from addressables_catalog import load as load_catalog
 from extract_encyclopedia_details import component_rows, scalar
 from game_layout import bundle_dir
+from fs_utils import ensure_dir, resolve_path
 
 
 def varint(data, offset):
@@ -809,7 +810,7 @@ def build_model(
             np.add.at(normals, triangles[:, corner], n)
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-10)
         bounds = [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()]
-        output.parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir(output.parent, parents=True, exist_ok=True)
         output.write_bytes(
             b"ATLAS3D1"
             + struct.pack("<II6f", len(points), triangles.size, *bounds)
@@ -837,7 +838,7 @@ def build_model(
     bounds = [min(v[i] for v in vertices) for i in range(3)] + [
         max(v[i] for v in vertices) for i in range(3)
     ]
-    output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(output.parent, parents=True, exist_ok=True)
     with output.open("wb") as f:
         f.write(
             b"ATLAS3D1" + struct.pack("<II6f", len(vertices), len(faces) * 3, *bounds)
@@ -904,8 +905,8 @@ def extract(
     catalog = load_catalog(game / "StreamingAssets/aa/catalog.json")
     dependencies = dependency_index(catalog) if models else None
     bundles = bundle_dir(game)
-    work.mkdir(parents=True, exist_ok=True)
-    output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(work, parents=True, exist_ok=True)
+    ensure_dir(output, parents=True, exist_ok=True)
     # One directory scan serves every TechType instead of a glob per prefab.
     bundle_paths = sorted(bundles.glob("*.bundle"))
     prefab_bundles = {}
@@ -913,7 +914,7 @@ def extract(
         if ".prefab_" in bundle.name:
             prefab_bundles.setdefault(bundle.name.split(".prefab_", 1)[0], bundle)
     cache = work / ("parsed-models" if models else "parsed-prefabs")
-    cache.mkdir(exist_ok=True)
+    ensure_dir(cache, exist_ok=True)
     fingerprint = hashlib.sha256(
         b"encyclopedia-prefab-format-6"
         + enttech.read_bytes()
@@ -925,8 +926,8 @@ def extract(
     ).hexdigest()
     marker = cache / "fingerprint"
     if not marker.is_file() or marker.read_text(encoding="utf-8-sig") != fingerprint:
-        shutil.rmtree(cache)
-        cache.mkdir()
+        shutil.rmtree(resolve_path(cache))
+        ensure_dir(cache)
         marker.write_text(fingerprint, encoding="utf-8")
     batch_cache = None
     dependency_names = {}
@@ -1046,7 +1047,7 @@ def extract(
                 if batch_cache is not None
                 else work / stem
             )
-            folder.mkdir(parents=True, exist_ok=True)
+            ensure_dir(folder, parents=True, exist_ok=True)
             if batch_cache is not None:
                 names = dependency_names.get(record["prefab"], [])
                 links = batch_cache.view(names, folder, record["prefab"])
@@ -1085,7 +1086,7 @@ def extract(
                             json.dumps(appearance, separators=(",", ":")) + "\n",
                             encoding="utf-8",
                         )
-                shutil.rmtree(folder)
+                shutil.rmtree(resolve_path(folder))
                 continue
             old = existing_dump(stem)
             use_old = not models and old is not None
@@ -1169,7 +1170,7 @@ def extract(
                 ):
                     try:
                         stages = folder / "dependencies"
-                        stages.mkdir(exist_ok=True)
+                        ensure_dir(stages, exist_ok=True)
                         for dependency in prefab_dependencies(
                             catalog, record["prefab"], dependencies
                         ):
@@ -1234,7 +1235,7 @@ def extract(
                     )
             if not use_old:
                 shutil.rmtree(
-                    folder
+                    resolve_path(folder)
                 )  # No duplicated raw game exports retained in completed cache.
         data = dict(
             prefab_count=len(records),
@@ -1270,7 +1271,7 @@ def extract(
             )
     if models:
         media = output / "encyclopedia-models"
-        media.mkdir(exist_ok=True)
+        ensure_dir(media, exist_ok=True)
         if tech_types is None:
             wanted = {
                 Path(v["model"]).stem

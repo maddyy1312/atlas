@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import xml.etree.ElementTree as ET
+from fs_utils import ensure_dir
 
 
 def stage_main(game, destination):
@@ -27,7 +28,7 @@ def stage_main(game, destination):
     if len(scenes) != 1:
         raise ValueError("Expected one selected-game Main scene")
     names = prefab_dependencies(catalog, scenes[0], dependency_index(catalog))
-    destination.mkdir(parents=True, exist_ok=True)
+    ensure_dir(destination, parents=True, exist_ok=True)
     for old in destination.glob("*.bundle"):
         if old.name not in names:
             old.unlink()
@@ -541,7 +542,7 @@ def extract_events(dump, pda, language, tech_enum, output):
             key=lambda e: (e["category"], e["title"].casefold(), e["id"]),
         ),
     )
-    output.mkdir(parents=True, exist_ok=True)
+    ensure_dir(output, parents=True, exist_ok=True)
     (output / "events.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

@@ -11,6 +11,7 @@ from game_world import (
     BZ_SMALL_CAVES,
 )
 import struct, json, re, math, collections, hashlib, os, sys, time
+from fs_utils import ensure_dir
 
 GAME = game_root()
 BASE = Path(__file__).resolve().parents[1]
@@ -346,7 +347,7 @@ def _process_file(job):
 
 
 def run():
-    OUT.mkdir(exist_ok=True)
+    ensure_dir(OUT, exist_ok=True)
     enumtech = enum(EVIDENCE / "TechType.cs")
     biometypes = enum(EVIDENCE / "BiomeType.cs")
     lang = jsonc(GAME / "StreamingAssets/SNUnmanagedData/LanguageFiles/English.json")
