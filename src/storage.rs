@@ -121,7 +121,6 @@ impl Settings {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        ui.strong("Import data storage");
         ui.label(
             egui::RichText::new(format!("Current folder: {}", data_dir().display()))
                 .small()
@@ -132,10 +131,13 @@ impl Settings {
                 + crate::ui_polish::button_width(ui, "Default")
                 + ui.spacing().item_spacing.x * 2.0;
             crate::ui_polish::path_field(ui, &mut self.path, reserved, None);
-            if ui
-                .add_enabled(self.picker.is_none(), egui::Button::new("Choose folder…"))
-                .clicked()
-            {
+            let choose = ui.add_enabled(self.picker.is_none(), egui::Button::new("Choose folder…"));
+            if self.picker.is_some() {
+                choose
+                    .clone()
+                    .on_disabled_hover_text("A folder picker is already open.");
+            }
+            if choose.clicked() {
                 self.picker = Some(crate::dialogs::spawn(
                     crate::dialogs::Kind::DataFolder,
                     ui.ctx().clone(),
@@ -159,13 +161,24 @@ impl Settings {
             );
         }
         let changed = Path::new(&self.path) != data_dir();
-        if ui
-            .add_enabled(
-                !busy && changed && self.picker.is_none(),
-                egui::Button::new("Use folder and restart"),
-            )
-            .clicked()
-        {
+        let use_folder = ui.add_enabled(
+            !busy && changed && self.picker.is_none(),
+            egui::Button::new("Use folder and restart"),
+        );
+        if busy {
+            use_folder
+                .clone()
+                .on_disabled_hover_text("Wait for imports and exports to finish.");
+        } else if !changed {
+            use_folder
+                .clone()
+                .on_disabled_hover_text("This is already the current folder.");
+        } else if self.picker.is_some() {
+            use_folder
+                .clone()
+                .on_disabled_hover_text("A folder picker is already open.");
+        }
+        if use_folder.clicked() {
             match save_location(&crate::setup::app_dir(), Path::new(&self.path)) {
                 Ok(()) => {
                     self.error = None;

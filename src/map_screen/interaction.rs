@@ -84,7 +84,7 @@ impl Atlas {
                                             self.center = pin.position;
                                             self.zoom = 5.0;
                                         }
-                                        if ui.button("Remove").clicked() {
+                                        if ui.add(crate::ui_polish::danger_small_button("Remove")).clicked() {
                                             remove = Some(index);
                                         }
                                     });
@@ -106,7 +106,7 @@ impl Atlas {
                                         self.center = self.goto;
                                         self.zoom = 5.0;
                                     }
-                                    if ui.add_enabled(self.goto_marker.is_some(), egui::Button::new("Clear hitmarker")).clicked() { self.goto_marker = None; }
+                                    let clear = ui.add_enabled(self.goto_marker.is_some(), egui::Button::new("Clear hitmarker")); if self.goto_marker.is_none() { clear.on_disabled_hover_text("No hitmarker is set. Use Go first."); } else if clear.clicked() { self.goto_marker = None; }
                                 });
                             },
                         );
@@ -210,8 +210,8 @@ impl Atlas {
                                     ui.checkbox(&mut self.depth_view, "Terrain Depth");
                                     ui.checkbox(&mut self.biome_map, "Biome Map");
                                     let available = self.map_data_root.join("terrain-colours/index.json").is_file();
-                                    ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain Textures"))
-                                        .on_hover_text(if available { "Show the game's ground textures in both maps." } else { "Import Terrain Textures in Import data." });
+                                    let terrain = ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain Textures"));
+                                    if available { terrain.on_hover_text("Show the game's ground textures in both maps."); } else { terrain.on_disabled_hover_text("Import Terrain Textures in Import data."); }
                                     if !self.meta.is_below_zero() { ui.checkbox(&mut self.render_floating_island, "Render floating island"); }
                                     ui.checkbox(&mut self.terrain_lod, "Distance-based terrain LOD")
                                         .on_hover_text("Turn off to load and render every tile at the selected import’s full detail in both maps. This can use substantially more memory and take longer to load.");
@@ -224,9 +224,9 @@ impl Atlas {
                                         .checkbox(&mut self.spawn, "Possible spawn slots")
                                         .changed();
                                     ui.add_enabled_ui(self.spawn, |ui| {
-                                        self.dirty |= ui
-                                            .checkbox(&mut self.all_slots, "All Slots")
-                                            .changed();
+                                        let all_slots = ui.checkbox(&mut self.all_slots, "All Slots");
+                                        if !self.spawn { all_slots.clone().on_disabled_hover_text("Enable Possible spawn slots first."); }
+                                        self.dirty |= all_slots.changed();
                                     });
                                     ui.checkbox(&mut self.grid, "Grid");
                                     if ui
@@ -303,8 +303,8 @@ impl Atlas {
                                 ui.checkbox(&mut self.locators_across_layers, "Player / vehicles across layers");
                                 ui.checkbox(&mut self.save_radiation, "Current radiation radius");
                                 ui.collapsing("Loaded Slots", |ui| {
-                                    crate::ui_polish::search_field(ui, &mut self.loaded_search, "Search loaded objects…");
-                                    let query = self.loaded_search.trim().to_lowercase();
+                                    crate::ui_polish::search_field_secondary(ui, &mut self.loaded_search, "Search loaded objects…");
+                                    let query = crate::ui_polish::normalised_query(&self.loaded_search);
                                     for (category, rows) in &self.loaded_groups {
                                         let rows: BTreeMap<_, _> = rows.iter()
                                             .filter(|(key, (name, _))| loaded_matches(&query, category, key, name))
@@ -316,7 +316,7 @@ impl Atlas {
                                         let mut header = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                                             .show_header(ui, |ui| {
                                                 let mut all = rows.keys().all(|key| self.selected_loaded_types.contains(key));
-                                                let (changed, clicked) = right_check(ui, category, &mut all, color, false);
+                                                let (changed, clicked) = right_check(ui, category, &mut all, color, false, "Click name to expand or collapse; checkbox shows or hides all loaded types in this category");
                                                 toggle = clicked;
                                                 if changed { for key in rows.keys() { if all { self.selected_loaded_types.insert(key.clone()); } else { self.selected_loaded_types.remove(key); } } }
                                             });
@@ -325,7 +325,7 @@ impl Atlas {
                                             for (key, (name,count)) in &rows {
                                                 ui.push_id(key, |ui| {
                                                     let mut checked = self.selected_loaded_types.contains(key);
-                                                    let (changed, clicked) = right_check(ui, &format!("{name} ({count})"), &mut checked, color, false);
+                                                    let (changed, clicked) = right_check(ui, &format!("{name} ({count})"), &mut checked, color, false, "Click name or checkbox to show or hide loaded objects of this type");
                                                     if changed || clicked {
                                                         if clicked && !changed { checked = !checked; }
                                                         if checked { self.selected_loaded_types.insert(key.clone()); } else { self.selected_loaded_types.remove(key); }
@@ -352,7 +352,13 @@ impl Atlas {
                                     self.dirty = true;
                                 }
                                 crate::ui_polish::search_field(ui, &mut self.search, "Search objects…");
-                                let query = self.search.to_lowercase();
+                                let query = crate::ui_polish::normalised_query(&self.search);
+                                let mut expand_all = None;
+                                crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
+                                if expand_all.is_some() {
+                                    self.object_categories_expand = expand_all;
+                                }
+                                let mut matching_types = 0usize;
                                 {
                                         for category in Kind::ALL {
                                             let matching: Vec<_> = self
@@ -371,6 +377,7 @@ impl Atlas {
                                                 })
                                                 .map(|(_, group)| group)
                                                 .collect();
+                                            matching_types += matching.len();
                                             if matching.is_empty() {
                                                 continue;
                                             }
@@ -394,9 +401,11 @@ impl Atlas {
                                             );
                                         }
                                 }
-                                ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots").small().weak());
+                                self.object_categories_expand = None;
+                                ui.weak(format!("{matching_types} matching object types"));
+                                ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots · grouped by category").small().weak());
                                 ui.collapsing("Unfilled possible slots", |ui| {
-                                    ui.add_enabled_ui(self.save.is_some(), |ui| ui.checkbox(&mut self.save_slots, "Show saved slot locations"));
+                                    ui.add_enabled_ui(self.save.is_some(), |ui| { let slots = ui.checkbox(&mut self.save_slots, "Show saved slot locations"); if self.save.is_none() { slots.on_disabled_hover_text("Load a save in Saves first."); } });
                                     if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", save["slots"].as_array().map_or(0, Vec::len))); }
                                 });
                             },
@@ -1137,15 +1146,16 @@ impl Atlas {
                         viewer.request_export(self);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let status = format!("{}{}", self.status, depth_label);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("{}{}", self.status, depth_label))
+                                egui::RichText::new(&status)
                                     .small()
                                     .color(crate::ui_polish::MUTED),
                             )
                             .truncate(),
                         )
-                        .on_hover_text(format!("{}{}", self.status, depth_label));
+                        .on_hover_text(status);
                     });
                 });
                 if !self.terrain_lod

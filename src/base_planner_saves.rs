@@ -34,6 +34,7 @@ struct LoadDraft {
     name: String,
     plan: Plan,
     base: Option<u64>,
+    confirm_replace: bool,
 }
 pub(super) struct Library {
     folder: PathBuf,
@@ -208,6 +209,7 @@ impl Library {
             name,
             plan,
             base: None,
+            confirm_replace: false,
         });
         Ok(())
     }
@@ -231,7 +233,8 @@ impl Library {
 
 /// Draw icons with lines so they work without platform-dependent emoji fonts.
 fn plan_icon(ui: &mut egui::Ui, trash: bool) -> egui::Response {
-    let size = crate::ui_polish::row_height(ui);
+    // At least the 28px icon-button minimum, scaling with text size.
+    let size = crate::ui_polish::row_height(ui).max(28.);
     let response = ui.add_sized([size, size], egui::Button::new(""));
     let c = response.rect.center();
     let stroke = egui::Stroke::new(1.4_f32, ui.visuals().text_color());
@@ -440,7 +443,7 @@ impl Planner {
                                             .add_sized(
                                                 [
                                                     ui.available_width(),
-                                                    crate::ui_polish::row_height(ui),
+                                                    crate::ui_polish::row_height(ui).max(28.),
                                                 ],
                                                 egui::Button::selectable(false, name.clone())
                                                     .right_text("")
@@ -600,10 +603,14 @@ impl Planner {
                 .show(ctx, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut name).char_limit(100));
                     ui.horizontal(|ui| {
-                        apply = ui
-                            .add_enabled(!name.trim().is_empty(), egui::Button::new("Rename"))
-                            .clicked();
                         cancel = ui.button("Cancel").clicked();
+                        let rename =
+                            ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Rename"));
+                        if name.trim().is_empty() {
+                            rename.on_disabled_hover_text("Enter a name first.");
+                        } else {
+                            apply = rename.clicked();
+                        }
                     });
                 });
             if apply {
@@ -632,8 +639,8 @@ impl Planner {
                         path.file_stem().unwrap_or_default().to_string_lossy()
                     ));
                     ui.horizontal(|ui| {
-                        remove = ui.button("Delete").clicked();
                         cancel = ui.button("Cancel").clicked();
+                        remove = ui.add(crate::ui_polish::danger_button("Delete")).clicked();
                     });
                 });
             if remove {
@@ -671,10 +678,14 @@ impl Planner {
                             .char_limit(100),
                     );
                     ui.horizontal(|ui| {
-                        save = ui
-                            .add_enabled(!draft.name.trim().is_empty(), egui::Button::new("Save"))
-                            .clicked();
                         cancel = ui.button("Cancel").clicked();
+                        let save_button = ui
+                            .add_enabled(!draft.name.trim().is_empty(), egui::Button::new("Save"));
+                        if draft.name.trim().is_empty() {
+                            save_button.on_disabled_hover_text("Enter a name first.");
+                        } else {
+                            save = save_button.clicked();
+                        }
                     });
                 });
             if save {
@@ -724,15 +735,38 @@ impl Planner {
                     });
                     ui.weak("Adding places the loaded bases beside the current plan.");
                     ui.weak("Replacing discards unsaved changes to the current plan.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Add to current plan").clicked() {
-                            action = Some(false);
-                        }
-                        if ui.button("Replace current plan").clicked() {
-                            action = Some(true);
-                        }
-                        cancel = ui.button("Cancel").clicked();
-                    });
+                    if draft.confirm_replace {
+                        ui.colored_label(
+                            crate::ui_polish::RED,
+                            "Replace the current plan? Unsaved changes to it are discarded. You can undo with Ctrl/Cmd+Z.",
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                draft.confirm_replace = false;
+                            }
+                            if ui
+                                .add(crate::ui_polish::danger_button("Replace current plan"))
+                                .clicked()
+                            {
+                                action = Some(true);
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            cancel = ui.button("Cancel").clicked();
+                            if ui.button("Add to current plan").clicked() {
+                                action = Some(false);
+                            }
+                            if ui
+                                .add(crate::ui_polish::danger_button(
+                                    "Replace current plan\u{2026}",
+                                ))
+                                .clicked()
+                            {
+                                draft.confirm_replace = true;
+                            }
+                        });
+                    }
                 });
             if let Some(replace) = action {
                 let groups = groups(&draft.plan, &self.data.pieces);

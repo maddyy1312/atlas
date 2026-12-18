@@ -80,23 +80,28 @@ impl Dashboard {
                         reserved,
                         Some("Path to a .atlasplan file"),
                     );
-                    if ui
-                        .add_enabled(
-                            self.picker.is_none(),
-                            egui::Button::new("Choose export path…"),
-                        )
-                        .clicked()
-                    {
+                    let choose = ui.add_enabled(
+                        self.picker.is_none(),
+                        egui::Button::new("Choose export path…"),
+                    );
+                    if self.picker.is_some() {
+                        choose
+                            .clone()
+                            .on_disabled_hover_text("A file picker is already open.");
+                    }
+                    if choose.clicked() {
                         self.picker_save = true;
                         self.picker = Some(crate::dialogs::spawn(
                             crate::dialogs::Kind::SavePlan,
                             ctx.clone(),
                         ));
                     }
-                    if ui
-                        .add_enabled(self.picker.is_none(), egui::Button::new("Open…"))
-                        .clicked()
-                    {
+                    let open = ui.add_enabled(self.picker.is_none(), egui::Button::new("Open…"));
+                    if self.picker.is_some() {
+                        open.clone()
+                            .on_disabled_hover_text("A file picker is already open.");
+                    }
+                    if open.clicked() {
                         self.picker_save = false;
                         self.picker = Some(crate::dialogs::spawn(
                             crate::dialogs::Kind::OpenPlan,
@@ -109,10 +114,14 @@ impl Dashboard {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(pieces > 0, egui::Button::new("Export base .atlasplan"))
-                        .clicked()
-                    {
+                    let export =
+                        ui.add_enabled(pieces > 0, egui::Button::new("Export base .atlasplan"));
+                    if pieces == 0 {
+                        export
+                            .clone()
+                            .on_disabled_hover_text("Add pieces to the base plan first.");
+                    }
+                    if export.clicked() {
                         let mut plan = SharedPlan::empty(self.share_name.trim().into());
                         plan.base = input.map(|i| i.base);
                         self.status = Some(
@@ -141,18 +150,46 @@ impl Dashboard {
                         ],
                     );
                     base_diagram(ui, base);
-                    ui.checkbox(&mut self.replace, "Replace current base plan");
-                    if ui
-                        .button(if self.replace {
-                            "Replace current base plan"
-                        } else {
-                            "Add to current base plan"
-                        })
-                        .clicked()
-                    {
+                    // Mode switch, not a checkbox; replacing is
+                    // destructive and confirms like the other
+                    // Replace current plan paths.
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.replace, false, "Add to current plan");
+                        ui.selectable_value(&mut self.replace, true, "Replace current plan");
+                    });
+                    if self.replace && self.confirm_replace_base {
+                        ui.colored_label(
+                            crate::ui_polish::RED,
+                            "Replace the current base plan with this design? Unsaved changes to it are discarded. You can undo with Ctrl/Cmd+Z in Base Planning.",
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                self.confirm_replace_base = false;
+                            }
+                            if ui
+                                .add(crate::ui_polish::danger_button("Replace current base plan"))
+                                .clicked()
+                            {
+                                self.confirm_replace_base = false;
+                                *action = Some(Action::Base {
+                                    plan: base.clone(),
+                                    replace: true,
+                                });
+                            }
+                        });
+                    } else if self.replace {
+                        if ui
+                            .add(crate::ui_polish::danger_button(
+                                "Replace current base plan…",
+                            ))
+                            .clicked()
+                        {
+                            self.confirm_replace_base = true;
+                        }
+                    } else if ui.button("Add to current base plan").clicked() {
                         *action = Some(Action::Base {
                             plan: base.clone(),
-                            replace: self.replace,
+                            replace: false,
                         });
                     }
                     ui.weak("Base changes remain unsaved until you save them.");

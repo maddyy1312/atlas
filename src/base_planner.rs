@@ -13,10 +13,12 @@ use tracked::Tracked;
 /// Small Remove button sized from its measured text so it can never
 /// wrap ("Remo / ve") beside a truncating name label.
 fn remove_button(ui: &mut egui::Ui) -> bool {
+    // Single-item removal stays instant but red (danger_small_button),
+    // sized from measured text so it never wraps at large text sizes.
     let width = crate::ui_polish::small_button_width(ui, "Remove");
     ui.add_sized(
         [width, crate::ui_polish::row_height(ui)],
-        egui::Button::new(egui::RichText::new("Remove").color(crate::ui_polish::RED)).small(),
+        crate::ui_polish::danger_small_button("Remove"),
     )
     .clicked()
 }
@@ -125,6 +127,8 @@ pub struct Planner {
     dirty: bool,
     invalidated: bool,
     renaming_base: Option<(u64, String)>,
+    confirm_remove_all: bool,
+    catalog_open: BTreeSet<String>,
     library: saves::Library,
     history: edit::History,
     derived: std::cell::RefCell<DerivedCache>,
@@ -181,6 +185,8 @@ impl Planner {
             dirty: false,
             invalidated: false,
             renaming_base: None,
+            confirm_remove_all: false,
+            catalog_open: Default::default(),
             library: saves::Library::new(state_dir.join("base-plans")),
             history: edit::History::default(),
             derived: Default::default(),
@@ -376,13 +382,27 @@ impl Planner {
         });
     }
     fn categories(&mut self, ui: &mut egui::Ui, branch: &Branch, path: &str, interior: bool) {
+        // Open-set model: a catalog search forces groups open without
+        // touching the set, so clearing it restores them exactly.
+        // Groups are closed by default; the catalog itself is the
+        // primary list.
+        let searching = !interior && !crate::ui_polish::normalised_query(&self.search).is_empty();
         for (name, child) in &branch.children {
-            egui::CollapsingHeader::new(name)
-                .id_salt(format!("base/{path}/{name}/{interior}"))
-                .default_open(!self.search.is_empty())
+            let key = format!("base/{path}/{name}/{interior}");
+            let open = searching || self.catalog_open.contains(&key);
+            let header = egui::CollapsingHeader::new(name)
+                .id_salt(&key)
+                .open(Some(open))
                 .show(ui, |ui| {
                     self.categories(ui, child, &format!("{path}/{name}"), interior)
                 });
+            if header.header_response.clicked() && !searching {
+                if open {
+                    self.catalog_open.remove(&key);
+                } else {
+                    self.catalog_open.insert(key);
+                }
+            }
         }
         for &index in &branch.pieces {
             ui.push_id((index, interior), |ui| self.row(ui, index, interior));
@@ -666,20 +686,40 @@ impl Planner {
             ));
         });
         ui.add_space(5.);
-        if ui
-            .add_enabled(
-                !self.plan.placements.is_empty(),
-                egui::Button::new(egui::RichText::new("Remove all").color(crate::ui_polish::RED)),
-            )
-            .clicked()
-        {
-            self.plan.placements.clear();
-            self.plan.attachments.clear();
-            self.plan.disabled_partitions.clear();
-            self.selected_ids.clear();
-            self.selected = None;
-            self.plan.base_names.clear();
-            self.dirty = true;
+        let remove_all = ui.add_enabled(
+            !self.plan.placements.is_empty(),
+            crate::ui_polish::danger_button("Remove all\u{2026}"),
+        );
+        if self.plan.placements.is_empty() {
+            remove_all.on_disabled_hover_text("The plan is already empty.");
+        } else if remove_all.clicked() {
+            self.confirm_remove_all = true;
+        }
+        if self.confirm_remove_all {
+            // Whole-plan destructive action: confirm first. The edit is
+            // still recorded in history, so Ctrl/Cmd+Z undoes it.
+            let pieces = self.plan.placements.len() + self.plan.attachments.len();
+            match crate::ui_polish::confirm_window(
+                ui.ctx(),
+                "Remove all pieces?",
+                &format!(
+                    "Remove all {pieces} pieces from the current plan? You can undo this with Ctrl/Cmd+Z."
+                ),
+                "Remove all",
+            ) {
+                Some(true) => {
+                    self.confirm_remove_all = false;
+                    self.plan.placements.clear();
+                    self.plan.attachments.clear();
+                    self.plan.disabled_partitions.clear();
+                    self.selected_ids.clear();
+                    self.selected = None;
+                    self.plan.base_names.clear();
+                    self.dirty = true;
+                }
+                Some(false) => self.confirm_remove_all = false,
+                None => {}
+            }
         }
         ui.separator();
         let groups = self.base_groups();
@@ -702,7 +742,7 @@ impl Planner {
                 true,
             )
             .show_header(ui, |ui| {
-                let icon = crate::ui_polish::row_height(ui);
+                let icon = crate::ui_polish::row_height(ui).max(28.);
                 let reserved = icon
                     + crate::ui_polish::small_button_width(ui, "Save")
                     + crate::ui_polish::small_button_width(ui, "Remove")
@@ -883,8 +923,14 @@ impl Planner {
             .show(ctx, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut name).char_limit(100));
                 ui.horizontal(|ui| {
-                    save = ui.button("Save").clicked();
                     cancel = ui.button("Cancel").clicked();
+                    let save_button =
+                        ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Save"));
+                    if name.trim().is_empty() {
+                        save_button.on_disabled_hover_text("Enter a name first.");
+                    } else {
+                        save = save_button.clicked();
+                    }
                 });
             });
         if save && !name.trim().is_empty() {
@@ -1861,15 +1907,14 @@ impl Planner {
                 if ui.button("Deselect catalog piece").clicked() {
                     self.selected_piece = None;
                 }
-                if ui
-                    .add_enabled(
-                        !self.selected_ids.is_empty(),
-                        egui::Button::new(
-                            egui::RichText::new("Remove selected").color(crate::ui_polish::RED),
-                        ),
-                    )
-                    .clicked()
-                {
+                let remove_selected = ui.add_enabled(
+                    !self.selected_ids.is_empty(),
+                    crate::ui_polish::danger_button("Remove selected"),
+                );
+                if self.selected_ids.is_empty() {
+                    remove_selected
+                        .on_disabled_hover_text("Select pieces in the plan or list first.");
+                } else if remove_selected.clicked() {
                     self.remove_selected();
                 }
                 import = ui.button("Manage / replace planner data").clicked();
@@ -1884,7 +1929,7 @@ impl Planner {
             crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| {
                 crate::ui_polish::search_field(ui, &mut self.search, "Search base pieces…");
-                let query = self.search.to_lowercase();
+                let query = crate::ui_polish::normalised_query(&self.search);
                 let mut tree = Branch::default();
                 for (i, piece) in self.data.pieces.iter().enumerate() {
                     if Self::catalog_piece_visible(piece)
@@ -1894,6 +1939,37 @@ impl Planner {
                                 .contains(&query))
                     {
                         tree.insert(&piece.category, i);
+                    }
+                }
+                fn count(branch: &Branch) -> usize {
+                    branch.pieces.len()
+                        + branch
+                            .children
+                            .iter()
+                            .map(|(_, child)| count(child))
+                            .sum::<usize>()
+                }
+                ui.weak(format!(
+                    "{} matching pieces · grouped by category",
+                    count(&tree)
+                ));
+                let mut expand_all = None;
+                crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
+                if let Some(open) = expand_all {
+                    fn paths(branch: &Branch, path: &str, out: &mut Vec<String>) {
+                        for (name, child) in &branch.children {
+                            out.push(format!("base/{path}/{name}/false"));
+                            paths(child, &format!("{path}/{name}"), out);
+                        }
+                    }
+                    let mut all = Vec::new();
+                    paths(&tree, "catalog", &mut all);
+                    if open {
+                        self.catalog_open.extend(all);
+                    } else {
+                        for key in all {
+                            self.catalog_open.remove(&key);
+                        }
                     }
                 }
                 self.categories(ui, &tree, "catalog", false);

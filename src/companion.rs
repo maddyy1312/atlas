@@ -105,6 +105,8 @@ pub struct Dashboard {
     replace: bool,
     status: Option<String>,
     base_index: usize,
+    confirm_replace_base: bool,
+    completion_closed: BTreeSet<String>,
 }
 impl Default for Dashboard {
     fn default() -> Self {
@@ -146,6 +148,8 @@ impl Default for Dashboard {
             replace: false,
             status: None,
             base_index: 0,
+            confirm_replace_base: false,
+            completion_closed: Default::default(),
         }
     }
 }
@@ -334,8 +338,8 @@ impl Dashboard {
         }
         ui.horizontal_wrapped(|ui| {
             for (key, name) in [
-                ("supported", "Known methods"),
                 ("", "All"),
+                ("supported", "Known methods"),
                 ("grow", "Growable"),
                 ("regrow", "Regrowing"),
                 ("breeding", "Breeding"),
@@ -357,10 +361,10 @@ impl Dashboard {
                     || r.category == self.resource_filter)
                     && format!("{} {}", r.name, r.rule)
                         .to_lowercase()
-                        .contains(&self.search.to_lowercase())
+                        .contains(&crate::ui_polish::normalised_query(&self.search))
             })
             .collect();
-        ui.weak(format!("{} records", rows.len()));
+        ui.weak(format!("{} matching records", rows.len()));
         crate::ui_polish::central_scroll(ui, "resources-list", |ui| {
             for r in rows {
                 card(ui, |ui| {
@@ -382,7 +386,7 @@ impl Dashboard {
                             if r.category == "unknown" {
                                 MUTED
                             } else {
-                                GREEN
+                                ACCENT
                             },
                         );
                         if ui.small_button("Find on map").clicked() {
@@ -486,7 +490,30 @@ impl Dashboard {
                 }
             }
         }
-        ui.add_enabled_ui(rooms > 0, |ui| {
+        if rooms == 0 {
+            ui.add_enabled(false, egui::Button::new("Add to current plan"))
+                .on_disabled_hover_text("This saved base has no rooms to import.");
+        } else if self.confirm_replace_base {
+            ui.colored_label(
+                crate::ui_polish::RED,
+                "Replace the current base plan with this saved base? Unsaved changes to it are discarded. You can undo with Ctrl/Cmd+Z in Base Planning.",
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    self.confirm_replace_base = false;
+                }
+                if ui
+                    .add(crate::ui_polish::danger_button("Replace current plan"))
+                    .clicked()
+                {
+                    self.confirm_replace_base = false;
+                    *action = Some(Action::Base {
+                        plan: plan.clone(),
+                        replace: true,
+                    });
+                }
+            });
+        } else {
             ui.horizontal(|ui| {
                 if ui.button("Add to current plan").clicked() {
                     *action = Some(Action::Base {
@@ -494,14 +521,16 @@ impl Dashboard {
                         replace: false,
                     });
                 }
-                if ui.button("Replace current plan").clicked() {
-                    *action = Some(Action::Base {
-                        plan: plan.clone(),
-                        replace: true,
-                    });
+                if ui
+                    .add(crate::ui_polish::danger_button(
+                        "Replace current plan\u{2026}",
+                    ))
+                    .clicked()
+                {
+                    self.confirm_replace_base = true;
                 }
             });
-        });
+        }
     }
 }
 fn amount(value: Option<f64>, suffix: &str) -> String {

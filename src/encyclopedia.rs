@@ -248,7 +248,7 @@ impl Encyclopedia {
             });
             return import;
         }
-        let query = self.search.trim().to_lowercase();
+        let query = crate::ui_polish::normalised_query(&self.search);
         let query_changed = query != self.last_query;
         if query_changed {
             if query.is_empty() {
@@ -286,6 +286,15 @@ impl Encyclopedia {
                     |ui| {
                         crate::ui_polish::page_header(ui, "PDA Encyclopedia");
                         crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
+                        ui.weak(format!(
+                            "{} matching entries · grouped by category",
+                            matches
+                                .pda
+                                .iter()
+                                .chain(matches.reference.iter())
+                                .filter(|m| **m)
+                                .count()
+                        ));
                         // A one-frame override updates each header's own persistent state.
                         let mut panel_open = (query_changed && !query.is_empty()).then_some(true);
                         ui.horizontal(|ui| {
@@ -486,7 +495,7 @@ impl Encyclopedia {
                         if let Some(status) = &self.details_status {
                             ui.add_space(crate::ui_polish::SPACE_MD);
                             ui.weak(status);
-                            if ui.small_button("Import encyclopedia details…").clicked() {
+                            if ui.button("Import encyclopedia details…").clicked() {
                                 import = true;
                             }
                         }
@@ -1010,10 +1019,12 @@ fn tree_ui(
             Node::Entry(index) => {
                 let entry = &entries[*index];
                 let label = if let Some(save) = save.filter(|_| !entry.id.starts_with("tech:")) {
+                    // Green means obtained (done) only; missing is muted,
+                    // not red (red is for destructive actions).
                     let color = if crate::saves::contains(save, "encyclopedia", &entry.id) {
                         crate::ui_polish::GREEN
                     } else {
-                        crate::ui_polish::RED
+                        crate::ui_polish::MUTED
                     };
                     RichText::new(&entry.title).color(color)
                 } else {

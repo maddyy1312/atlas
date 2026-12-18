@@ -459,7 +459,7 @@ impl Queue {
                                     let destination =
                                         format!("{}. {}", index + 1, job.destination.display());
                                     let width = (ui.available_width()
-                                        - crate::ui_polish::button_width(ui, "Remove")
+                                        - crate::ui_polish::small_button_width(ui, "Remove")
                                         - ui.spacing().item_spacing.x)
                                         .max(60.0);
                                     crate::ui_polish::truncated_label(
@@ -468,7 +468,10 @@ impl Queue {
                                         egui::RichText::new(&destination),
                                         &destination,
                                     );
-                                    if ui.button("Remove").clicked() {
+                                    if ui
+                                        .add(crate::ui_polish::danger_small_button("Remove"))
+                                        .clicked()
+                                    {
                                         remove = Some(index);
                                     }
                                 });
@@ -486,7 +489,11 @@ impl Queue {
                             }
                         },
                     );
-                    if !self.pending.is_empty() && ui.button("Clear waiting exports").clicked() {
+                    if !self.pending.is_empty()
+                        && ui
+                            .add(crate::ui_polish::danger_button("Clear waiting exports"))
+                            .clicked()
+                    {
                         self.pending.clear();
                     }
                     if !self.history.is_empty() {
@@ -762,6 +769,9 @@ impl Viewer {
                     ui.weak(crate::estimates::range(side * side * 2., seconds));
                     ui.weak("Estimates vary with terrain detail, PNG compression and hardware.");
                     ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
                         if ui
                             .button(
                                 if self.export_queue.active.is_some()
@@ -775,9 +785,6 @@ impl Viewer {
                             .clicked()
                         {
                             start = Some(PathBuf::from(path.as_str()));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
                         }
                     });
                 }

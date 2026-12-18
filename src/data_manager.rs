@@ -301,22 +301,27 @@ impl Manager {
             })
             .min_size(egui::vec2(import_width, crate::ui_polish::row_height(ui))),
         );
-        if button.clicked() {
+        if !missing.is_empty() {
+            button.on_disabled_hover_text("Import the parent entries or world data first.");
+        } else if snapshot.is_none() {
+            button.on_disabled_hover_text("Calculating imported sizes…");
+        } else if self.worker.is_some() {
+            button.on_disabled_hover_text("Wait for the current deletion to finish.");
+        } else if button.clicked() {
             action = Some(Action::Import(key.into()));
         }
-        if !missing.is_empty() {
-            button.on_hover_text("Import the parent entries or world data first.");
-        }
-        if ui
-            .add_enabled(
-                self.worker.is_none() && !self.imports_busy && count > 0,
-                egui::Button::new("Delete…").min_size(egui::vec2(
-                    crate::ui_polish::button_width(ui, "Delete…"),
-                    crate::ui_polish::row_height(ui),
-                )),
-            )
-            .clicked()
-        {
+        let delete = ui.add_enabled(
+            self.worker.is_none() && !self.imports_busy && count > 0,
+            crate::ui_polish::danger_button("Delete…").min_size(egui::vec2(
+                crate::ui_polish::button_width(ui, "Delete…"),
+                crate::ui_polish::row_height(ui),
+            )),
+        );
+        if count == 0 {
+            delete.on_disabled_hover_text("Nothing imported to delete.");
+        } else if self.worker.is_some() || self.imports_busy {
+            delete.on_disabled_hover_text("Wait for the current import or deletion to finish.");
+        } else if delete.clicked() {
             self.confirm = Some((key.into(), label.into()));
         }
         ui.end_row();
@@ -330,13 +335,16 @@ impl Manager {
                 crate::ui_polish::page_header(ui, "Import data");
                 ui.horizontal(|ui| {
                     ui.weak(root.display().to_string());
-                    if ui
-                        .add_enabled(
-                            self.status_receiver.is_none(),
-                            egui::Button::new("Refresh sizes"),
-                        )
-                        .clicked()
-                    {
+                    let refresh = ui.add_enabled(
+                        self.status_receiver.is_none(),
+                        egui::Button::new("Refresh sizes"),
+                    );
+                    if self.status_receiver.is_some() {
+                        refresh
+                            .clone()
+                            .on_disabled_hover_text("Already refreshing…");
+                    }
+                    if refresh.clicked() {
                         self.invalidate();
                         ctx.request_repaint();
                     }
@@ -349,16 +357,21 @@ impl Manager {
                 }
                 if restart {
                     ui.label("Restart Atlas to load changed map data.");
-                    if ui
-                        .add_enabled(
-                            !self.is_busy() && !self.imports_busy,
-                            egui::Button::new("Restart Atlas"),
-                        )
-                        .clicked()
-                    {
+                    let restart_button = ui.add_enabled(
+                        !self.is_busy() && !self.imports_busy,
+                        egui::Button::new("Restart Atlas"),
+                    );
+                    if self.is_busy() || self.imports_busy {
+                        restart_button
+                            .clone()
+                            .on_disabled_hover_text("Wait for imports and deletions to finish.");
+                    }
+                    if restart_button.clicked() {
                         action = Some(Action::Restart);
                     }
                 }
+                let mut sections_open = None;
+                crate::ui_polish::expand_collapse_all(ui, &mut sections_open);
                 crate::ui_polish::central_scroll(ui, "import-data-scroll", |ui| {
                     egui::Grid::new("import-data-all")
                         .num_columns(4)
@@ -382,8 +395,9 @@ impl Manager {
                             group,
                             crate::ui_polish::SECTION_HEIGHT_LG,
                             crate::ui_polish::SECTION_MIN_HEIGHT,
-                            true,
-                            None,
+                            // Primary group open by default, the rest closed.
+                            group == "Map",
+                            sections_open,
                             |ui| {
                                 if group == "Map"
                                     && let Some(request) =
@@ -425,7 +439,7 @@ impl Manager {
    ui.label(format!("Delete {label} ({})?",amount(self.cached_status(root,&key).1)));ui.label("Saved plans, pins and checklists are kept.");
    if affects_map(&key){ui.label("The map will be unavailable until its missing datasets are imported again.");}
    ui.horizontal(|ui|{if ui.button("Cancel").clicked(){self.confirm=None;}
-if ui.add_enabled(!self.imports_busy, egui::Button::new("Delete data")).clicked(){self.confirm=None;action=Some(Action::Delete(key));}});
+let delete=ui.add_enabled(!self.imports_busy, crate::ui_polish::danger_button("Delete data"));if self.imports_busy{delete.on_disabled_hover_text("Wait for the current import to finish.");}else if delete.clicked(){self.confirm=None;action=Some(Action::Delete(key));}});
   });
         }
         if self.worker.is_some() {
@@ -541,11 +555,19 @@ mod tests {
                 assert!(manager.ui(ctx, &root, false).is_none());
             },
         );
+        // Only the primary (Map) group is open by default; the other
+        // group headers and Expand all are visible without a map.
         assert!(
             output
                 .shapes
                 .iter()
-                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Recipes"))
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Crafting"))
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Expand all"))
         );
         manager.confirm = Some(("recipes".into(), "Recipes".into()));
         let _ = ctx.run(Default::default(), |ctx| {

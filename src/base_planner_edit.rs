@@ -109,7 +109,7 @@ impl Planner {
             i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                 egui::Key::Z,
-            )
+            ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
         });
         let undo =
             !redo && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));

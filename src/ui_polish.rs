@@ -36,6 +36,8 @@ pub const CARD_STROKE: Color32 = Color32::from_rgb(30, 64, 77);
 pub const ROW_FILL: Color32 = Color32::from_rgb(14, 37, 53);
 /// Selected row / selectable-label background, shared with the theme's
 /// selection colour so framed rows and plain selectable labels match.
+/// Green (`GREEN`) means done/obtained only; selection is always this
+/// fill (or egui's selectable state), never green or gold.
 pub const SELECTED_FILL: Color32 = Color32::from_rgb(21, 63, 77);
 /// Button/control background at rest, on hover and while active.
 pub const WIDGET_FILL: Color32 = Color32::from_rgb(13, 44, 61);
@@ -286,6 +288,126 @@ pub fn path_field(
     ui.add(edit)
 }
 
+/// Interaction rules shared by every screen:
+///
+/// - Destructive actions use `danger_button` (red) and, when they affect
+///   a whole plan/list or cannot be undone, a `confirm_window` first.
+///   Single-item removal stays instant.
+/// - Dialog buttons: Cancel on the left, the confirming (or destructive)
+///   action on the right.
+/// - Primary actions are normal buttons; small buttons are for in-row
+///   secondary actions only (Expand/Collapse all, row Remove, Find on map).
+/// - Icon-only buttons are at least 28x28 and always carry a tooltip
+///   (`icon_button`); truncated, symbolic and estimate text gets hover
+///   recovery or an inline caveat.
+/// - Disabled controls explain why via `on_disabled_hover_text`.
+/// - Search fields trim the query, offer a clear button and a match
+///   count where the list is countable; Ctrl/Cmd+F focuses the screen's
+///   search, Escape clears it while focused.
+/// - Checkbox = a boolean setting or a done/manual mark; clicking a
+///   row's label selects/inspects, the checkbox toggles. Mode switches
+///   are selectable values, not checkboxes.
+pub fn danger_button(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(RED)).fill(RED.gamma_multiply(0.14))
+}
+
+/// In-row destructive action (the small-button rule above).
+pub fn danger_small_button(text: &str) -> egui::Button<'_> {
+    danger_button(text).small()
+}
+
+/// Icon-only button: minimum 28x28 click target, tooltip required.
+pub fn icon_button(ui: &mut egui::Ui, text: &str, tooltip: &str) -> egui::Response {
+    ui.add_sized([28., 28.], egui::Button::new(text))
+        .on_hover_text(tooltip)
+}
+
+/// Confirmation dialog for whole-plan / irreversible actions.
+/// Cancel is always left, the destructive action right (red).
+/// Returns `Some(true)` to proceed, `Some(false)` on Cancel, the
+/// window close button or Escape, and `None` while undecided.
+/// Enter never confirms: the destructive click must be deliberate.
+pub fn confirm_window(
+    ctx: &egui::Context,
+    title: &str,
+    body: &str,
+    confirm_label: &str,
+) -> Option<bool> {
+    let mut open = true;
+    let mut decision = None;
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.label(body);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    decision = Some(false);
+                }
+                if ui.add(danger_button(confirm_label)).clicked() {
+                    decision = Some(true);
+                }
+            });
+        });
+    if !open || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        decision = Some(false);
+    }
+    decision
+}
+
+/// The one search-query normalisation: trimmed and lowercased, so a
+/// leading space never silently breaks a search.
+pub fn normalised_query(search: &str) -> String {
+    search.trim().to_lowercase()
+}
+
+/// Clear (x) button for a search field; shown only while it has text.
+/// Returns true when the search was cleared.
+pub fn search_clear_button(ui: &mut egui::Ui, search: &mut String) -> bool {
+    if search.is_empty() {
+        return false;
+    }
+    let cleared = icon_button(ui, "\u{00d7}", "Clear search").clicked();
+    if cleared {
+        search.clear();
+    }
+    cleared
+}
+
+/// Ctrl/Cmd+F focuses this search field; Escape clears it while focused.
+/// Call with the field's response. The first search field on a screen
+/// wins Ctrl/Cmd+F (the key is consumed), so register the primary
+/// search first.
+pub fn search_keyboard(ctx: &egui::Context, search: &mut String, response: &egui::Response) {
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        response.request_focus();
+    }
+    // TextEdit surrenders focus on Escape before this runs, so accept
+    // lost_focus on the same frame as well as has_focus.
+    if (response.has_focus() || response.lost_focus())
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        search.clear();
+    }
+}
+
+/// Expand all / Collapse all row for screens with three or more groups.
+/// Sets `open` to `Some(true/false)` for one frame; the caller passes it
+/// to its sections and resets it to `None` afterwards so individual
+/// headers stay user-controlled.
+pub fn expand_collapse_all(ui: &mut egui::Ui, open: &mut Option<bool>) {
+    ui.horizontal(|ui| {
+        if ui.small_button("Expand all").clicked() {
+            *open = Some(true);
+        }
+        if ui.small_button("Collapse all").clicked() {
+            *open = Some(false);
+        }
+    });
+}
+
 // ------------------------------------------------------------------ card
 fn card_frame<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
@@ -360,14 +482,63 @@ pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
 }
 
 // ------------------------------------------------------------ search field
-/// The one search field: full width of its column, hint in `MUTED`.
-/// Callers pass the hint text unchanged ("Search X…").
+/// The one search field: full width of its column (less the reserved
+/// clear-button slot, so the field never shifts when text appears),
+/// hint in `MUTED`. Callers pass the hint text unchanged ("Search X…").
+///
+/// This is a screen's primary search: it subsumes the interaction
+/// rules — a clear (x) button while it has text, Ctrl/Cmd+F to focus
+/// and Escape to clear while focused (`search_keyboard`). Match counts
+/// stay at the call site, which owns the countable list, and queries
+/// are matched through `normalised_query` (trimmed, lowercased).
 pub fn search_field(ui: &mut egui::Ui, query: &mut String, hint: &str) -> egui::Response {
-    ui.add(
-        egui::TextEdit::singleline(query)
-            .hint_text(RichText::new(hint).color(MUTED))
-            .desired_width(ui.available_width()),
-    )
+    search_field_impl(ui, query, hint, true, true)
+}
+
+/// A secondary search on a screen that already has a primary one:
+/// clear button and Escape-to-clear, but no Ctrl/Cmd+F, so the
+/// shortcut always lands on the primary search.
+pub fn search_field_secondary(ui: &mut egui::Ui, query: &mut String, hint: &str) -> egui::Response {
+    search_field_impl(ui, query, hint, false, true)
+}
+
+/// A search inside a popup, where Escape belongs to the popup itself:
+/// clear button only, no keyboard handling.
+pub fn search_field_clear_only(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    hint: &str,
+) -> egui::Response {
+    search_field_impl(ui, query, hint, false, false)
+}
+
+fn search_field_impl(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    hint: &str,
+    focus_shortcut: bool,
+    escape_clears: bool,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let response = ui.add(
+            egui::TextEdit::singleline(query)
+                .hint_text(RichText::new(hint).color(MUTED))
+                .desired_width((ui.available_width() - 36.).max(80.)),
+        );
+        if focus_shortcut {
+            search_keyboard(ui.ctx(), query, &response);
+        } else if escape_clears
+            && (response.has_focus() || response.lost_focus())
+            && ui
+                .ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            query.clear();
+        }
+        search_clear_button(ui, query);
+        response
+    })
+    .inner
 }
 
 // ------------------------------------------------------- empty/loading/error
@@ -1676,5 +1847,107 @@ mod tests {
             })
             .unwrap();
         assert!(row.x < READING_MAX_WIDTH, "row escaped reading cap");
+    }
+
+    #[test]
+    fn confirm_window_cancel_left_destructive_right() {
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 400.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert_eq!(
+                        confirm_window(ctx, "Remove all?", "Body", "Remove all"),
+                        None
+                    );
+                },
+            ));
+        }
+        let output = output.unwrap();
+        let x_of = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} not rendered"))
+        };
+        assert!(x_of("Cancel") < x_of("Remove all"));
+    }
+
+    #[test]
+    fn search_helpers_trim_clear_and_expand() {
+        assert_eq!(normalised_query("  Titanium "), "titanium");
+        let ctx = egui::Context::default();
+        let mut search = "titanium".to_owned();
+        let mut open = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 200.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // Not clicked: text stays.
+                    assert!(!search_clear_button(ui, &mut search));
+                    expand_collapse_all(ui, &mut open);
+                });
+            },
+        );
+        assert_eq!(search, "titanium");
+        assert_eq!(open, None);
+    }
+
+    #[test]
+    fn search_keyboard_focuses_on_command_f_and_escape_clears() {
+        let ctx = egui::Context::default();
+        let mut search = "titanium".to_owned();
+        let key = |key, modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        let render = |events, search: &mut String| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let response = ui.add(egui::TextEdit::singleline(search));
+                        search_keyboard(ctx, search, &response);
+                    });
+                },
+            )
+        };
+        render(vec![], &mut search);
+        render(key(egui::Key::F, egui::Modifiers::COMMAND), &mut search);
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "Ctrl/Cmd+F did not focus search"
+        );
+        render(key(egui::Key::Escape, egui::Modifiers::NONE), &mut search);
+        assert_eq!(search, "");
     }
 }

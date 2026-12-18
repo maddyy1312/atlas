@@ -149,6 +149,8 @@ pub(crate) struct Atlas {
     pub(crate) global_slot_counts: BTreeMap<(u32, u32), usize>,
     pub(crate) selected: BTreeSet<usize>,
     pub(crate) search: String,
+    pub(crate) object_category_saved_open: BTreeMap<String, bool>,
+    pub(crate) object_categories_expand: Option<bool>,
     pub(crate) filters: filters::TypeFilters,
     pub(crate) left_open: bool,
     pub(crate) right_open: bool,
@@ -309,12 +311,17 @@ pub(crate) struct ObjectRow {
     pub(crate) placed: usize,
     pub(crate) slots: usize,
 }
+/// Dual-action row, kept deliberately: clicking the label
+/// selects/inspects (or expands a category), the checkbox on the
+/// right toggles visibility. `hint` says so in both tooltips, and the
+/// full label is always in the hover text for truncated rows.
 pub(crate) fn right_check(
     ui: &mut egui::Ui,
     label: &str,
     checked: &mut bool,
     color: Color32,
     inspected: bool,
+    hint: &str,
 ) -> (bool, bool) {
     ui.horizontal(|ui| {
         let height = crate::ui_polish::row_height(ui);
@@ -335,8 +342,10 @@ pub(crate) fn right_check(
                 color
             },
         );
-        label_response.clone().on_hover_text(label);
-        let checkbox = ui.checkbox(checked, "");
+        label_response
+            .clone()
+            .on_hover_text(format!("{label}\n{hint}"));
+        let checkbox = ui.checkbox(checked, "").on_hover_text(hint);
         #[cfg(test)]
         if ui.clip_rect().y_range().contains(checkbox.rect.center().y) {
             assert!(
@@ -606,6 +615,8 @@ impl Atlas {
             global_slot_counts: slot_counts,
             selected: BTreeSet::new(),
             search: String::new(),
+            object_category_saved_open: Default::default(),
+            object_categories_expand: None,
             filters: filters::TypeFilters::load(),
             left_open: true,
             right_open: true,
@@ -1079,6 +1090,7 @@ impl Atlas {
             &mut enabled,
             crate::ui_polish::MUTED,
             self.inspect_entity.is_some_and(|i| row.ids.contains(&i)),
+            "Click name to inspect; checkbox shows or hides on the map",
         );
         if clicked || changed {
             self.inspect_entity = row.ids.first().copied();
@@ -1110,11 +1122,27 @@ impl Atlas {
             return;
         }
         let mut selected = ids.iter().all(|i| self.selected.contains(i));
-        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             ui.make_persistent_id((scope, category)),
             open,
         );
+        if scope == "objects" {
+            // Search force-opens matching categories and restores the
+            // pre-search state when cleared; Expand/Collapse all sets
+            // every category for one frame.
+            let key = category.label().to_owned();
+            if let Some(expand) = self.object_categories_expand {
+                state.set_open(expand);
+            } else if !crate::ui_polish::normalised_query(&self.search).is_empty() {
+                self.object_category_saved_open
+                    .entry(key)
+                    .or_insert_with(|| state.is_open());
+                state.set_open(true);
+            } else if let Some(previous) = self.object_category_saved_open.remove(&key) {
+                state.set_open(previous);
+            }
+        }
 
         let mut clicked = false;
         let mut header = state.show_header(ui, |ui| {
@@ -1124,6 +1152,7 @@ impl Atlas {
                 &mut selected,
                 kind_color(category),
                 false,
+                "Click name to expand or collapse; checkbox shows or hides the whole category",
             );
             clicked = result.1;
             if result.0 {

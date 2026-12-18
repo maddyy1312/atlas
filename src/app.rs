@@ -642,65 +642,169 @@ impl DistributionApp {
             crate::ui_polish::sidebar_scroll(ui, "settings-scroll", |ui| {
             ui.set_max_width(ui.available_width().min(crate::ui_polish::READING_MAX_WIDTH));
             crate::ui_polish::page_header(ui, "Settings");
-            crate::ui_polish::resizable_section_state(
-                ui, "settings-mcp", "AI control (MCP)", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui| {
-                let mut changed = ui.checkbox(&mut self.ai_control.enabled, "Enable local AI control").changed();
-                changed |= ui.add_enabled(self.ai_control.enabled, egui::Checkbox::new(&mut self.ai_control.allow_changes, "Allow changes to plans, markers, settings and imports")).changed();
-                if changed { self.ai_control.save(); }
-                ui.label(&self.ai_control_status);
-                ui.weak("MCP connects to this window only. Start the MCP client with the Atlas executable and --mcp. Disabling AI control disconnects clients.");
-                if ui.button("Copy MCP client configuration").clicked()
-                    && let Ok(exe) = std::env::current_exe() {
-                        ui.ctx().copy_text(serde_json::json!({"mcpServers":{"atlas":{"command":exe,"args":["--mcp"],"env":{"ATLAS_HOME":setup::app_dir()}}}}).to_string());
-                    }
-                },
-            );
-            ui.add_space(crate::ui_polish::SPACE_MD);
-            restart = self.storage.ui(ui, busy);
-            ui.add_space(crate::ui_polish::SPACE_LG);
-            ui.strong("Appearance");
-            crate::ui_polish::slider(
-                ui,
-                egui::Slider::new(&mut self.marker_scale, 0.5..=3.0)
-                    .text("Map marker size")
-                    .suffix("×"),
-                "Map marker size",
-                "3.00×",
-            );
-            if crate::ui_polish::slider(
-                ui,
-                egui::Slider::new(&mut self.text_size, 14.0..=26.0)
-                    .step_by(1.0)
-                    .text("Text size"),
-                "Text size",
-                "26",
-            )
-            .changed()
-            {
-                apply_atlas_theme(ctx, self.text_size);
-            }
-            ui.add_space(crate::ui_polish::SPACE_LG);
-            ui.strong("Object information");
-            ui.checkbox(&mut self.display.tech_name, "Show TechType Name");
-            ui.checkbox(&mut self.display.tech_id, "Show TechType ID");
-            ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
-            ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
-            ui.add_space(crate::ui_polish::SPACE_LG);
-            crate::ui_polish::resizable_section_state(
-                ui, "settings-about", "About and licenses", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, false, None, |ui| {
-                ui.label("Atlas — MIT License. Third-party software retains its own licenses.");
-                ui.label("Unofficial software, not affiliated with Unknown Worlds Entertainment. No game content is bundled.");
-                ui.label("See LICENSE and THIRD-PARTY in the application resources.");
-                },
-            );
-            crate::ui_polish::resizable_section_state(
-                ui, "settings-unfinished", "Unfinished", crate::ui_polish::SECTION_HEIGHT_SM, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
-                    ui.label("Base Planning: large-room partitions are currently disabled.");
-                    if game_profile::active() == game_profile::Game::Subnautica { ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
-                    ui.checkbox(&mut self.unfinished.object_renders, "Object Renders"); }
-                    ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
-                },
-            );
+                // Every group is the same style of section. Appearance
+                // (the primary group) is open by default, the rest
+                // closed; Expand/Collapse all overrides for one frame.
+                let mut sections_open = None;
+                crate::ui_polish::expand_collapse_all(ui, &mut sections_open);
+                ui.add_space(crate::ui_polish::SPACE_LG);
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-mcp",
+                    "AI control (MCP)",
+                    crate::ui_polish::SECTION_HEIGHT_SM,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    false,
+                    sections_open,
+                    |ui| {
+                        let mut changed = ui
+                            .checkbox(&mut self.ai_control.enabled, "Enable local AI control")
+                            .changed();
+                        let allow = ui.add_enabled(
+                            self.ai_control.enabled,
+                            egui::Checkbox::new(
+                                &mut self.ai_control.allow_changes,
+                                "Allow changes to plans, markers, settings and imports",
+                            ),
+                        );
+                        if !self.ai_control.enabled {
+                            allow
+                                .clone()
+                                .on_disabled_hover_text("Enable local AI control first.");
+                        }
+                        changed |= allow.changed();
+                        if changed {
+                            self.ai_control.save();
+                        }
+                        ui.label(&self.ai_control_status);
+                        ui.weak("MCP connects to this window only. Start the MCP client with the Atlas executable and --mcp. Disabling AI control disconnects clients.");
+                        if ui.button("Copy MCP client configuration").clicked()
+                            && let Ok(exe) = std::env::current_exe()
+                        {
+                            ui.ctx().copy_text(serde_json::json!({"mcpServers":{"atlas":{"command":exe,"args":["--mcp"],"env":{"ATLAS_HOME":setup::app_dir()}}}}).to_string());
+                        }
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-storage",
+                    "Import data storage",
+                    crate::ui_polish::SECTION_HEIGHT_MD,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    false,
+                    sections_open,
+                    |ui| {
+                        restart = self.storage.ui(ui, busy);
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-appearance",
+                    "Appearance",
+                    crate::ui_polish::SECTION_HEIGHT_SM,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    true,
+                    sections_open,
+                    |ui| {
+                        crate::ui_polish::slider(
+                            ui,
+                            egui::Slider::new(&mut self.marker_scale, 0.5..=3.0)
+                                .text("Map marker size")
+                                .suffix("×"),
+                            "Map marker size",
+                            "3.00×",
+                        );
+                        if crate::ui_polish::slider(
+                            ui,
+                            egui::Slider::new(&mut self.text_size, 14.0..=26.0)
+                                .step_by(1.0)
+                                .text("Text size"),
+                            "Text size",
+                            "26",
+                        )
+                        .changed()
+                        {
+                            apply_atlas_theme(ctx, self.text_size);
+                        }
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-object-info",
+                    "Object information",
+                    crate::ui_polish::SECTION_HEIGHT_SM,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    false,
+                    sections_open,
+                    |ui| {
+                        ui.checkbox(&mut self.display.tech_name, "Show TechType Name");
+                        ui.checkbox(&mut self.display.tech_id, "Show TechType ID");
+                        ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
+                        ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-keybinds",
+                    "Keybinds",
+                    crate::ui_polish::SECTION_HEIGHT_MD,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    false,
+                    sections_open,
+                    |ui| {
+                        for (keys, action) in [
+                            ("Ctrl/Cmd+F", "Focus search on screens that have one"),
+                            ("Escape", "Clear the focused search; cancel a confirmation dialog; cancel the current Base Planning tool"),
+                            ("Ctrl/Cmd+1 to 9", "Switch to that tab, left to right"),
+                            ("Ctrl/Cmd+Tab / Ctrl/Cmd+Shift+Tab", "Next / previous tab"),
+                            ("Ctrl/Cmd+Z", "Undo (Base Planning)"),
+                            ("Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z", "Redo (Base Planning)"),
+                            ("Ctrl/Cmd+C / X / V", "Copy / cut / paste selected components (Base Planning)"),
+                            ("Delete or Backspace", "Remove selected components (Base Planning)"),
+                            ("Up / Down arrows", "Change base level (Base Planning)"),
+                            ("R", "Rotate the placement (Base Planning)"),
+                            ("W A S D, Space, C", "Move the camera (3D Map)"),
+                        ] {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(keys).monospace().strong());
+                                ui.label(action);
+                            });
+                        }
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-unfinished",
+                    "Unfinished",
+                    crate::ui_polish::SECTION_HEIGHT_SM,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    false,
+                    sections_open,
+                    |ui| {
+                        ui.label("Base Planning: large-room partitions are currently disabled.");
+                        if game_profile::active() == game_profile::Game::Subnautica {
+                            ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
+                            ui.checkbox(&mut self.unfinished.object_renders, "Object Renders");
+                        }
+                        ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
+                    },
+                );
+                crate::ui_polish::resizable_section_state(
+                    ui,
+                    "settings-about",
+                    "About",
+                    crate::ui_polish::SECTION_HEIGHT_SM,
+                    crate::ui_polish::SECTION_MIN_HEIGHT,
+                    false,
+                    sections_open,
+                    |ui| {
+                        crate::ui_polish::card(ui, |ui| {
+                            ui.strong(format!("Atlas {}", env!("CARGO_PKG_VERSION")));
+                            ui.label("MIT Licence. Third-party software retains its own licences; see LICENSE and THIRD-PARTY in the application resources.");
+                            ui.label("Unofficial software, not affiliated with Unknown Worlds Entertainment. No game content is bundled.");
+                        });
+                    },
+                );
             });
         });
         if restart {
@@ -708,17 +812,74 @@ impl DistributionApp {
         }
     }
 
+    fn go_to_screen(&mut self, screen: AppScreen) {
+        self.screen = screen;
+        self.show_setup = false;
+        if self.screen != AppScreen::Map
+            && let Some(atlas) = &mut self.atlas
+        {
+            atlas.placing_site = false;
+        }
+    }
     pub(crate) fn navigation_tab(&mut self, ui: &mut egui::Ui, screen: AppScreen, name: &str) {
         if ui
             .selectable_value(&mut self.screen, screen, name)
             .clicked()
         {
-            self.show_setup = false;
-            if self.screen != AppScreen::Map
-                && let Some(atlas) = &mut self.atlas
-            {
-                atlas.placing_site = false;
+            let screen = self.screen;
+            self.go_to_screen(screen);
+        }
+    }
+    /// Ctrl/Cmd+1..9 jumps to a tab left to right; Ctrl/Cmd+Tab and
+    /// Ctrl/Cmd+Shift+Tab cycle. Listed in Settings > Keybinds.
+    fn tab_keyboard(&mut self, ctx: &egui::Context) {
+        let mut screens: Vec<AppScreen> =
+            primary_tabs(game_profile::active(), self.unfinished.map_3d)
+                .map(|(screen, _)| screen)
+                .collect();
+        screens.push(AppScreen::GameData);
+        if game_profile::active() == game_profile::Game::Subnautica {
+            screens.push(AppScreen::Saves);
+        }
+        screens.push(AppScreen::Settings);
+        let digits = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+            egui::Key::Num8,
+            egui::Key::Num9,
+        ];
+        for (index, key) in digits.into_iter().enumerate() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                if let Some(screen) = screens.get(index) {
+                    self.go_to_screen(*screen);
+                }
+                return;
             }
+        }
+        let backwards = ctx.input_mut(|i| {
+            i.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Tab,
+            )
+        });
+        let forwards = !backwards
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab));
+        if backwards || forwards {
+            let current = screens
+                .iter()
+                .position(|screen| *screen == self.screen)
+                .unwrap_or(0);
+            let next = if forwards {
+                (current + 1) % screens.len()
+            } else {
+                (current + screens.len() - 1) % screens.len()
+            };
+            self.go_to_screen(screens[next]);
         }
     }
     pub(crate) fn tabs(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
@@ -750,6 +911,7 @@ impl DistributionApp {
             self.switch_game(ctx, selected_game, gl);
         }
         let previous = self.screen;
+        self.tab_keyboard(ctx);
         egui::TopBottomPanel::top("application_tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -116,8 +116,20 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
             egui::ComboBox::from_id_salt("map_import_global_part").selected_text(match part.as_str() { "mesh" => "Mesh", "textures" => "Textures", _ => "Mesh + Textures" }).show_ui(ui, |ui| {
                 for (value, label) in [("all", "Mesh + Textures"), ("mesh", "Mesh"), ("textures", "Textures")] { ui.selectable_value(&mut part, value.into(), label); }
             });
-            for (action, label) in [("import", "Import all missing"), ("reimport", "Reimport all"), ("delete", "Delete all")] {
-                if ui.add_enabled(!busy && (core_ready || action == "delete"), egui::Button::new(label)).clicked() { request = Some(Request { background: background && action != "delete", id: "all".into(), part: part.clone(), action: action.into() }); }
+            for (action, label) in [("import", "Import all missing"), ("reimport", "Reimport all"), ("delete", "Delete all\u{2026}")] {
+                let button = if action == "delete" {
+                    crate::ui_polish::danger_button(label)
+                } else {
+                    egui::Button::new(label)
+                };
+                let response = ui.add_enabled(!busy && (core_ready || action == "delete"), button);
+                if busy {
+                    response.on_disabled_hover_text("Wait for the current import to finish.");
+                } else if !core_ready && action != "delete" {
+                    response.on_disabled_hover_text("Import the core map data first.");
+                } else if response.clicked() {
+                    request = Some(Request { background: background && action != "delete", id: "all".into(), part: part.clone(), action: action.into() });
+                }
             }
         });
         ui.ctx().data_mut(|data| data.insert_temp(part_id, part));
@@ -131,8 +143,22 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
                         ui.vertical(|ui| {
                             ui.label(if ready { "Imported" } else { "Not imported" });
                             ui.horizontal(|ui| {
-                                if ui.add_enabled(!busy && enabled, egui::Button::new(if ready { "Reimport" } else { "Import" })).clicked() { request = Some(Request { background, id: status.id.clone(), part: part.into(), action: if ready { "reimport" } else { "import" }.into() }); }
-                                if ui.add_enabled(!busy && ready, egui::Button::new("Delete")).clicked() { request = Some(Request { background: false, id: status.id.clone(), part: part.into(), action: "delete".into() }); }
+                                let import = ui.add_enabled(!busy && enabled, egui::Button::new(if ready { "Reimport" } else { "Import" }));
+                                if busy {
+                                    import.on_disabled_hover_text("Wait for the current import to finish.");
+                                } else if !enabled {
+                                    import.on_disabled_hover_text(if part == "textures" { "Import the core map data and this mesh first." } else { "Import the core map data first." });
+                                } else if import.clicked() {
+                                    request = Some(Request { background, id: status.id.clone(), part: part.into(), action: if ready { "reimport" } else { "import" }.into() });
+                                }
+                                let delete = ui.add_enabled(!busy && ready, crate::ui_polish::danger_button("Delete\u{2026}"));
+                                if busy {
+                                    delete.on_disabled_hover_text("Wait for the current import to finish.");
+                                } else if !ready {
+                                    delete.on_disabled_hover_text("Nothing imported to delete.");
+                                } else if delete.clicked() {
+                                    request = Some(Request { background: false, id: status.id.clone(), part: part.into(), action: "delete".into() });
+                                }
                             });
                         });
                     }

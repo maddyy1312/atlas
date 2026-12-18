@@ -229,6 +229,7 @@ fn fuel_required(load: f64, hours: f64, energy: f64) -> Option<f64> {
 #[derive(Default)]
 pub struct Tools {
     search: String,
+    available_first: bool,
     selected: String,
     fuel_kind: String,
     fuel: String,
@@ -370,10 +371,15 @@ impl Tools {
             .into_iter()
             .collect();
         all.sort_by_key(|t| data.name(t).to_lowercase());
+        if self.available_first {
+            // Stable: available blueprints first, A-Z within each group.
+            all.sort_by_key(|t| !data.known(save, t));
+        }
         let unlocked = all.iter().filter(|t| data.known(save, t)).count();
         ui.horizontal_wrapped(|ui| {
             crate::ui_polish::metric_card(ui, "Blueprints", &all.len().to_string(), ACCENT);
-            crate::ui_polish::metric_card(ui, "Available", &unlocked.to_string(), GREEN);
+            // Available is not done: accent, not green.
+            crate::ui_polish::metric_card(ui, "Available", &unlocked.to_string(), ACCENT);
             if save.is_none() {
                 ui.weak("Load a save for your unlock progress");
             }
@@ -387,13 +393,33 @@ impl Tools {
                 |ui| {
                     crate::ui_polish::search_field(ui, &mut self.search, "Search blueprints…");
                     ui.add_space(6.);
-                    let query = self.search.trim().to_lowercase();
+                    ui.horizontal(|ui| {
+                        ui.label("Sort");
+                        ui.selectable_value(&mut self.available_first, false, "A\u{2013}Z");
+                        ui.selectable_value(&mut self.available_first, true, "Available first");
+                    });
+                    let query = crate::ui_polish::normalised_query(&self.search);
                     let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
                     for tech in &all {
                         *name_counts
                             .entry(data.name(tech).to_lowercase())
                             .or_default() += 1;
                     }
+                    ui.weak(format!(
+                        "{} of {} blueprints",
+                        all.iter()
+                            .filter(|t| {
+                                let duplicate = name_counts
+                                    .get(&data.name(t).to_lowercase())
+                                    .is_some_and(|count| *count > 1);
+                                blueprint_label(data, t, duplicate)
+                                    .to_lowercase()
+                                    .contains(&query)
+                                    || t.to_lowercase().contains(&query)
+                            })
+                            .count(),
+                        all.len()
+                    ));
                     crate::ui_polish::bounded_list_scroll(ui, "blueprint-catalog", None, |ui| {
                         for tech in all.iter().filter(|t| {
                             let duplicate = name_counts
@@ -410,7 +436,7 @@ impl Tools {
                                 .is_some_and(|count| *count > 1);
                             let display = blueprint_label(data, tech, duplicate);
                             let label = RichText::new(&display).color(if known {
-                                GREEN
+                                ACCENT
                             } else {
                                 ui.visuals().text_color()
                             });
@@ -451,7 +477,7 @@ impl Tools {
                     > 1;
                 ui.heading(blueprint_label(data, &self.selected, duplicate));
                 ui.colored_label(
-                    if known { GREEN } else { GOLD },
+                    if known { ACCENT } else { GOLD },
                     if known {
                         "Available to craft"
                     } else {
@@ -680,9 +706,7 @@ fn blueprint_ui(
     }
     let known = data.known(save, tech);
     egui::CollapsingHeader::new(RichText::new(data.name(tech)).color(if known {
-        GREEN
-    } else if save.is_some() {
-        RED
+        ACCENT
     } else {
         crate::ui_polish::TEXT
     }))
@@ -777,6 +801,7 @@ pub struct MapTools {
     dirty: bool,
     covered: Vec<([f32; 3], bool)>,
     counts: (usize, f64),
+    confirm_remove_scanners: bool,
     scene_key: (usize, usize, usize),
 }
 impl Default for MapTools {
@@ -795,6 +820,7 @@ impl Default for MapTools {
             dirty: true,
             covered: vec![],
             counts: (0, 0.),
+            confirm_remove_scanners: false,
             scene_key: (0, 0, 0),
         }
     }
@@ -842,7 +868,16 @@ impl MapTools {
    if data.scan_rules(0,0).is_none(){ui.weak("Import Planning rules in Import data.");return}
    ui.checkbox(&mut self.enabled,"Show scanner coverage");if ui.button("Place scanner on map").clicked(){self.placing=true;}
    if self.placing{ui.label("Click a position on the 2D map.");if ui.button("Cancel placement").clicked(){self.placing=false}}
-   if ui.button("Remove all scanners").clicked(){self.scanners.clear();self.dirty=true;}
+   let remove_all = ui.add_enabled(!self.scanners.is_empty(), crate::ui_polish::danger_button("Remove all scanners\u{2026}"));
+   if self.scanners.is_empty() { remove_all.on_disabled_hover_text("No scanners are placed."); }
+   else if remove_all.clicked() { self.confirm_remove_scanners = true; }
+   if self.confirm_remove_scanners {
+       match crate::ui_polish::confirm_window(ui.ctx(), "Remove all scanners?", &format!("Remove all {} placed scanners? This cannot be undone.", self.scanners.len()), "Remove all scanners") {
+           Some(true) => { self.confirm_remove_scanners = false; self.scanners.clear(); self.dirty = true; }
+           Some(false) => self.confirm_remove_scanners = false,
+           None => {}
+       }
+   }
    // Alphabetical by display name and searchable: the raw tech list is
    // hundreds of entries in game-data order.
    let targets = scanner_targets(
@@ -861,7 +896,12 @@ impl MapTools {
        selected_target,
        |ui| {
            let search =
-               crate::ui_polish::search_field(ui, &mut self.target_search, "Search…");
+               crate::ui_polish::search_field_clear_only(
+                ui,
+                &mut self.target_search,
+                "Search scanner targets…",
+            );
+            ui.weak(format!("{} targets · A\u{2013}Z", targets.len()));
            if search.changed() {
                // Keep the popup open while typing.
                ui.ctx().request_repaint();
@@ -897,7 +937,7 @@ impl MapTools {
    let mut remove=None;
    for (i,scanner) in self.scanners.iter_mut().enumerate(){ui.push_id(i,|ui|{
     scanner.range=scanner.range.min(capacity);
-    ui.horizontal(|ui|{ui.label(format!("Scanner {}",i+1));if ui.small_button("Remove").clicked(){remove=Some(i);}});
+    ui.horizontal(|ui|{ui.label(format!("Scanner {}",i+1));if ui.add(crate::ui_polish::danger_small_button("Remove")).clicked(){remove=Some(i);}});
     ui.horizontal(|ui|{for axis in 0..3{ui.label(["X","Y","Z"][axis]);self.dirty|=ui.add(egui::DragValue::new(&mut scanner.position[axis]).speed(1.)).changed();}});
     self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades"), "Range upgrades", "100").changed();
     self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades"), "Speed upgrades", "100").changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
@@ -905,7 +945,7 @@ impl MapTools {
    });}
    if let Some(i)=remove{self.scanners.remove(i);self.dirty=true;}
    ui.label(format!("Expected in coverage: {}", (self.counts.0 as f64 + self.counts.1 + 1e-7).floor() as u64));
-   ui.weak("Estimate only.").on_hover_text("Across all depths; actual scanning depends on loaded objects and scanner compatibility.");
+   ui.weak("Estimate only, across all depths; actual scanning depends on loaded objects and scanner compatibility.");
   });
         egui::CollapsingHeader::new("Temperature").show(ui,|ui|{
    ui.checkbox(&mut self.temperature,"Temperature overlay")

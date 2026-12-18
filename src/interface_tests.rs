@@ -730,7 +730,14 @@ fn object_rows_do_not_fill_the_panel_height() {
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let before = ui.cursor().min.y;
-                right_check(ui, "Peeper (0/20)", &mut checked, Color32::WHITE, false);
+                right_check(
+                    ui,
+                    "Peeper (0/20)",
+                    &mut checked,
+                    Color32::WHITE,
+                    false,
+                    "Click name to inspect; checkbox shows or hides on the map",
+                );
                 assert!(ui.cursor().min.y - before < 50.0);
             });
         },

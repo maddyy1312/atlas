@@ -20,6 +20,7 @@ pub struct Saves {
     receiver: Option<mpsc::Receiver<Result<Value, String>>>,
     loaded: Option<SystemTime>,
     picker: Option<mpsc::Receiver<Result<Option<String>, String>>>,
+    sections_open: std::collections::BTreeSet<String>,
 }
 impl Saves {
     /// Start a single background read. The Python source is embedded in the app binary,
@@ -129,13 +130,15 @@ impl Saves {
                         .weak(),
                 );
             }
-            refresh = ui
-                .add_enabled(
-                    self.receiver.is_none(),
-                    egui::Button::new("Refresh save").small(),
-                )
-                .clicked();
-            manage = ui.small_button("Save details").clicked();
+            let refresh_button =
+                ui.add_enabled(self.receiver.is_none(), egui::Button::new("Refresh save"));
+            if self.receiver.is_some() {
+                refresh_button
+                    .clone()
+                    .on_disabled_hover_text("Already reading the save…");
+            }
+            refresh = refresh_button.clicked();
+            manage = ui.button("Save details").clicked();
         }
         if refresh {
             self.refresh(ui.ctx());
@@ -171,7 +174,7 @@ impl Saves {
                     if ui.button("Choose save…").clicked() {
                         self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::SaveFolder, ctx.clone()));
                     }
-                    if ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / Refresh")).clicked() { self.read(ctx); }
+                    let load = ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / Refresh")); if self.folder.trim().is_empty() { load.on_disabled_hover_text("Choose a save folder first."); } else if load.clicked() { self.read(ctx); }
                     if ui.button("Unload").clicked() { self.snapshot = None; self.loaded = None; self.error = None; }
                 });
             });
@@ -188,28 +191,99 @@ impl Saves {
             coverage_ui(ui, save);
             ui.separator();
             crate::ui_polish::search_field(ui, &mut self.search, "Search saved progress…");
-            let query = self.search.to_lowercase();
+            let query = crate::ui_polish::normalised_query(&self.search);
+            let searching = !query.is_empty();
+            // Precompute labels so match counts and search force-open
+            // know which sections contain matches. Sections use an
+            // open-set: searching forces matching sections open without
+            // touching the set, so clearing restores them exactly.
+            let sections: Vec<(&str, &str, Vec<String>)> = [
+                ("encyclopedia", "Discovered encyclopedia"),
+                ("pda_log", "Recorded PDA messages"),
+                ("pending_radio", "Queued radio messages"),
+                ("scheduled", "Scheduled goals"),
+                ("completed_goals", "Completed goals"),
+                ("scanned_tech", "Completed scans (TechType IDs)"),
+                ("partial_scans", "Partial scans"),
+                ("known_tech", "Additional unlocked technology (TechType IDs)"),
+                ("analyzed_tech", "Analyzed technology (TechType IDs)"),
+            ]
+            .into_iter()
+            .map(|(key, title)| {
+                let values = save[key].as_array().map(Vec::as_slice).unwrap_or_default();
+                let labels = values
+                    .iter()
+                    .map(|value| {
+                        if key == "scheduled" {
+                            let remaining = value["time"].as_f64().unwrap_or_default()
+                                - save["world_time"].as_f64().unwrap_or_default();
+                            format!(
+                                "{} · {:.0} seconds from snapshot",
+                                value["goal"].as_str().unwrap_or_default(),
+                                remaining
+                            )
+                        } else {
+                            value
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| value.to_string())
+                        }
+                    })
+                    .collect();
+                (key, title, labels)
+            })
+            .collect();
+            let matching = |labels: &[String]| {
+                labels
+                    .iter()
+                    .filter(|label| label.to_lowercase().contains(&query))
+                    .count()
+            };
+            let total: usize = sections.iter().map(|(_, _, labels)| labels.len()).sum();
+            let shown: usize = sections.iter().map(|(_, _, labels)| matching(labels)).sum();
+            ui.weak(format!(
+                "{shown} of {total} records · in save order"
+            ));
+            let mut expand_all = None;
+            crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
+            if let Some(open) = expand_all {
+                if open {
+                    self.sections_open
+                        .extend(sections.iter().map(|(key, _, _)| key.to_string()));
+                } else {
+                    self.sections_open.clear();
+                }
+            }
             crate::ui_polish::central_scroll(ui, "save-progress-scroll", |ui| {
-                for (key, title) in [("encyclopedia", "Discovered encyclopedia"), ("pda_log", "Recorded PDA messages"), ("pending_radio", "Queued radio messages"), ("scheduled", "Scheduled goals"), ("completed_goals", "Completed goals"), ("scanned_tech", "Completed scans (TechType IDs)"), ("partial_scans", "Partial scans"), ("known_tech", "Additional unlocked technology (TechType IDs)"), ("analyzed_tech", "Analyzed technology (TechType IDs)")] {
-                    let values = save[key].as_array().map(Vec::as_slice).unwrap_or_default();
-                    crate::ui_polish::resizable_section_state(
+                for (key, title, labels) in &sections {
+                    let matches = matching(labels);
+                    if searching && matches == 0 {
+                        continue;
+                    }
+                    let open = searching || self.sections_open.contains(*key);
+                    let (_, header_clicked) = crate::ui_polish::resizable_section_state(
                         ui,
                         &format!("save-{key}"),
-                        &format!("{title} ({})", values.len()),
+                        &format!("{title} ({})", labels.len()),
                         crate::ui_polish::SECTION_HEIGHT_MD,
                         crate::ui_polish::SECTION_MIN_HEIGHT,
                         false,
-                        None,
+                        Some(open),
                         |ui| {
-                        for value in values {
-                            let label = if key == "scheduled" {
-                                let remaining = value["time"].as_f64().unwrap_or_default() - save["world_time"].as_f64().unwrap_or_default();
-                                format!("{} · {:.0} seconds from snapshot", value["goal"].as_str().unwrap_or_default(), remaining)
-                            } else { value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()) };
-                            if label.to_lowercase().contains(&query) { ui.label(label); }
-                        }
+                            for label in labels {
+                                if label.to_lowercase().contains(&query) {
+                                    ui.label(label);
+                                }
+                            }
                         },
                     );
+                    if header_clicked && !searching {
+                        if open {
+                            self.sections_open.remove(*key);
+                        } else {
+                            self.sections_open.insert(key.to_string());
+                        }
+                    }
                 }
                 ui.weak("Technology lists contain saved additions; the game's default unlocks are not stored here. Cached world cells are not treated as visited locations.");
             });

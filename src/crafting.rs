@@ -70,6 +70,9 @@ pub struct Crafting {
     categories: bool,
     icons: crate::icon_cache::Cache,
     loaded: bool,
+    confirm_reset: bool,
+    confirm_clear_checklist: bool,
+    category_closed: std::collections::BTreeSet<String>,
 }
 impl Crafting {
     /// Resolve crafted food/equipment to gatherable ingredient TechTypes for map links.
@@ -146,6 +149,9 @@ impl Crafting {
             categories: true,
             icons: Default::default(),
             loaded: false,
+            confirm_reset: false,
+            confirm_clear_checklist: false,
+            category_closed: Default::default(),
         };
         if load {
             app.reload();
@@ -281,11 +287,20 @@ impl Crafting {
                                 .color(MUTED),
                             );
                         });
-                        if ui.small_button("−").clicked() {
+                        if crate::ui_polish::icon_button(
+                            ui,
+                            "\u{2212}",
+                            &format!("Remove one {}", item.name),
+                        )
+                        .clicked()
+                        {
                             count = count.saturating_sub(1);
                         }
-                        ui.add(egui::DragValue::new(&mut count).range(0..=9999).speed(0.2));
-                        if ui.small_button("+").clicked() {
+                        ui.add(egui::DragValue::new(&mut count).range(0..=9999).speed(0.2))
+                            .on_hover_text(format!("Quantity of {} to craft", item.name));
+                        if crate::ui_polish::icon_button(ui, "+", &format!("Add one {}", item.name))
+                            .clicked()
+                        {
                             count = count.saturating_add(1).min(9999);
                         }
                     });
@@ -307,11 +322,20 @@ impl Crafting {
     ) {
         for (name, child) in &tree.children {
             let path = format!("{path}/{name}");
-            let mut header = egui::CollapsingHeader::new(name).id_salt(&path);
-            if searching {
-                header = header.open(Some(true));
+            // Closed-set model: searching forces groups open without
+            // touching the set, so clearing restores them exactly.
+            let open = searching || !self.category_closed.contains(&path);
+            let header = egui::CollapsingHeader::new(name)
+                .id_salt(&path)
+                .open(Some(open))
+                .show(ui, |ui| self.category_tree(ui, child, &path, searching));
+            if header.header_response.clicked() && !searching {
+                if open {
+                    self.category_closed.insert(path);
+                } else {
+                    self.category_closed.remove(&path);
+                }
             }
-            header.show(ui, |ui| self.category_tree(ui, child, &path, searching));
         }
         for item in &tree.items {
             self.item_row(ui, item);
@@ -360,7 +384,7 @@ impl Crafting {
                     if item.ingredients.is_empty() {
                         GOLD
                     } else {
-                        crate::ui_polish::GREEN
+                        crate::ui_polish::ACCENT
                     },
                 );
             });
@@ -469,7 +493,7 @@ impl Crafting {
                 crate::ui_polish::resizable_section_state(
                     ui, "crafting-options", "Options", crate::ui_polish::SECTION_HEIGHT_LG, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
                 let available=self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
-                ui.add_enabled(available,egui::Checkbox::new(&mut self.use_inventory,"Use inventory from selected save"));
+                let inventory = ui.add_enabled(available,egui::Checkbox::new(&mut self.use_inventory,"Use inventory from selected save")); if !available { inventory.on_disabled_hover_text("Load a save with inventory data in Saves first."); }
                 if self.use_inventory&&available{ui.horizontal(|ui|{ui.checkbox(&mut self.player_stock,"Player");ui.checkbox(&mut self.storage_stock,"Storage / vehicles");});}
                 if self.snapshot.is_some()&&!available{ui.weak("Refresh the selected save to read crafting stock.");}
                 if self.snapshot.as_ref().is_some_and(|s|s["coverage"]["partial"]==true){ui.weak("Save coverage is partial; some supplies may not be available in this snapshot.");}
@@ -478,8 +502,14 @@ impl Crafting {
                 }
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.show_icons, "Show icons");
-                    if ui.button("Reset all").clicked() {
-                        self.plan = Plan::default();
+                    let reset = ui.add_enabled(
+                        !self.plan.selected.is_empty() || !self.plan.gathered.is_empty(),
+                        crate::ui_polish::danger_button("Reset all\u{2026}"),
+                    );
+                    if self.plan.selected.is_empty() && self.plan.gathered.is_empty() {
+                        reset.on_disabled_hover_text("The crafting plan is already empty.");
+                    } else if reset.clicked() {
+                        self.confirm_reset = true;
                     }
                 });
                 ui.horizontal(|ui| {
@@ -495,12 +525,12 @@ impl Crafting {
                 ui.checkbox(&mut self.show_legacy, "Show legacy recipes");
                     },
                 );
-                let query = self.search.to_lowercase();
+                let query = crate::ui_polish::normalised_query(&self.search);
                 let browse=self.browse.filter(&self.plan,query.clone(),self.show_legacy,self.selected_only);
                 let items=&browse.items;
                 ui.label(
                     RichText::new(format!(
-                        "{} items   ·   Set quantity to add to your plan",
+                        "{} matching items · A\u{2013}Z · Set quantity to add to your plan",
                         items.len()
                     ))
                     .small()
@@ -512,6 +542,28 @@ impl Crafting {
                             crate::ui_polish::empty_state(ui, "No matching items.");
                         }
                         if self.categories {
+                            let mut expand_all = None;
+                            crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
+                            if let Some(open) = expand_all {
+                                fn paths(
+                                    tree: &CategoryNode,
+                                    path: &str,
+                                    out: &mut Vec<String>,
+                                ) {
+                                    for (name, child) in &tree.children {
+                                        let path = format!("{path}/{name}");
+                                        out.push(path.clone());
+                                        paths(child, &path, out);
+                                    }
+                                }
+                                let mut all = Vec::new();
+                                paths(&browse.tree, "categories", &mut all);
+                                if open {
+                                    self.category_closed.clear();
+                                } else {
+                                    self.category_closed.extend(all);
+                                }
+                            }
                             self.category_tree(ui,&browse.tree,"categories",!query.is_empty());
                         } else {
                             for item in items {
@@ -565,7 +617,9 @@ impl Crafting {
                             });
                         }
                     }
-                    if ui.button("Clear checklist").clicked() { self.plan.gathered.clear(); self.checklist.refresh(&self.catalog,&self.plan); }
+                    let clear = ui.add_enabled(!self.plan.gathered.is_empty(), crate::ui_polish::danger_button("Clear checklist\u{2026}"));
+                if self.plan.gathered.is_empty() { clear.on_disabled_hover_text("Nothing is checked off yet."); }
+                else if clear.clicked() { self.confirm_clear_checklist = true; }
                 } else {
                     for node in nodes {
                         crate::ui_polish::card(ui, |ui| { self.tree(ui, node, node.id.clone(), true); });
@@ -573,6 +627,38 @@ impl Crafting {
                 }
             });
         });
+        if self.confirm_reset {
+            match crate::ui_polish::confirm_window(
+                ctx,
+                "Reset crafting plan?",
+                "Clear every selected item and checklist mark? This cannot be undone.",
+                "Reset all",
+            ) {
+                Some(true) => {
+                    self.confirm_reset = false;
+                    self.plan = Plan::default();
+                    self.checklist.refresh(&self.catalog, &self.plan);
+                }
+                Some(false) => self.confirm_reset = false,
+                None => {}
+            }
+        }
+        if self.confirm_clear_checklist {
+            match crate::ui_polish::confirm_window(
+                ctx,
+                "Clear checklist?",
+                "Uncheck every gathered item? Selected items and quantities are kept.",
+                "Clear checklist",
+            ) {
+                Some(true) => {
+                    self.confirm_clear_checklist = false;
+                    self.plan.gathered.clear();
+                    self.checklist.refresh(&self.catalog, &self.plan);
+                }
+                Some(false) => self.confirm_clear_checklist = false,
+                None => {}
+            }
+        }
         import_icons
     }
 }

@@ -795,10 +795,13 @@ impl Setup {
                 ui.add(egui::Label::new(message.as_str()).truncate())
                     .on_hover_text(message.as_str());
             }
-            if ui
-                .add_enabled(!self.cancelling, egui::Button::new("Cancel import"))
-                .clicked()
-            {
+            let cancel = ui.add_enabled(!self.cancelling, egui::Button::new("Cancel import"));
+            if self.cancelling {
+                cancel
+                    .clone()
+                    .on_disabled_hover_text("Cancellation already requested\u{2026}");
+            }
+            if cancel.clicked() {
                 self.cancel();
                 self.cancelling = true;
             }
@@ -858,14 +861,8 @@ impl Setup {
     }
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.poll();
-        if !self.running
-            && !self.ready
-            && self.error.is_none()
-            && self.logs.is_empty()
-            && matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete")
-        {
-            self.start(ctx);
-        }
+        // A map-import deletion never starts on entry: the user confirms
+        // with the explicit Delete button below (Cancel is Back).
         egui::CentralPanel::default().show(ctx, |ui| {
             if ui.button("Back").clicked() { self.back_requested = true; }
             ui.separator();
@@ -890,7 +887,12 @@ impl Setup {
                         let reserved = crate::ui_polish::button_width(ui, "Browse…")
                             + ui.spacing().item_spacing.x;
                         crate::ui_polish::path_field(ui, &mut self.game, reserved, Some("Game installation folder or game application"));
-                        if ui.add_enabled(!self.picking, egui::Button::new("Browse…")).clicked() {
+                        let browse = ui.add_enabled(!self.picking, egui::Button::new("Browse…"));
+                        if self.picking {
+                            browse
+                                .clone()
+                                .on_disabled_hover_text("A folder picker is already open.");
+                        } else if browse.clicked() {
                             self.picking=true;let tx=self.sender.clone();let ctx=ctx.clone();
                             thread::spawn(move || {let _=tx.send(Message::Folder(crate::dialogs::pick(crate::dialogs::Kind::GameFolder).ok().flatten()));ctx.request_repaint();});
                         }
@@ -989,7 +991,16 @@ impl Setup {
                     let (bytes, seconds) = self.estimate();
                     ui.weak(crate::estimates::range(bytes, seconds));
                     ui.weak("Rough estimates; first-time tool downloads and disk speed can increase time.");
-                    if ui.button(action).clicked() { self.start(ctx); }
+                    let deleting = matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete");
+                    if deleting {
+                        ui.colored_label(crate::ui_polish::RED, "This permanently deletes the selected imported map data. It can be imported again from your game.");
+                    }
+                    let start = if deleting {
+                        ui.add(crate::ui_polish::danger_button(action))
+                    } else {
+                        ui.button(action)
+                    };
+                    if start.clicked() { self.start(ctx); }
 
                 });
                 if let Some(error)=&self.error { crate::ui_polish::error_label(ui,error); }
@@ -1043,6 +1054,36 @@ mod tests {
             assert!(!setup.terrain_full);
             assert_eq!(setup.terrain_resolution, 2048);
         }
+    }
+    #[test]
+    fn map_import_delete_waits_for_explicit_confirmation() {
+        let mut setup = Setup::profile_import(crate::map_imports::Request {
+            background: false,
+            id: "mini2-1m".into(),
+            part: "mesh".into(),
+            action: "delete".into(),
+        });
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1450.0, 930.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| setup.ui(ctx),
+            ));
+        }
+        // Entering the page must not start the deletion silently; the
+        // explicit Delete button is the confirmation.
+        assert!(!setup.running);
+        assert!(output.unwrap().shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Delete selected map data"
+        )));
     }
     #[test]
     fn initial_checklist_mesh_texture_dependency_is_interactive() {

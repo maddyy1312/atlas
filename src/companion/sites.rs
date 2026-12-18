@@ -307,16 +307,18 @@ impl Dashboard {
     ) {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.sites.len() < 4, egui::Button::new("Pick site on map"))
-                .clicked()
-            {
+            let pick = ui.add_enabled(self.sites.len() < 4, egui::Button::new("Pick site on map"));
+            if self.sites.len() >= 4 {
+                pick.on_disabled_hover_text(
+                    "Four sites is the comparison limit. Remove one first.",
+                );
+            } else if pick.clicked() {
                 *action = Some(Action::PickSite)
             }
-            if ui
-                .add_enabled(self.sites.len() < 4, egui::Button::new("Add coordinates"))
-                .clicked()
-            {
+            let add = ui.add_enabled(self.sites.len() < 4, egui::Button::new("Add coordinates"));
+            if self.sites.len() >= 4 {
+                add.on_disabled_hover_text("Four sites is the comparison limit. Remove one first.");
+            } else if add.clicked() {
                 self.add_site([0., -100., 0.]);
                 changed = true
             }
@@ -324,15 +326,19 @@ impl Dashboard {
                 .and_then(|s| s["locations"].as_array())
                 .and_then(|v| v.iter().find(|v| v["name"] == "Player"))
                 .and_then(|v| completion::point(v, "position"))
-                && ui
-                    .add_enabled(
-                        self.sites.len() < 4,
-                        egui::Button::new("Use player location"),
-                    )
-                    .clicked()
             {
-                self.add_site(p);
-                changed = true
+                let use_player = ui.add_enabled(
+                    self.sites.len() < 4,
+                    egui::Button::new("Use player location"),
+                );
+                if self.sites.len() >= 4 {
+                    use_player.on_disabled_hover_text(
+                        "Four sites is the comparison limit. Remove one first.",
+                    );
+                } else if use_player.clicked() {
+                    self.add_site(p);
+                    changed = true
+                }
             }
             ui.label("Search radius");
             changed |= crate::ui_polish::slider(
@@ -363,7 +369,10 @@ impl Dashboard {
                                     )
                                     .changed();
                             }
-                            if ui.small_button("Remove").clicked() {
+                            if ui
+                                .add(crate::ui_polish::danger_small_button("Remove"))
+                                .clicked()
+                            {
                                 remove = Some(i)
                             }
                         });
@@ -378,14 +387,20 @@ impl Dashboard {
             self.comparison = None;
         }
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    atlas.is_some() && !self.sites.is_empty() && self.site_receiver.is_none(),
-                    egui::Button::new("Compare sites"),
-                )
-                .clicked()
+            let compare = ui.add_enabled(
+                atlas.is_some() && !self.sites.is_empty() && self.site_receiver.is_none(),
+                egui::Button::new("Compare sites"),
+            );
+            if atlas.is_none() {
+                compare.on_disabled_hover_text("Import a map first.");
+            } else if self.sites.is_empty() {
+                compare.on_disabled_hover_text("Add at least one site first.");
+            } else if self.site_receiver.is_some() {
+                compare.on_disabled_hover_text("A comparison is already running.");
+            } else if compare.clicked()
+                && let Some(atlas) = atlas
             {
-                self.begin_compare(ctx, atlas.unwrap(), rules, data, save);
+                self.begin_compare(ctx, atlas, rules, data, save);
             }
             if self.site_receiver.is_some() {
                 crate::ui_polish::loading_row(ui, "Comparing nearby resources…");
@@ -478,14 +493,18 @@ impl Dashboard {
                                 .flat_map(|s| s.groups)
                                 .fold(1_f64, f64::max),
                         );
-                        egui::CollapsingHeader::new("Nearby resources")
+                        egui::CollapsingHeader::new("Nearby resources · most expected first")
                             .default_open(true)
                             .id_salt(("site-resources", &result.site.name))
                             .show(ui, |ui| {
                                 for (tech, name, count, drops) in &result.resources {
                                     let heading = format!("{name} × {}", floor_count(*count));
                                     if drops.is_empty() {
-                                        if ui.small_button(&heading).clicked() {
+                                        if ui
+                                            .small_button(&heading)
+                                            .on_hover_text("Find on map")
+                                            .clicked()
+                                        {
                                             *action = Some(Action::Map {
                                                 tech: Some(tech.clone()),
                                                 position: Some(result.site.position),

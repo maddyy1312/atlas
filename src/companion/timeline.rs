@@ -228,9 +228,10 @@ impl Dashboard {
                 ) && (self.event_filter.is_empty() || e["category"] == self.event_filter)
                     && title(data, e["id"].as_str().unwrap_or(""))
                         .to_lowercase()
-                        .contains(&self.search.to_lowercase())
+                        .contains(&crate::ui_polish::normalised_query(&self.search))
             })
             .collect::<Vec<_>>();
+        ui.weak(format!("{} matching events · in story order", rows.len()));
         if self.selected.is_empty()
             && let Some(e) = rows.first()
         {
@@ -432,7 +433,7 @@ impl Dashboard {
                             if let Some(item) = c
                                 .strip_prefix("Add ")
                                 .and_then(|s| s.split_once(" to inventory").map(|(item, _)| item))
-                                && ui.small_button("Find item on map").clicked()
+                                && ui.small_button("Find on map").clicked()
                             {
                                 *action = Some(Action::Map {
                                     tech: Some(item.into()),

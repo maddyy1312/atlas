@@ -194,39 +194,73 @@ impl Dashboard {
         );
         ui.horizontal(|ui|{ui.checkbox(&mut self.only_missing,"Show remaining only");if group=="Data boxes"{ui.weak("Visited checkmarks are manual; an unlocked blueprint does not prove a particular box was opened.");}});
         self.search(ui, "Search progress…");
-        let query = self.search.to_lowercase();
+        let query = crate::ui_polish::normalised_query(&self.search);
+        let searching = !query.is_empty();
         let mut categories = std::collections::BTreeMap::<String, Vec<Row>>::new();
+        let mut shown = 0usize;
         for row in rows {
             if (!self.only_missing || !(row.obtained == Some(true) || row.manual))
                 && format!("{} {}", row.title, row.category)
                     .to_lowercase()
                     .contains(&query)
             {
+                shown += 1;
                 categories
                     .entry(row.category.clone())
                     .or_default()
                     .push(row);
             }
         }
+        for rows in categories.values_mut() {
+            rows.sort_by_key(|a| a.title.to_lowercase());
+        }
+        ui.horizontal(|ui| {
+            ui.weak(format!(
+                "{shown} of {total} shown · A\u{2013}Z within each category"
+            ));
+        });
+        // Expand/Collapse all for the category groups. While searching,
+        // matching groups are forced open; the closed set is untouched,
+        // so clearing the search restores the previous state exactly.
+        let mut expand_all = None;
+        crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
+        if let Some(open) = expand_all {
+            for category in categories.keys() {
+                let key = format!("{group}|{category}");
+                if open {
+                    self.completion_closed.remove(&key);
+                } else {
+                    self.completion_closed.insert(key);
+                }
+            }
+        }
         crate::ui_polish::central_scroll(ui, "completion-list", |ui| {
             for (category, rows) in categories {
-                egui::CollapsingHeader::new(category)
-                    .id_salt(("completion", &group, &rows[0].category))
-                    .default_open(true)
+                let key = format!("{group}|{category}");
+                let open = searching || !self.completion_closed.contains(&key);
+                let header = egui::CollapsingHeader::new(&category)
+                    .id_salt(("completion", &group, &category))
+                    .open(Some(open))
                     .show(ui, |ui| {
                         for row in rows {
                             ui.horizontal(|ui| {
-                                let key = format!("{prefix}|{}", row.id);
-                                let mut checked = row.manual || row.obtained == Some(true);
-                                if ui
-                                    .checkbox(&mut checked, "")
-                                    .on_hover_text("Manual checkmark")
-                                    .changed()
+                                let row_key = format!("{prefix}|{}", row.id);
+                                let recorded = row.obtained == Some(true);
+                                let mut checked = row.manual || recorded;
+                                // Recorded rows are done: green, and the
+                                // checkbox cannot un-record them.
+                                let checkbox = ui
+                                    .add_enabled(!recorded, egui::Checkbox::new(&mut checked, ""));
+                                if recorded {
+                                    checkbox.on_disabled_hover_text(
+                                        "Recorded in your save; this cannot be unchecked here.",
+                                    );
+                                } else if checkbox.on_hover_text("Mark as done manually").changed()
                                 {
                                     if checked {
-                                        self.manual.insert(key);
+                                        self.manual.insert(row_key.clone());
                                     } else {
-                                        self.manual.remove(&key);
+                                        self.manual.remove(&row_key);
                                     }
                                     if let Err(e) = crate::persistence::write_json(
                                         &self.manual_path,
@@ -235,7 +269,10 @@ impl Dashboard {
                                         self.status = Some(format!("Cannot save checkmarks: {e}"));
                                     }
                                 }
-                                let badge_text = if row.obtained == Some(true) {
+                                // Title click toggles the manual mark too.
+                                // Measured reserve (badge + Map) so the
+                                // title truncates instead of wrapping.
+                                let badge_text = if recorded {
                                     "Recorded"
                                 } else if row.manual {
                                     "Marked"
@@ -248,40 +285,89 @@ impl Dashboard {
                                     + crate::ui_polish::BADGE_HORIZONTAL_PADDING
                                     + crate::ui_polish::small_button_width(ui, "Map")
                                     + ui.spacing().item_spacing.x * 3.0;
-                                crate::ui_polish::truncated_label(
-                                    ui,
-                                    (ui.available_width() - reserved).max(60.0),
-                                    egui::RichText::new(&row.title).color(
-                                        if row.obtained == Some(true) {
-                                            GREEN
-                                        } else if row.manual {
-                                            GOLD
-                                        } else if row.obtained == Some(false) {
-                                            RED
+                                let title_color = if recorded {
+                                    GREEN
+                                } else if row.manual {
+                                    GOLD
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                let title = ui.add_sized(
+                                    [
+                                        (ui.available_width() - reserved).max(60.0),
+                                        crate::ui_polish::row_height(ui),
+                                    ],
+                                    egui::Label::new(RichText::new(&row.title).color(title_color))
+                                        .truncate()
+                                        .halign(egui::Align::Min)
+                                        .sense(if recorded {
+                                            egui::Sense::hover()
                                         } else {
-                                            MUTED
-                                        },
-                                    ),
-                                    &row.title,
+                                            egui::Sense::click()
+                                        }),
                                 );
+                                if recorded {
+                                    title.on_hover_text(format!(
+                                        "{}\nRecorded in your save.",
+                                        row.title
+                                    ));
+                                } else if title
+                                    .on_hover_text(format!(
+                                        "{}\nClick to mark done manually",
+                                        row.title
+                                    ))
+                                    .clicked()
+                                {
+                                    if row.manual {
+                                        self.manual.remove(&row_key);
+                                    } else {
+                                        self.manual.insert(row_key.clone());
+                                    }
+                                    if let Err(e) = crate::persistence::write_json(
+                                        &self.manual_path,
+                                        &self.manual,
+                                    ) {
+                                        self.status = Some(format!("Cannot save checkmarks: {e}"));
+                                    }
+                                }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if (row.position.is_some() || row.tech.is_some())
-                                            && ui.small_button("Map").clicked()
+                                            && ui
+                                                .small_button("Map")
+                                                .on_hover_text("Find on map")
+                                                .clicked()
                                         {
                                             *action = Some(Action::Map {
                                                 tech: row.tech.clone(),
                                                 position: row.position,
                                             });
                                         }
-                                        badge(ui, badge_text, MUTED);
+                                        badge(
+                                            ui,
+                                            badge_text,
+                                            if recorded {
+                                                GREEN
+                                            } else if row.manual {
+                                                GOLD
+                                            } else {
+                                                MUTED
+                                            },
+                                        );
                                     },
                                 );
                             });
                             ui.add_space(4.);
                         }
                     });
+                if header.header_response.clicked() && !searching {
+                    if open {
+                        self.completion_closed.insert(key);
+                    } else {
+                        self.completion_closed.remove(&key);
+                    }
+                }
             }
         });
     }

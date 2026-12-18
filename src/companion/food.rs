@@ -50,7 +50,7 @@ impl Dashboard {
                 "Search crops and seeds…"
             },
         );
-        let query = self.search.to_lowercase();
+        let query = crate::ui_polish::normalised_query(&self.search);
         let rows = data
             .guide
             .foods
@@ -66,6 +66,7 @@ impl Dashboard {
                     }
             })
             .collect::<Vec<_>>();
+        ui.weak(format!("{} matching items", rows.len()));
         ui.columns(2, |columns| {
             let left = &mut columns[0];
             egui::ScrollArea::both()
@@ -357,7 +358,7 @@ impl Dashboard {
                 ui.add(egui::DragValue::new(&mut self.starting_water).range(0.0..=100.));
             });
             if let Some(s) = save
-                && ui.small_button("Use player condition").clicked()
+                && ui.button("Use player condition").clicked()
             {
                 self.starting_food = s["condition"]["Food"]
                     .as_f64()

@@ -154,7 +154,7 @@ impl Events {
             return import;
         };
         let mut import = false;
-        let query = self.search.trim().to_lowercase();
+        let query = crate::ui_polish::normalised_query(&self.search);
         let groups = matching_groups(&document.events, &query);
         egui::SidePanel::left("events_sidebar")
             .default_width(crate::ui_polish::LIST_SIDEBAR.default)
@@ -180,6 +180,10 @@ impl Events {
                     &mut self.search,
                     "Search events, messages or triggers…",
                 );
+                ui.weak(format!(
+                    "{} matching events · grouped by category",
+                    groups.values().map(Vec::len).sum::<usize>()
+                ));
                 ui.horizontal(|ui| {
                     if ui.small_button("Expand all").clicked() {
                         self.closed.clear();
@@ -197,7 +201,9 @@ impl Events {
                         // L2 plain collapsing inside the single list
                         // scroll; resizable sections here nested a
                         // second scrollbar per category.
-                        let open = !self.closed.contains(category);
+                        // Search force-opens every category; the closed set is
+                        // restored untouched when the query clears.
+                        let open = !query.is_empty() || !self.closed.contains(category);
                         let header = egui::CollapsingHeader::new(format!(
                             "{} ({})",
                             category,
@@ -246,7 +252,7 @@ impl Events {
                                 });
                             }
                         });
-                        if header.header_response.clicked() {
+                        if header.header_response.clicked() && query.is_empty() {
                             if open {
                                 self.closed.insert(category.clone());
                             } else {
