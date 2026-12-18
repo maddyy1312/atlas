@@ -896,7 +896,7 @@ fn compute(world: &World, request: &Value, progress: &AtomicUsize) -> Result<Val
                     rows.push(row);
                 }
                 report["limitations"] = json!(
-                    "3D radius; expected populations/yields use the same spawn normalization and yield rules as Base Locations. Fauna list is evidence, not an automatic danger ranking. Terrain, radiation and live-save obstructions are not certified."
+                    "3D radius; expected populations/yields use the same spawn normalisation and yield rules as Base locations. Fauna list is evidence, not an automatic danger ranking. Terrain, radiation and live-save obstructions are not certified."
                 );
                 rows.push(report);
             }
@@ -976,7 +976,7 @@ fn compute(world: &World, request: &Value, progress: &AtomicUsize) -> Result<Val
                 let best_risk = regions
                     .first()
                     .and_then(|r| r["attack_capable_per_projected_km2"].as_f64());
-                let alternative=regions.iter().filter(|r|r["expected_total_units"].as_f64().unwrap_or(0.)>0. && r["attack_capable_per_projected_km2"].as_f64().zip(best_risk).is_some_and(|(a,b)|a<b)).min_by(|a,b|a["attack_capable_per_projected_km2"].as_f64().unwrap().total_cmp(&b["attack_capable_per_projected_km2"].as_f64().unwrap())).map(|r|json!({"region_id":r["region_id"],"biome":r["biome"],"layer":r["layer"],"expected_total_units":r["expected_total_units"],"attack_capable_per_projected_km2":r["attack_capable_per_projected_km2"],"basis":"Lower static density of fauna with recovered attack-damage fields; not a guarantee of safety, accessibility or player behavior."}));
+                let alternative=regions.iter().filter(|r|r["expected_total_units"].as_f64().unwrap_or(0.)>0. && r["attack_capable_per_projected_km2"].as_f64().zip(best_risk).is_some_and(|(a,b)|a<b)).min_by(|a,b|a["attack_capable_per_projected_km2"].as_f64().unwrap().total_cmp(&b["attack_capable_per_projected_km2"].as_f64().unwrap())).map(|r|json!({"region_id":r["region_id"],"biome":r["biome"],"layer":r["layer"],"expected_total_units":r["expected_total_units"],"attack_capable_per_projected_km2":r["attack_capable_per_projected_km2"],"basis":"Lower static density of fauna with recovered attack-damage fields; not a guarantee of safety, accessibility or player behaviour."}));
                 for (rank, mut row) in regions.into_iter().enumerate() {
                     row["record_type"] = json!("rank");
                     row["rank"] = json!(rank + 1);

@@ -400,7 +400,7 @@ impl DistributionApp {
         egui::TopBottomPanel::bottom("background_import_queue").show(ctx, |ui| {
             crate::status_bar::row(ui, *running, &status, progress, &info, &remaining, |ui| {
                 if ui
-                    .button(if *running { "Cancel" } else { "Dismiss" })
+                    .button(if *running { "Cancel" } else { "Close" })
                     .clicked()
                 {
                     cancel = true;
@@ -737,10 +737,10 @@ impl DistributionApp {
                     false,
                     sections_open,
                     |ui| {
-                        ui.checkbox(&mut self.display.tech_name, "Show TechType Name");
-                        ui.checkbox(&mut self.display.tech_id, "Show TechType ID");
-                        ui.checkbox(&mut self.display.prefab_info, "Show Prefab Information");
-                        ui.checkbox(&mut self.display.file_paths, "Show Object file paths");
+                        ui.checkbox(&mut self.display.tech_name, "Show internal name");
+                        ui.checkbox(&mut self.display.tech_id, "Show internal ID");
+                        ui.checkbox(&mut self.display.prefab_info, "Show prefab information");
+                        ui.checkbox(&mut self.display.file_paths, "Show object file paths");
                     },
                 );
                 crate::ui_polish::resizable_section_state(
@@ -784,9 +784,9 @@ impl DistributionApp {
                         ui.label("Base Planning: large-room partitions are currently disabled.");
                         if game_profile::active() == game_profile::Game::Subnautica {
                             ui.checkbox(&mut self.unfinished.map_3d, "3D Map");
-                            ui.checkbox(&mut self.unfinished.object_renders, "Object Renders");
+                            ui.checkbox(&mut self.unfinished.object_renders, "Object renders");
                         }
-                        ui.checkbox(&mut self.unfinished.alien_arches, "Alien Arches");
+                        ui.checkbox(&mut self.unfinished.alien_arches, "Alien arches");
                     },
                 );
                 crate::ui_polish::resizable_section_state(

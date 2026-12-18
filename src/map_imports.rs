@@ -93,11 +93,7 @@ pub fn root_for(root: &Path, id: &str) -> PathBuf {
     }
 }
 fn size(bytes: u64) -> String {
-    if bytes >= 1_073_741_824 {
-        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    }
+    crate::format::size_bytes(bytes)
 }
 pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
     let mut request = None;
@@ -113,8 +109,8 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
         let part_id = ui.id().with("map_import_global_part");
         let mut part = ui.ctx().data_mut(|data| data.get_temp::<String>(part_id)).unwrap_or_else(|| "all".into());
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("map_import_global_part").selected_text(match part.as_str() { "mesh" => "Mesh", "textures" => "Textures", _ => "Mesh + Textures" }).show_ui(ui, |ui| {
-                for (value, label) in [("all", "Mesh + Textures"), ("mesh", "Mesh"), ("textures", "Textures")] { ui.selectable_value(&mut part, value.into(), label); }
+            egui::ComboBox::from_id_salt("map_import_global_part").selected_text(match part.as_str() { "mesh" => "Mesh", "textures" => "Textures", _ => "Mesh + textures" }).show_ui(ui, |ui| {
+                for (value, label) in [("all", "Mesh + textures"), ("mesh", "Mesh"), ("textures", "Textures")] { ui.selectable_value(&mut part, value.into(), label); }
             });
             for (action, label) in [("import", "Import all missing"), ("reimport", "Reimport all"), ("delete", "Delete all\u{2026}")] {
                 let button = if action == "delete" {
@@ -137,7 +133,7 @@ pub fn panel(ui: &mut egui::Ui, root: &Path, busy: bool) -> Option<Request> {
         crate::ui_polish::stat_grid_columns(ui, "map_import_grid", 4, |ui| {
             ui.strong("Source / detail");ui.strong("Mesh");ui.strong("Textures");ui.strong("Saved size");ui.end_row();
             for status in statuses(root).into_iter().skip(1) {
-                    let option = options().into_iter().find(|o| o.id == status.id).expect("Catalog row");
+                    let option = options().into_iter().find(|o| o.id == status.id).expect("Catalogue row");
                     ui.label(&status.label).on_hover_text(format!("Mesh spacing: {}/{} m ({:.6} m). Height grid: {} m.", option.detail_numerator, option.detail_denominator, option.cell_metres, 4096 / option.raster_resolution));
                     for (part, ready, enabled) in [("mesh", status.mesh_ready, core_ready), ("textures", status.textures_ready, core_ready && status.mesh_ready)] {
                         ui.vertical(|ui| {

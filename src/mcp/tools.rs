@@ -265,7 +265,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "atlas_base_catalog",
-            "Read imported buildable pieces, connection slots, recipes, power and placement rules. Paginate for large catalogs.",
+            "Read imported buildable pieces, connection slots, recipes, power and placement rules. Paginate for large catalogues.",
             json!({"query":text(),"offset":integer(0,2000),"limit":integer(1,100)}),
             &[],
             true,
@@ -579,7 +579,7 @@ fn execute(
                 .ok_or("parent_id must be an integer")?,
         ),
         "atlas_status" => Ok(
-            json!({"application":"Atlas","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"game":game_profile::active().id(),"screen":screen_id(app.screen),"data_directory":storage::data_dir(),"map_loaded":app.atlas.is_some(),"map_reload_required":app.map_restart,"busy":app.switching_busy(),"ai_control":{"enabled":app.ai_control.enabled,"allow_changes":app.ai_control.allow_changes},"map_error":app.map_error,"profile_error":app.profile_error,"imports":std::iter::once(&app.setup).chain(app.background_imports.iter()).map(|s|s.mcp_status()).collect::<Vec<_>>(),"deferred_below_zero":["save files","3D world map","Map Object Renders"]}),
+            json!({"application":"Atlas","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"game":game_profile::active().id(),"screen":screen_id(app.screen),"data_directory":storage::data_dir(),"map_loaded":app.atlas.is_some(),"map_reload_required":app.map_restart,"busy":app.switching_busy(),"ai_control":{"enabled":app.ai_control.enabled,"allow_changes":app.ai_control.allow_changes},"map_error":app.map_error,"profile_error":app.profile_error,"imports":std::iter::once(&app.setup).chain(app.background_imports.iter()).map(|s|s.mcp_status()).collect::<Vec<_>>(),"deferred_below_zero":["save files","3D world map","Map object renders"]}),
         ),
         "atlas_switch_game" => {
             if app.switching_busy() {

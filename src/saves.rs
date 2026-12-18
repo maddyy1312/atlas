@@ -120,14 +120,17 @@ impl Saves {
                 ui.colored_label(crate::ui_polish::GOLD, "Partial read").on_hover_text("Some records or positions could not be read. Open Save details for counts.");
             }
             if self.error.is_some() {
-                ui.colored_label(crate::ui_polish::GOLD, "Previous snapshot · refresh failed");
+                ui.colored_label(crate::ui_polish::GOLD, "Previous save · refresh failed");
             } else if self.receiver.is_some() {
                 crate::ui_polish::loading_row(ui, "Refreshing…");
             } else if let Some(age) = self.loaded.and_then(|time| time.elapsed().ok()) {
                 ui.label(
-                    egui::RichText::new(format!("Read {}m ago", age.as_secs() / 60))
-                        .small()
-                        .weak(),
+                    egui::RichText::new(format!(
+                        "Read {} ago",
+                        crate::format::duration_short(age.as_secs_f64())
+                    ))
+                    .small()
+                    .weak(),
                 );
             }
             let refresh_button =
@@ -162,32 +165,46 @@ impl Saves {
         }
         egui::CentralPanel::default().show(ctx, |ui| {
           crate::ui_polish::reading_column(ui, |ui| {
-            crate::ui_polish::page_header(ui, "Save game");
-            ui.label("Select a slot folder containing gameinfo.json. Saves are read-only; refresh after saving in-game.");
+            crate::ui_polish::page_header(ui, "Saves");
+            ui.label("Choose your save folder. Saves are read-only; refresh after saving in-game.");
             ui.add_enabled_ui(self.receiver.is_none() && self.picker.is_none(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let reserved = crate::ui_polish::button_width(ui, "Choose save…")
-                        + crate::ui_polish::button_width(ui, "Load / Refresh")
+                        + crate::ui_polish::button_width(ui, "Load / refresh")
                         + crate::ui_polish::button_width(ui, "Unload")
                         + ui.spacing().item_spacing.x * 3.0;
                     crate::ui_polish::path_field(ui, &mut self.folder, reserved, None);
                     if ui.button("Choose save…").clicked() {
-                        self.picker = Some(crate::dialogs::spawn(crate::dialogs::Kind::SaveFolder, ctx.clone()));
+                        self.picker = Some(crate::dialogs::spawn(
+                            crate::dialogs::Kind::SaveFolder,
+                            ctx.clone(),
+                        ));
                     }
-                    let load = ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / Refresh")); if self.folder.trim().is_empty() { load.on_disabled_hover_text("Choose a save folder first."); } else if load.clicked() { self.read(ctx); }
+                    let load = ui.add_enabled(!self.folder.trim().is_empty(), egui::Button::new("Load / refresh")); if self.folder.trim().is_empty() { load.on_disabled_hover_text("Choose a save folder first."); } else if load.clicked() { self.read(ctx); }
                     if ui.button("Unload").clicked() { self.snapshot = None; self.loaded = None; self.error = None; }
                 });
             });
             if self.receiver.is_some() { crate::ui_polish::loading_row(ui, "Reading save…"); }
             if let Some(error) = &self.error {
                 crate::ui_polish::error_label(ui, error);
-                if self.snapshot.is_some() { ui.label("Showing the previous snapshot; refresh failed."); }
+                if self.snapshot.is_some() { ui.label("Showing the previous save; refresh failed."); }
             }
-            let Some(save) = &self.snapshot else { return; };
+            let Some(save) = &self.snapshot else {
+                return;
+            };
             ui.label(save["folder"].as_str().unwrap_or_default());
-            if let Some(age) = self.loaded.and_then(|t| t.elapsed().ok()) { ui.weak(format!("Snapshot loaded {} seconds ago", age.as_secs())); }
+            if let Some(age) = self.loaded.and_then(|t| t.elapsed().ok()) {
+                ui.weak(format!(
+                    "Save loaded {} ago",
+                    crate::format::duration_seconds(age.as_secs_f64())
+                ));
+            }
             let time = save["game_info"]["gameTime"].as_u64().unwrap_or(0);
-            ui.label(format!("Play time: {}h {}m · Game build {}", time / 3600, time % 3600 / 60, save["game_info"]["changeSet"]));
+            ui.label(format!(
+                "Play time: {} · Game build {}",
+                crate::format::duration_short(time as f64),
+                save["game_info"]["changeSet"]
+            ));
             coverage_ui(ui, save);
             ui.separator();
             crate::ui_polish::search_field(ui, &mut self.search, "Search saved progress…");
@@ -203,10 +220,10 @@ impl Saves {
                 ("pending_radio", "Queued radio messages"),
                 ("scheduled", "Scheduled goals"),
                 ("completed_goals", "Completed goals"),
-                ("scanned_tech", "Completed scans (TechType IDs)"),
+                ("scanned_tech", "Completed scans (internal IDs)"),
                 ("partial_scans", "Partial scans"),
-                ("known_tech", "Additional unlocked technology (TechType IDs)"),
-                ("analyzed_tech", "Analyzed technology (TechType IDs)"),
+                ("known_tech", "Additional unlocked technology (internal IDs)"),
+                ("analyzed_tech", "Analysed technology (internal IDs)"),
             ]
             .into_iter()
             .map(|(key, title)| {
@@ -218,9 +235,9 @@ impl Saves {
                             let remaining = value["time"].as_f64().unwrap_or_default()
                                 - save["world_time"].as_f64().unwrap_or_default();
                             format!(
-                                "{} · {:.0} seconds from snapshot",
+                                "{} · {} from save time",
                                 value["goal"].as_str().unwrap_or_default(),
-                                remaining
+                                crate::format::duration_seconds(remaining.max(0.))
                             )
                         } else {
                             value
@@ -242,7 +259,9 @@ impl Saves {
             let total: usize = sections.iter().map(|(_, _, labels)| labels.len()).sum();
             let shown: usize = sections.iter().map(|(_, _, labels)| matching(labels)).sum();
             ui.weak(format!(
-                "{shown} of {total} records · in save order"
+                "{} of {} records · in save order",
+                crate::format::grouped(shown),
+                crate::format::grouped(total)
             ));
             let mut expand_all = None;
             crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
@@ -285,7 +304,7 @@ impl Saves {
                         }
                     }
                 }
-                ui.weak("Technology lists contain saved additions; the game's default unlocks are not stored here. Cached world cells are not treated as visited locations.");
+                ui.weak("Technology lists show saved additions only, not the game's default unlocks.");
             });
           });
         });
@@ -348,11 +367,13 @@ pub fn coverage_ui(ui: &mut egui::Ui, save: &Value) {
         ui.colored_label(
             crate::ui_polish::GOLD,
             format!(
-                "Partial snapshot: {skipped} skipped records · {unresolved} unresolved positions"
+                "Partial read: {} skipped · {} unresolved positions",
+                crate::format::plural(skipped, "record", "records"),
+                crate::format::grouped(unresolved)
             ),
         );
     } else {
-        ui.weak("All saved records decoded");
+        ui.weak("All saved records read.");
     }
     if let Some(warnings) = coverage["warnings"].as_array().filter(|w| !w.is_empty()) {
         ui.collapsing("Read details", |ui| {

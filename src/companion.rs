@@ -46,7 +46,7 @@ impl View {
             Self::Food => "Food",
             Self::Garden => "Garden",
             Self::Completion => "Completion",
-            Self::Sites => "Base Locations",
+            Self::Sites => "Base locations",
             Self::Timeline => "Progression",
             Self::Resources => "Renewables",
             Self::SaveBases => "Saved bases",
@@ -274,17 +274,17 @@ impl Dashboard {
                 });
             }
             if let Some(error) = &self.cache.error {
-                ui.collapsing("Reference data could not be refreshed", |ui| {
+                ui.collapsing("Tools data could not be refreshed", |ui| {
                     ui.label(error);
                 });
             }
             if let Some(error) = &rules_reference.error {
-                ui.collapsing("Planning data could not be refreshed", |ui| {
+                ui.collapsing("Tools rules could not be refreshed", |ui| {
                     ui.label(error);
                 });
             }
             if !self.cache.ready || !rules_reference.ready {
-                crate::ui_polish::loading_row(ui, "Loading reference data…");
+                crate::ui_polish::loading_row(ui, "Loading tools data…");
                 return;
             }
             match self.view {
@@ -315,7 +315,7 @@ impl Dashboard {
     ) {
         card(ui, |ui| {
             ui.label(text);
-            if ui.button("Import data").clicked() {
+            if ui.button("Import data…").clicked() {
                 *action = Some(Action::Import(section));
             }
         });
@@ -364,7 +364,11 @@ impl Dashboard {
                         .contains(&crate::ui_polish::normalised_query(&self.search))
             })
             .collect();
-        ui.weak(format!("{} matching records", rows.len()));
+        ui.weak(crate::format::plural(
+            rows.len(),
+            "matching record",
+            "matching records",
+        ));
         crate::ui_polish::central_scroll(ui, "resources-list", |ui| {
             for r in rows {
                 card(ui, |ui| {
@@ -541,13 +545,7 @@ fn amount(value: Option<f64>, suffix: &str) -> String {
 }
 fn duration(seconds: Option<f64>) -> String {
     seconds
-        .map(|s| {
-            if s >= 3600. {
-                format!("{:.1} hr", s / 3600.)
-            } else {
-                format!("{:.1} min", s / 60.)
-            }
-        })
+        .map(crate::format::duration_seconds)
         .unwrap_or_else(|| "—".into())
 }
 

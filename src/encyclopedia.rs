@@ -177,7 +177,7 @@ impl Encyclopedia {
                         }
                         None
                     }
-                    Ok(None) => Some("Import encyclopedia details to add game statistics, behavior and unlock information.".into()),
+                    Ok(None) => Some("Import encyclopedia details to add game statistics, behaviour and unlock information.".into()),
                     Err(error) => Some(format!("Game details unavailable: {error}. Import encyclopedia details again.")),
                 };
                 self.tree = build_tree(&doc.entries);
@@ -241,7 +241,7 @@ impl Encyclopedia {
         let mut import = false;
         if let Some(error) = &self.error {
             egui::CentralPanel::default().show(ctx, |ui| {
-                crate::ui_polish::page_header(ui, "PDA Encyclopedia");
+                crate::ui_polish::page_header(ui, "Encyclopedia");
                 ui.label(error);
                 ui.label("Import the encyclopedia from your installed Subnautica game to read entries and view their images.");
                 import = ui.button("Import encyclopedia…").clicked();
@@ -284,16 +284,20 @@ impl Encyclopedia {
                     "encyclopedia-sidebar-scroll",
                     false,
                     |ui| {
-                        crate::ui_polish::page_header(ui, "PDA Encyclopedia");
+                        crate::ui_polish::page_header(ui, "Encyclopedia");
                         crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
                         ui.weak(format!(
-                            "{} matching entries · grouped by category",
-                            matches
-                                .pda
-                                .iter()
-                                .chain(matches.reference.iter())
-                                .filter(|m| **m)
-                                .count()
+                            "{} · grouped by category",
+                            crate::format::plural(
+                                matches
+                                    .pda
+                                    .iter()
+                                    .chain(matches.reference.iter())
+                                    .filter(|m| **m)
+                                    .count(),
+                                "matching entry",
+                                "matching entries",
+                            )
                         ));
                         // A one-frame override updates each header's own persistent state.
                         let mut panel_open = (query_changed && !query.is_empty()).then_some(true);
@@ -313,7 +317,7 @@ impl Encyclopedia {
                         crate::ui_polish::resizable_section_state(
                             ui,
                             "encyclopedia-pda",
-                            "PDA Entries",
+                            "PDA entries",
                             crate::ui_polish::SECTION_HEIGHT_LG,
                             crate::ui_polish::SECTION_MIN_HEIGHT,
                             true,
@@ -336,7 +340,7 @@ impl Encyclopedia {
                         crate::ui_polish::resizable_section_state(
                             ui,
                             "encyclopedia-reference",
-                            "Game Reference",
+                            "Game reference",
                             crate::ui_polish::SECTION_HEIGHT_MD,
                             crate::ui_polish::SECTION_MIN_HEIGHT,
                             false,
@@ -484,12 +488,9 @@ impl Encyclopedia {
                             acquisition_ui(ui, &entry.details.acquisition, self.display.file_paths);
                             sections_ui(ui, &entry.details.sections, self.display);
                             if self.display.tech_name && !entry.details.techtypes.is_empty() {
-                                egui::CollapsingHeader::new("Technical identifiers").show(
-                                    ui,
-                                    |ui| {
-                                        ui.label(entry.details.techtypes.join(", "));
-                                    },
-                                );
+                                egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
+                                    ui.label(entry.details.techtypes.join(", "));
+                                });
                             }
                         });
                         if let Some(status) = &self.details_status {
@@ -753,13 +754,17 @@ fn acquisition_ui(ui: &mut egui::Ui, items: &[Acquisition], paths: bool) {
         .show(ui, |ui| {
             for item in items {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&item.method);
+                    ui.strong(crate::format::friendly_script_refs(&item.method));
                     if paths {
                         source_label(ui, item.source.as_deref());
                     }
                 });
                 if !item.description.is_empty() {
-                    ui.label(&item.description);
+                    let friendly = crate::format::friendly_script_refs(&item.description);
+                    let response = ui.label(&friendly);
+                    if friendly != item.description {
+                        response.on_hover_text(&item.description);
+                    }
                 }
                 ui.add_space(6.0);
             }
@@ -789,8 +794,12 @@ fn sections_ui(
                             {
                                 response.on_hover_text(source);
                             }
-                            let response = ui.label(&row.value);
-                            if let Some(source) = row.source.as_ref().filter(|_| display.file_paths)
+                            let friendly = crate::format::friendly_script_refs(&row.value);
+                            let response = ui.label(&friendly);
+                            if friendly != row.value {
+                                response.on_hover_text(&row.value);
+                            } else if let Some(source) =
+                                row.source.as_ref().filter(|_| display.file_paths)
                             {
                                 response.on_hover_text(source);
                             }
@@ -800,8 +809,12 @@ fn sections_ui(
                 );
                 for note in &section.notes {
                     ui.add_space(5.0);
-                    let response = ui.label(&note.text);
-                    if let Some(source) = note.source.as_ref().filter(|_| display.file_paths) {
+                    let friendly = crate::format::friendly_script_refs(&note.text);
+                    let response = ui.label(&friendly);
+                    if friendly != note.text {
+                        response.on_hover_text(&note.text);
+                    } else if let Some(source) = note.source.as_ref().filter(|_| display.file_paths)
+                    {
                         response.on_hover_text(source);
                     }
                 }
@@ -1349,8 +1362,8 @@ mod tests {
         render(&mut app, &ctx, vec![]);
         let out = render(&mut app, &ctx, vec![]);
         let text = labels(&out);
-        assert!(text.iter().any(|(s, _)| s == "PDA Entries"));
-        assert!(text.iter().any(|(s, _)| s == "Game Reference"));
+        assert!(text.iter().any(|(s, _)| s == "PDA entries"));
+        assert!(text.iter().any(|(s, _)| s == "Game reference"));
         assert!(!text.iter().any(|(s, _)| s == "tech:Knife"));
         click_label(&mut app, &ctx, "Expand all");
         let out = render(&mut app, &ctx, vec![]);

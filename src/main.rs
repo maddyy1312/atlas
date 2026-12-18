@@ -27,6 +27,7 @@ mod encyclopedia;
 mod estimates;
 mod events;
 mod filters;
+mod format;
 mod game_icon;
 mod game_profile;
 mod icon_cache;

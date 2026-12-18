@@ -371,7 +371,7 @@ fn validate_files(files: &BTreeMap<String, Box<[u8]>>) -> Result<(), String> {
     let catalog: BTreeMap<String, CatalogEntry> = json(files, "catalog.json")?;
     fail(
         catalog.len() == ids.len() && ids.iter().all(|id| catalog.contains_key(*id)),
-        "Catalog does not match imported object identifiers",
+        "Catalogue does not match imported object identifiers",
     )?;
     for (name, fields) in [
         (

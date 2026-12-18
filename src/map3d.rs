@@ -220,7 +220,7 @@ impl Viewer {
                                         if source == "mini2" {
                                             "Mini2"
                                         } else {
-                                            "Full Mesh"
+                                            "Full mesh"
                                         },
                                         cell
                                     )
@@ -1228,7 +1228,7 @@ impl Viewer {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(crate::game_profile::switcher_horizontal_clearance());
                     if let Some(a) = atlas.as_deref()
-                        && ui.button("Export Map PNG").clicked() { self.request_export(a); }
+                        && ui.button("Export map PNG").clicked() { self.request_export(a); }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(&self.detail_status).small().weak()).truncate()).on_hover_text(&self.detail_status);
                     });

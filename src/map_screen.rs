@@ -207,10 +207,10 @@ pub(crate) fn inventory_rows(ui: &mut egui::Ui, items: &[serde_json::Value]) {
             .or_default() += 1;
     }
     if counts.is_empty() {
-        ui.weak("Empty");
+        ui.weak("No items.");
     }
     for (name, count) in counts {
-        ui.label(format!("{name} ×{count}"));
+        ui.label(crate::format::quantity(name, count));
     }
 }
 pub(crate) fn color(i: usize) -> Color32 {
@@ -1236,7 +1236,7 @@ impl Atlas {
     }
     pub(crate) fn biome_panel(&mut self, ui: &mut egui::Ui) {
         let Some(b) = self.selected_biome else {
-            ui.weak("Click a biome");
+            ui.weak("Select a biome.");
             return;
         };
         ui.colored_label(color(b), &self.maps[self.layer].names[b]);
@@ -1304,7 +1304,7 @@ impl Atlas {
                     for (key, value) in &site.properties {
                         ui.label(format!("{key}: {value}"));
                     }
-                    if self.names.show_paths {ui.collapsing("Prefab", |ui| {
+                    if self.names.show_paths {ui.collapsing("Object identifiers", |ui| {
                         ui.label(egui::RichText::new(&site.prefab).small().weak());
                     });}
                     return;
@@ -1315,7 +1315,7 @@ impl Atlas {
                     _ => self.inspect_entity,
                 };
                 let Some(i) = inspected else {
-                    ui.weak("Choose an object");
+                    ui.weak("Select an object.");
                     return;
                 };
                 let variants: Vec<_> = self
@@ -1326,7 +1326,7 @@ impl Atlas {
                     .unwrap_or_else(|| vec![i]);
                 let mut chosen = i;
                 if variants.len() > 1 {
-                    crate::ui_polish::combo_box(ui, "prefab_variant", "Prefab variant", |ui| {
+                    crate::ui_polish::combo_box(ui, "prefab_variant", "Object variant", |ui| {
                             for (number,id) in variants.iter().enumerate() {
                                 ui.selectable_value(
                                     &mut chosen,
@@ -1339,9 +1339,9 @@ impl Atlas {
                 }
                 let e = &self.meta.types[chosen];
                 ui.strong(self.names.label(e));
-                ui.label(format!("Pickupable: {}", self.filters.pickupable(e))).on_hover_text("Serialized enabled root Pickupable default. Scripts, containment and inventory room can change whether pickup succeeds. Not extracted means prefab coverage is missing.");
+                ui.label(format!("Pickupable: {}", self.filters.pickupable(e))).on_hover_text("The game's default for this object. Scripts, containment and inventory room can change whether pickup succeeds.");
                 let tech = self.names.tech_name(e).unwrap_or(&e.tech);
-                if !tech.is_empty() && (self.names.show_techtype || self.names.show_techtype_id) { ui.label(format!("TechType: {}", self.names.label(e))); }
+                if !tech.is_empty() && (self.names.show_techtype || self.names.show_techtype_id) { ui.label(format!("Internal name: {}", self.names.label(e))); }
                 let mut properties = BTreeMap::new();
                 for key in [
                     self.tech_info["by_tech"].get(tech),
@@ -1359,7 +1359,7 @@ impl Atlas {
                     }
                 }
                 if properties.is_empty() {
-                    crate::ui_polish::empty_state(ui, "No additional extracted properties");
+                    crate::ui_polish::empty_state(ui, "No additional properties.");
                 }
                 crate::ui_polish::stat_grid_capped(
                     ui,
@@ -1387,7 +1387,7 @@ impl Atlas {
                 if let Some(site) = self.overlays.sites.iter().find(|site| site.prefab == e.prefab) {
                     for (key, value) in &site.properties { ui.label(format!("{key}: {value}")); }
                 }
-                if self.names.show_prefab || self.names.show_paths {ui.collapsing("Prefab",|ui| {
+                if self.names.show_prefab || self.names.show_paths {ui.collapsing("Object identifiers",|ui| {
                     if self.names.show_paths {ui.label(egui::RichText::new(&e.prefab).small().weak());}
                     if self.names.show_prefab {ui.label(egui::RichText::new(&e.id).small().weak());}
                 });}
@@ -1414,7 +1414,7 @@ impl Atlas {
                 ui.ctx().copy_text(format!("{x:.1} {y:.1} {z:.1}"));
             }
             if self.names.show_paths {
-                ui.collapsing("Game source", |ui| {
+                ui.collapsing("Technical details", |ui| {
                     ui.label(egui::RichText::new(&site.source).small().weak());
                     ui.label(egui::RichText::new(&site.prefab).small().weak());
                 });
@@ -1491,14 +1491,14 @@ impl Atlas {
                     object["inventory_status"].as_str(),
                     Some("unknown" | "partial")
                 ) {
-                    ui.label("Contents not fully available in this snapshot");
+                    ui.label("Contents not fully available in this save.");
                 }
                 if !items.is_empty() || object["inventory_status"].as_str() != Some("unknown") {
                     inventory_rows(ui, items);
                 }
             }
             if self.names.show_prefab {
-                ui.collapsing("Game identifiers", |ui| {
+                ui.collapsing("Technical details", |ui| {
                     if let Some(id) = object["id"].as_str() {
                         ui.label(format!("Object ID: {id}"));
                     }
@@ -1524,7 +1524,7 @@ impl Atlas {
             return;
         }
         let Some(pick) = self.pick else {
-            ui.label("Click a marker to inspect its coordinates and source.");
+            ui.label("Select a marker to inspect it.");
             return;
         };
         let (pos, source, key) = match pick {
@@ -1582,7 +1582,7 @@ impl Atlas {
                 .copy_text(format!("{:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]));
         }
         if self.names.show_paths {
-            ui.collapsing("Game source", |ui| {
+            ui.collapsing("Technical details", |ui| {
                 ui.label(
                     egui::RichText::new(format!("Build18/{}", self.meta.sources[source]))
                         .small()
@@ -1598,16 +1598,18 @@ impl Atlas {
                     .strong()
                     .color(crate::ui_polish::GOLD),
             );
-            ui.label(egui::RichText::new("Weights below are source weight ÷ slot density, before normalization and player-progress restrictions. These are possibilities, not guaranteed objects.").small().weak());
+            ui.label(egui::RichText::new("Weights below are source weight ÷ slot density, before normalisation and player-progress restrictions. These are possibilities, not guaranteed objects.").small().weak());
             if let Some(candidates) = self.meta.candidates.get(&s.biome.to_string()) {
                 for c in candidates.iter().filter(|c| eligible(c, &s)) {
                     if ui
                         .selectable_label(
                             self.inspect_entity == Some(c.entity),
                             format!(
-                                "{} ×{} · weight {:.4}",
-                                self.names.label(&self.meta.types[c.entity]),
-                                c.count,
+                                "{} · weight {:.4}",
+                                crate::format::quantity(
+                                    &self.names.label(&self.meta.types[c.entity]),
+                                    c.count
+                                ),
                                 c.weight / s.density
                             ),
                         )

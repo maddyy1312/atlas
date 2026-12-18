@@ -225,7 +225,7 @@ impl Planner {
             .map_err(|e| e.to_string())
             .and_then(|b| {
                 if b.len() > 32 * 1024 * 1024 {
-                    return Err("Base planner catalog exceeds its supported size".into());
+                    return Err("Base planner catalogue exceeds its supported size".into());
                 }
                 serde_json::from_slice::<Dataset>(&b).map_err(|e| e.to_string())
             })
@@ -311,14 +311,13 @@ impl Planner {
                     .ingredients
                     .iter()
                     .map(|i| {
-                        format!(
-                            "{} ×{}",
+                        crate::format::quantity(
                             self.catalog
                                 .items
                                 .get(&i.item)
                                 .map(|i| i.name.as_str())
                                 .unwrap_or(&i.item),
-                            i.quantity
+                            i.quantity,
                         )
                     })
                     .collect::<Vec<_>>()
@@ -333,7 +332,10 @@ impl Planner {
             ui.horizontal(|ui| {
                 self.icon(ui, &piece);
                 ui.vertical(|ui| {
-                    if ui.selectable_label(active, &piece.name).clicked() {
+                    if ui
+                        .selectable_label(active, crate::format::piece_name(&piece.name))
+                        .clicked()
+                    {
                         if self.selected_piece.as_deref() != Some(piece.key()) {
                             self.auto_slot = true;
                             self.slot = 0;
@@ -816,7 +818,7 @@ impl Planner {
                         continue;
                     };
                     let name = rules::find_piece(&self.data.pieces, &placement.tech)
-                        .map(|p| p.name.clone())
+                        .map(|p| crate::format::piece_name(&p.name))
                         .unwrap_or(placement.tech);
                     let children: Vec<_> = self
                         .plan
@@ -863,7 +865,7 @@ impl Planner {
                     .body(|ui| {
                         for (child, tech) in children {
                             let name = rules::find_piece(&self.data.pieces, &tech)
-                                .map(|p| p.name.clone())
+                                .map(|p| crate::format::piece_name(&p.name))
                                 .unwrap_or(tech);
                             ui.horizontal(|ui| {
                                 if ui
@@ -1024,7 +1026,7 @@ impl Planner {
             .map(|p| p.name.as_str())
             .unwrap_or(id);
         if ui
-            .checkbox(&mut checked, format!("{name} ×{count}"))
+            .checkbox(&mut checked, crate::format::quantity(name, count))
             .changed()
         {
             self.catalog.set_checked(plan, id, checked);
@@ -1182,7 +1184,7 @@ impl Planner {
         crate::ui_polish::resizable_section(
             ui,
             "base-components",
-            "Base Components",
+            "Base components",
             crate::ui_polish::SECTION_HEIGHT_MD,
             crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| self.component_tree(ui),
@@ -1206,7 +1208,7 @@ impl Planner {
         crate::ui_polish::resizable_section(
             ui,
             "base-structural",
-            "Structural Integrity",
+            "Structural integrity",
             crate::ui_polish::SECTION_HEIGHT_SM,
             crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| {
@@ -1276,13 +1278,40 @@ impl Planner {
                         .any(|p| p.tech == "BaseControlRoom");
                     ui.add_enabled_ui(control_room, |ui| {
                         egui::CollapsingHeader::new("Control Room power settings").show(ui, |ui| {
-                            ui.weak("Turn room loads off for the power estimate. Generators continue supplying the base.");
+                            ui.weak("Turn room loads off for the power estimate.");
                             for index in 0..self.plan.placements.len() {
                                 let placement = &self.plan.placements[index];
-                                let Some(piece) = rules::find_piece(&self.data.pieces, &placement.tech) else { continue; };
-                                if !piece.is_cell() || matches!(piece.cell_type.as_str(), "Foundation" | "RechargePlatform" | "ControlRoom" | "ControlRoomRotated") { continue; }
+                                let Some(piece) =
+                                    rules::find_piece(&self.data.pieces, &placement.tech)
+                                else {
+                                    continue;
+                                };
+                                if !piece.is_cell()
+                                    || matches!(
+                                        piece.cell_type.as_str(),
+                                        "Foundation"
+                                            | "RechargePlatform"
+                                            | "ControlRoom"
+                                            | "ControlRoomRotated"
+                                    )
+                                {
+                                    continue;
+                                }
                                 let mut powered = !placement.unpowered;
-                                if ui.push_id(placement.id, |ui| ui.checkbox(&mut powered, format!("{} · {}", piece.name, placement.id))).inner.changed() {
+                                if ui
+                                    .push_id(placement.id, |ui| {
+                                        ui.checkbox(
+                                            &mut powered,
+                                            format!(
+                                                "{} · {}",
+                                                crate::format::piece_name(&piece.name),
+                                                placement.id
+                                            ),
+                                        )
+                                    })
+                                    .inner
+                                    .changed()
+                                {
                                     self.plan.placements[index].unpowered = !powered;
                                     self.dirty = true;
                                 }
@@ -1323,12 +1352,12 @@ impl Planner {
                     let piece = &self.plan.placements[index];
                     if crate::base_planner_energy::is_thermal(&piece.tech) {
                         let name = rules::find_piece(&self.data.pieces, &piece.tech)
-                            .map(|p| p.name.as_str())
-                            .unwrap_or(&piece.tech);
+                            .map(|p| crate::format::piece_name(&p.name))
+                            .unwrap_or_else(|| piece.tech.clone());
                         let mut temperature = piece.temperature;
                         let changed = ui
                             .push_id(piece.id, |ui| {
-                                ui.label(name);
+                                ui.label(&name);
                                 crate::ui_polish::slider(
                                     ui,
                                     egui::Slider::new(&mut temperature, 0.0..=200.0)
@@ -1349,9 +1378,13 @@ impl Planner {
                 for index in 0..self.plan.attachments.len() {
                     let piece = &self.plan.attachments[index];
                     if crate::base_planner_energy::is_thermal(&piece.tech) {
+                        let name = rules::find_piece(&self.data.pieces, &piece.tech)
+                            .map(|p| crate::format::piece_name(&p.name))
+                            .unwrap_or_else(|| piece.tech.clone());
                         let mut temperature = piece.temperature;
                         let changed = ui
                             .push_id(piece.id, |ui| {
+                                ui.label(&name);
                                 crate::ui_polish::slider(
                                     ui,
                                     egui::Slider::new(&mut temperature, 0.0..=200.0)
@@ -1374,26 +1407,26 @@ impl Planner {
                     crate::ui_polish::stat(
                         ui,
                         "Production",
-                        format!("{:.2} /s", summary.production),
+                        crate::format::power_rate(summary.production),
                         crate::ui_polish::GREEN,
                     );
                     crate::ui_polish::stat(
                         ui,
                         "Consumption",
-                        format!("{:.2} /s", summary.consumption),
+                        crate::format::power_rate(summary.consumption),
                         crate::ui_polish::GOLD,
                     );
                     crate::ui_polish::stat(
                         ui,
                         "Capacity",
-                        format!("{:.0} power", summary.capacity),
+                        crate::format::power(summary.capacity),
                         crate::ui_polish::ACCENT,
                     );
                     ui.separator();
                     crate::ui_polish::stat(
                         ui,
                         "Balance",
-                        format!("{:+.2} /s", summary.production - summary.consumption),
+                        crate::format::power_rate_signed(summary.production - summary.consumption),
                         if summary.production >= summary.consumption {
                             crate::ui_polish::GREEN
                         } else {
@@ -1878,7 +1911,7 @@ impl Planner {
                             } else {
                                 "Placing"
                             },
-                            piece.name
+                            crate::format::piece_name(&piece.name)
                         ),
                         crate::ui_polish::ACCENT,
                     );
@@ -1904,7 +1937,7 @@ impl Planner {
                 {
                     self.rotate_selection();
                 }
-                if ui.button("Deselect catalog piece").clicked() {
+                if ui.button("Deselect catalogue piece").clicked() {
                     self.selected_piece = None;
                 }
                 let remove_selected = ui.add_enabled(
@@ -1917,14 +1950,14 @@ impl Planner {
                 } else if remove_selected.clicked() {
                     self.remove_selected();
                 }
-                import = ui.button("Manage / replace planner data").clicked();
+                import = ui.button("Manage planner data…").clicked();
             });
         ui.separator();
         self.saved_plans_panel(ui);
         crate::ui_polish::resizable_section(
             ui,
             "base-catalog-section",
-            "Catalog",
+            "Catalogue",
             crate::ui_polish::SECTION_HEIGHT_LG,
             crate::ui_polish::SECTION_MIN_HEIGHT,
             |ui| {
@@ -1934,9 +1967,14 @@ impl Planner {
                 for (i, piece) in self.data.pieces.iter().enumerate() {
                     if Self::catalog_piece_visible(piece)
                         && (query.is_empty()
-                            || format!("{} {}", piece.name, piece.tech)
-                                .to_lowercase()
-                                .contains(&query))
+                            || format!(
+                                "{} {} {}",
+                                piece.name,
+                                crate::format::piece_name(&piece.name),
+                                piece.tech
+                            )
+                            .to_lowercase()
+                            .contains(&query))
                     {
                         tree.insert(&piece.category, i);
                     }
@@ -2008,7 +2046,7 @@ impl Planner {
         }
         if self.error.is_some() {
             let mut import = false;
-            egui::CentralPanel::default().show(ctx,|ui|{crate::ui_polish::page_header(ui,"Base Planning");ui.label("Import Habitat Builder pieces, models and building rules from your installed game.");import=ui.button("Import base planning data").clicked();if self.root.join("base-planner.json").exists(){ui.weak(self.error.as_deref().unwrap_or_default());}});
+            egui::CentralPanel::default().show(ctx,|ui|{crate::ui_polish::page_header(ui,"Base Planning");ui.label("Import Habitat Builder pieces, models and building rules from your installed game.");import=ui.button("Import base planning data…").clicked();if self.root.join("base-planner.json").exists(){ui.weak(self.error.as_deref().unwrap_or_default());}});
             return import;
         }
         let import = self.sidebars(ctx);

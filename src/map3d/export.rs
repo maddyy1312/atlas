@@ -400,7 +400,7 @@ impl Queue {
                     &crate::estimates::remaining(job.started, job.progress),
                     |ui| {
                         cancel = ui.button("Cancel").clicked();
-                        if ui.button("View Queue").clicked() {
+                        if ui.button("View queue").clicked() {
                             self.open = true;
                         }
                         ui.label(format!("{} in queue", self.pending.len()));
@@ -410,8 +410,8 @@ impl Queue {
         } else if !self.history.is_empty() {
             egui::TopBottomPanel::bottom("png_export_progress").show(ctx, |ui| {
                 crate::status_bar::row(ui, false, "PNG exports", 1., &self.history[0], "", |ui| {
-                    dismiss = ui.button("Dismiss").clicked();
-                    if ui.button("View Queue").clicked() {
+                    dismiss = ui.button("Close").clicked();
+                    if ui.button("View queue").clicked() {
                         self.open = true;
                     }
                     ui.label(format!("{} in queue", self.pending.len()));
@@ -600,7 +600,7 @@ impl Viewer {
                 .copied()
                 .unwrap_or("Cave")
         } else if atlas.layer == 6 {
-            "Height Slice"
+            "Height slice"
         } else {
             LAYER_NAMES[atlas.layer]
         };
@@ -634,7 +634,7 @@ impl Viewer {
         let mut close = false;
         let mut start = None;
         let render_ui = |ui: &mut egui::Ui| {
-            ui.heading("Export Map PNG");
+            ui.heading("Export map PNG");
             match &mut state {
                 ExportState::Destination(path) => {
                     ui.label("Save PNG to");
@@ -676,14 +676,14 @@ impl Viewer {
                         ui.checkbox(&mut self.export_options.subgrid, "Sub-gridlines (20 m)");
                         ui.checkbox(&mut self.export_options.biome, "Biome colour");
                         ui.checkbox(&mut self.export_options.borders, "Biome borders");
-                        ui.checkbox(&mut self.export_options.texture, "Terrain Textures");
+                        ui.checkbox(&mut self.export_options.texture, "Terrain textures");
                         ui.checkbox(&mut self.export_options.depth, "Terrain depth");
                         ui.checkbox(&mut self.export_options.floating_island, "Render floating island");
                         ui.checkbox(&mut self.export_options.fast_png, "Fast PNG compression").on_hover_text("Faster lossless encoding, with larger files. Disable for smaller PNG files.");
                         ui.checkbox(&mut self.export_options.aurora, "Aurora");
                     });
                     if atlas.object_renders_enabled {
-                        ui.collapsing("Object Renders", |ui| {
+                        ui.collapsing("Object renders", |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.checkbox(&mut self.export_options.wrecks, "Wrecks");
                                 ui.checkbox(&mut self.export_options.lifepods, "Lifepods");

@@ -216,7 +216,9 @@ impl Dashboard {
         }
         ui.horizontal(|ui| {
             ui.weak(format!(
-                "{shown} of {total} shown · A\u{2013}Z within each category"
+                "{} of {} shown · A\u{2013}Z within each category",
+                crate::format::grouped(shown),
+                crate::format::grouped(total)
             ));
         });
         // Expand/Collapse all for the category groups. While searching,

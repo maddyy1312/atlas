@@ -106,7 +106,7 @@ impl Atlas {
                                         self.center = self.goto;
                                         self.zoom = 5.0;
                                     }
-                                    let clear = ui.add_enabled(self.goto_marker.is_some(), egui::Button::new("Clear hitmarker")); if self.goto_marker.is_none() { clear.on_disabled_hover_text("No hitmarker is set. Use Go first."); } else if clear.clicked() { self.goto_marker = None; }
+                                    let clear = ui.add_enabled(self.goto_marker.is_some(), egui::Button::new("Clear marker")); if self.goto_marker.is_none() { clear.on_disabled_hover_text("No marker is set. Use Go first."); } else if clear.clicked() { self.goto_marker = None; }
                                 });
                             },
                         );
@@ -117,7 +117,7 @@ impl Atlas {
                                 let old_cave = self.cave_step;
                                 ui.horizontal(|ui| {
                                     ui.selectable_value(&mut self.small_caves, false, "Biomes");
-                                    ui.selectable_value(&mut self.small_caves, true, "Small Caves");
+                                    ui.selectable_value(&mut self.small_caves, true, "Small caves");
                                 });
                                 if self.small_caves {
                                     let names = maps::small_cave_names_for(&self.meta);
@@ -207,11 +207,11 @@ impl Atlas {
                                 }
                                 if view.is_none(){self.planning.controls(ui,&self.meta);}
                                 ui.collapsing("Options", |ui| {
-                                    ui.checkbox(&mut self.depth_view, "Terrain Depth");
-                                    ui.checkbox(&mut self.biome_map, "Biome Map");
+                                    ui.checkbox(&mut self.depth_view, "Terrain depth");
+                                    ui.checkbox(&mut self.biome_map, "Biome map");
                                     let available = self.map_data_root.join("terrain-colours/index.json").is_file();
-                                    let terrain = ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain Textures"));
-                                    if available { terrain.on_hover_text("Show the game's ground textures in both maps."); } else { terrain.on_disabled_hover_text("Import Terrain Textures in Import data."); }
+                                    let terrain = ui.add_enabled(available, egui::Checkbox::new(&mut self.terrain_colours, "Terrain textures"));
+                                    if available { terrain.on_hover_text("Show the game's ground textures in both maps."); } else { terrain.on_disabled_hover_text("Import Terrain textures in Import data."); }
                                     if !self.meta.is_below_zero() { ui.checkbox(&mut self.render_floating_island, "Render floating island"); }
                                     ui.checkbox(&mut self.terrain_lod, "Distance-based terrain LOD")
                                         .on_hover_text("Turn off to load and render every tile at the selected import’s full detail in both maps. This can use substantially more memory and take longer to load.");
@@ -224,7 +224,7 @@ impl Atlas {
                                         .checkbox(&mut self.spawn, "Possible spawn slots")
                                         .changed();
                                     ui.add_enabled_ui(self.spawn, |ui| {
-                                        let all_slots = ui.checkbox(&mut self.all_slots, "All Slots");
+                                        let all_slots = ui.checkbox(&mut self.all_slots, "All slots");
                                         if !self.spawn { all_slots.clone().on_disabled_hover_text("Enable Possible spawn slots first."); }
                                         self.dirty |= all_slots.changed();
                                     });
@@ -240,7 +240,7 @@ impl Atlas {
                                     }
                                 });
                                 if self.object_renders_enabled {
-                                  ui.collapsing("Object Renders", |ui| {
+                                  ui.collapsing("Object renders", |ui| {
                                     ui.checkbox(&mut self.alien_bases,"Alien bases");
                                     if self.alien_bases {ui.checkbox(&mut self.alien_base_textures,"Alien base model textures");}
                                     ui.checkbox(&mut self.degasi_bases,"Degasi bases");
@@ -280,7 +280,7 @@ impl Atlas {
                                     if !self.meta.is_below_zero() {
                                     ui.checkbox(&mut self.start_area, "Lifepod 5 start area");
                                     self.dirty |= ui
-                                        .checkbox(&mut self.lifepods, "Wrecked Lifepods")
+                                        .checkbox(&mut self.lifepods, "Wrecked lifepods")
                                         .changed();
                                     }
                                     if self.alien_arches_enabled {self.overlays.arch_controls(ui);}
@@ -289,7 +289,7 @@ impl Atlas {
                             },
                         );
                         crate::ui_polish::resizable_section_enabled(
-                            ui, "map-save-data", "Save Data", crate::ui_polish::SECTION_HEIGHT_MD, crate::ui_polish::SECTION_MIN_HEIGHT, false, None,
+                            ui, "map-save-data", "Save data", crate::ui_polish::SECTION_HEIGHT_MD, crate::ui_polish::SECTION_MIN_HEIGHT, false, None,
                             self.save.is_some(),
                             Some("load a save first"),
                             |ui| {
@@ -302,7 +302,7 @@ impl Atlas {
                                 ui.checkbox(&mut self.save_storage, "Storage");
                                 ui.checkbox(&mut self.locators_across_layers, "Player / vehicles across layers");
                                 ui.checkbox(&mut self.save_radiation, "Current radiation radius");
-                                ui.collapsing("Loaded Slots", |ui| {
+                                ui.collapsing("Loaded slots", |ui| {
                                     crate::ui_polish::search_field_secondary(ui, &mut self.loaded_search, "Search loaded objects…");
                                     let query = crate::ui_polish::normalised_query(&self.loaded_search);
                                     for (category, rows) in &self.loaded_groups {
@@ -406,7 +406,7 @@ impl Atlas {
                                 ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots · grouped by category").small().weak());
                                 ui.collapsing("Unfilled possible slots", |ui| {
                                     ui.add_enabled_ui(self.save.is_some(), |ui| { let slots = ui.checkbox(&mut self.save_slots, "Show saved slot locations"); if self.save.is_none() { slots.on_disabled_hover_text("Load a save in Saves first."); } });
-                                    if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", save["slots"].as_array().map_or(0, Vec::len))); }
+                                    if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", crate::format::grouped(save["slots"].as_array().map_or(0, Vec::len)))); }
                                 });
                             },
                         );
@@ -430,7 +430,7 @@ impl Atlas {
                     crate::ui_polish::resizable_section_state(
                         ui,
                         "map-object-data",
-                        "Object Data",
+                        "Object data",
                         crate::ui_polish::SECTION_HEIGHT_LG,
                         crate::ui_polish::SECTION_MIN_HEIGHT,
                         true,
@@ -448,7 +448,7 @@ impl Atlas {
                     crate::ui_polish::resizable_section_state(
                         ui,
                         "map-marker-colors",
-                        "Marker colors",
+                        "Marker colours",
                         crate::ui_polish::SECTION_HEIGHT_MD,
                         crate::ui_polish::SECTION_MIN_HEIGHT,
                         false,
@@ -466,7 +466,7 @@ impl Atlas {
                             ui.colored_label(crate::overlays::BLUE_BRINE_COLOR, "Non-acidic brine");
                             ui.label(
                             egui::RichText::new(
-                                "Dots = placement · Small squares = possible slot · Gray = visited",
+                                "Dots = placement · Small squares = possible slot · Grey = visited",
                             )
                             .small()
                             .weak(),
@@ -489,9 +489,9 @@ impl Atlas {
                     );
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} placements · {} slots",
-                            self.objects.len(),
-                            self.slots.len()
+                            "{} · {}",
+                            crate::format::plural(self.objects.len(), "placement", "placements"),
+                            crate::format::plural(self.slots.len(), "slot", "slots")
                         ))
                         .small()
                         .weak(),
@@ -1123,16 +1123,16 @@ impl Atlas {
                         if h > 0.0 {
                             format!(" · Elevation {h:.0} m")
                         } else {
-                            format!(" · Terrain Depth {:.0} m", -h)
+                            format!(" · Terrain depth {:.0} m", -h)
                         }
                     })
                     .unwrap_or_default();
                 self.status = format!(
                     "{} placed · {} slots · {} drawn · {} save markers{}",
-                    self.visible_objects.len(),
-                    self.visible_slots.len(),
-                    drawn,
-                    saved_drawn,
+                    crate::format::grouped(self.visible_objects.len()),
+                    crate::format::grouped(self.visible_slots.len()),
+                    crate::format::grouped(drawn),
+                    crate::format::grouped(saved_drawn),
                     coords
                         .map(|p| format!(" · X {:.0}, Z {:.0}", p[0], p[1]))
                         .unwrap_or_default()
@@ -1141,7 +1141,7 @@ impl Atlas {
                     // Keep the button clear of the floating switcher pill.
                     ui.add_space(crate::game_profile::switcher_horizontal_clearance());
                     if let Some((viewer, _)) = terrain_view.as_mut()
-                        && ui.button("Export Map PNG").clicked()
+                        && ui.button("Export map PNG").clicked()
                     {
                         viewer.request_export(self);
                     }

@@ -188,7 +188,7 @@ impl Crafting {
             .map_err(|e| e.to_string())
             .and_then(|meta| {
                 if meta.len() > 32 * 1024 * 1024 {
-                    Err("Recipes catalog exceeds its supported size".into())
+                    Err("Recipes catalogue exceeds its supported size".into())
                 } else {
                     std::fs::read_to_string(self.data_dir.join("recipes.json"))
                         .map_err(|e| e.to_string())
@@ -370,7 +370,7 @@ impl Crafting {
                 }
                 self.check_item(ui, &node.id, &item.name);
                 ui.label(
-                    RichText::new(format!("× {}", node.quantity))
+                    RichText::new(crate::format::times(node.quantity))
                         .color(ACCENT)
                         .strong(),
                 );
@@ -402,17 +402,17 @@ impl Crafting {
                     self.check_item(
                         ui,
                         &node.id,
-                        &format!("{}   × {}", item.name, node.quantity),
+                        &crate::format::quantity(&item.name, node.quantity),
                     );
                 })
                 .body(|ui| {
                     if item.output > 1 {
                         ui.label(
                             RichText::new(format!(
-                                "{} craft(s) · {} produced · {} spare",
-                                node.batches,
-                                node.batches * item.output,
-                                node.batches * item.output - node.quantity
+                                "{} · {} produced · {} spare",
+                                crate::format::plural(node.batches, "craft", "crafts"),
+                                crate::format::grouped(node.batches * item.output),
+                                crate::format::grouped(node.batches * item.output - node.quantity)
                             ))
                             .small()
                             .color(MUTED),
@@ -470,7 +470,7 @@ impl Crafting {
             egui::CentralPanel::default().show(ctx, |ui| {
                 crate::ui_polish::page_header(ui, "Crafting");
                 ui.label("Import recipes from your installed game to plan builds and materials.");
-                import = ui.button("Import crafting recipes").clicked();
+                import = ui.button("Import crafting recipes…").clicked();
                 if !self.data_dir.join("recipes.json").exists() {
                     return;
                 }
@@ -490,88 +490,142 @@ impl Crafting {
             .resizable(true)
             .show(ctx, |ui| {
                 crate::ui_polish::sidebar_scroll_pill(ui, "crafting-sidebar-scroll", false, |ui| {
-                crate::ui_polish::resizable_section_state(
-                    ui, "crafting-options", "Options", crate::ui_polish::SECTION_HEIGHT_LG, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
-                let available=self.snapshot.as_ref().is_some_and(|s|s["inventory_items"].is_array());
-                let inventory = ui.add_enabled(available,egui::Checkbox::new(&mut self.use_inventory,"Use inventory from selected save")); if !available { inventory.on_disabled_hover_text("Load a save with inventory data in Saves first."); }
-                if self.use_inventory&&available{ui.horizontal(|ui|{ui.checkbox(&mut self.player_stock,"Player");ui.checkbox(&mut self.storage_stock,"Storage / vehicles");});}
-                if self.snapshot.is_some()&&!available{ui.weak("Refresh the selected save to read crafting stock.");}
-                if self.snapshot.as_ref().is_some_and(|s|s["coverage"]["partial"]==true){ui.weak("Save coverage is partial; some supplies may not be available in this snapshot.");}
-                if !self.catalog.items.values().any(|item| item.icon.is_some()) {
-                    import_icons = ui.button("Import item icons").clicked();
-                }
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.show_icons, "Show icons");
-                    let reset = ui.add_enabled(
-                        !self.plan.selected.is_empty() || !self.plan.gathered.is_empty(),
-                        crate::ui_polish::danger_button("Reset all\u{2026}"),
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "crafting-options",
+                        "Options",
+                        crate::ui_polish::SECTION_HEIGHT_LG,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
+                        true,
+                        None,
+                        |ui| {
+                            let available = self
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| s["inventory_items"].is_array());
+                            let inventory = ui.add_enabled(
+                                available,
+                                egui::Checkbox::new(
+                                    &mut self.use_inventory,
+                                    "Use inventory from selected save",
+                                ),
+                            );
+                            if !available {
+                                inventory.on_disabled_hover_text(
+                                    "Load a save with inventory data in Saves first.",
+                                );
+                            }
+                            if self.use_inventory && available {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.player_stock, "Player");
+                                    ui.checkbox(&mut self.storage_stock, "Storage / vehicles");
+                                });
+                            }
+                            if self.snapshot.is_some() && !available {
+                                ui.weak("Refresh the selected save to read crafting stock.");
+                            }
+                            if self
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| s["coverage"]["partial"] == true)
+                            {
+                                ui.weak("Save coverage is partial; some supplies may be missing.");
+                            }
+                            if !self.catalog.items.values().any(|item| item.icon.is_some()) {
+                                import_icons = ui.button("Import item icons…").clicked();
+                            }
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.show_icons, "Show icons");
+                                let reset = ui.add_enabled(
+                                    !self.plan.selected.is_empty()
+                                        || !self.plan.gathered.is_empty(),
+                                    crate::ui_polish::danger_button("Reset all\u{2026}"),
+                                );
+                                if self.plan.selected.is_empty() && self.plan.gathered.is_empty() {
+                                    reset.on_disabled_hover_text(
+                                        "The crafting plan is already empty.",
+                                    );
+                                } else if reset.clicked() {
+                                    self.confirm_reset = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.categories, false, "All items");
+                                ui.selectable_value(&mut self.categories, true, "By category");
+                            });
+                            crate::ui_polish::search_field(
+                                ui,
+                                &mut self.search,
+                                "Search items or categories…",
+                            );
+                            ui.checkbox(&mut self.selected_only, "Show selected only");
+                            ui.checkbox(&mut self.show_legacy, "Show legacy recipes");
+                        },
                     );
-                    if self.plan.selected.is_empty() && self.plan.gathered.is_empty() {
-                        reset.on_disabled_hover_text("The crafting plan is already empty.");
-                    } else if reset.clicked() {
-                        self.confirm_reset = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.categories, false, "All items");
-                    ui.selectable_value(&mut self.categories, true, "By category");
-                });
-                crate::ui_polish::search_field(
-                    ui,
-                    &mut self.search,
-                    "Search items or categories…",
-                );
-                ui.checkbox(&mut self.selected_only, "Show selected only");
-                ui.checkbox(&mut self.show_legacy, "Show legacy recipes");
-                    },
-                );
-                let query = crate::ui_polish::normalised_query(&self.search);
-                let browse=self.browse.filter(&self.plan,query.clone(),self.show_legacy,self.selected_only);
-                let items=&browse.items;
-                ui.label(
-                    RichText::new(format!(
-                        "{} matching items · A\u{2013}Z · Set quantity to add to your plan",
-                        items.len()
-                    ))
-                    .small()
-                    .color(MUTED),
-                );
-                crate::ui_polish::resizable_section_state(
-                    ui, "crafting-items", "Items", crate::ui_polish::SECTION_HEIGHT_XL, crate::ui_polish::SECTION_MIN_HEIGHT, true, None, |ui| {
-                        if items.is_empty() {
-                            crate::ui_polish::empty_state(ui, "No matching items.");
-                        }
-                        if self.categories {
-                            let mut expand_all = None;
-                            crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
-                            if let Some(open) = expand_all {
-                                fn paths(
-                                    tree: &CategoryNode,
-                                    path: &str,
-                                    out: &mut Vec<String>,
-                                ) {
-                                    for (name, child) in &tree.children {
-                                        let path = format!("{path}/{name}");
-                                        out.push(path.clone());
-                                        paths(child, &path, out);
+                    let query = crate::ui_polish::normalised_query(&self.search);
+                    let browse = self.browse.filter(
+                        &self.plan,
+                        query.clone(),
+                        self.show_legacy,
+                        self.selected_only,
+                    );
+                    let items = &browse.items;
+                    ui.label(
+                        RichText::new(format!(
+                            "{} matching items · A\u{2013}Z · Set quantity to add to your plan",
+                            items.len()
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    crate::ui_polish::resizable_section_state(
+                        ui,
+                        "crafting-items",
+                        "Items",
+                        crate::ui_polish::SECTION_HEIGHT_XL,
+                        crate::ui_polish::SECTION_MIN_HEIGHT,
+                        true,
+                        None,
+                        |ui| {
+                            if items.is_empty() {
+                                crate::ui_polish::empty_state(ui, "No matching items.");
+                            }
+                            if self.categories {
+                                let mut expand_all = None;
+                                crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
+                                if let Some(open) = expand_all {
+                                    fn paths(
+                                        tree: &CategoryNode,
+                                        path: &str,
+                                        out: &mut Vec<String>,
+                                    ) {
+                                        for (name, child) in &tree.children {
+                                            let path = format!("{path}/{name}");
+                                            out.push(path.clone());
+                                            paths(child, &path, out);
+                                        }
+                                    }
+                                    let mut all = Vec::new();
+                                    paths(&browse.tree, "categories", &mut all);
+                                    if open {
+                                        self.category_closed.clear();
+                                    } else {
+                                        self.category_closed.extend(all);
                                     }
                                 }
-                                let mut all = Vec::new();
-                                paths(&browse.tree, "categories", &mut all);
-                                if open {
-                                    self.category_closed.clear();
-                                } else {
-                                    self.category_closed.extend(all);
+                                self.category_tree(
+                                    ui,
+                                    &browse.tree,
+                                    "categories",
+                                    !query.is_empty(),
+                                );
+                            } else {
+                                for item in items {
+                                    self.item_row(ui, item);
                                 }
                             }
-                            self.category_tree(ui,&browse.tree,"categories",!query.is_empty());
-                        } else {
-                            for item in items {
-                                self.item_row(ui, item);
-                            }
-                        }
-                    },
-                );
+                        },
+                    );
                 });
             });
         egui::CentralPanel::default().show(ctx, |ui| {

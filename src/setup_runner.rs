@@ -36,7 +36,7 @@ pub(super) enum ImportMode {
 impl ImportMode {
     pub(super) fn title(&self) -> &'static str {
         match self {
-            Self::Profile(_) => "Map Imports",
+            Self::Profile(_) => "Map imports",
             Self::Section(_) => "Import data",
             Self::Full => "Set up Atlas",
             Self::Encyclopedia => "Import encyclopedia",
@@ -50,13 +50,13 @@ impl ImportMode {
                 "Import or remove one independently saved map. Other saved maps and core data are preserved."
             }
             Self::Section(_) => {
-                "Select the installation for the game selected in the bottom-right switcher. Only the selected dataset is replaced."
+                "Select the installation for the game selected in the bottom-right switcher. Only the selected section is replaced."
             }
             Self::Full => {
                 "Select your installed game to build the map and object database locally."
             }
             Self::Encyclopedia => {
-                "Select your installed game to import PDA encyclopedia entries and their images."
+                "Select your installed game to import encyclopedia entries and their images."
             }
             Self::Crafting => "Select your installed game to import crafting recipes.",
             Self::Events => {

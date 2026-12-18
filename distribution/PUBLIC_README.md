@@ -9,7 +9,7 @@ Atlas is an unofficial Subnautica companion featuring an **Interactive Map**, **
 - **Base Planning:** plan bases in 3D, connect rooms, add components, and track materials, structural integrity, and power. Save whole plans or individual bases and estimate power storage over day/night cycles.
 - **Raw Materials and Crafting Calculator:** select multiple items and quantities, expand recipes down to raw materials, and follow synchronized checklists. Optionally subtract supplies from an imported save.
 - **Tools:** plan food and gardens, track completion, compare base locations, follow story progression, look up renewables, plan blueprint unlocks and calculate reactor fuel. Share base designs in one `.atlasplan` file.
-- **Saved bases:** bring supported base rooms and fittings from a save into the Base Planner. A preview lists any pieces that cannot be reconstructed.
+- **Saved bases:** bring supported base rooms and fittings from a save into the Base Planner. Atlas lists any pieces that cannot be reconstructed.
 - **Save Data Importing:** view saved objects, inventories, player locations, and progression alongside the imported game information. Saves are read-only.
 
 ## Download and set up
@@ -57,9 +57,9 @@ by version and checksum before they are run.
 ## Using Atlas
 
 - **Map:** choose a biome or cave layer, search for objects, and enable the overlays you want. Possible spawn slots are not guaranteed object locations. Add personal markers or export a map as a PNG.
-- **Detailed Encyclopedia:** browse collapsible PDA categories, read entries and view images. Game Reference adds available item properties and unlock information.
+- **Detailed Encyclopedia:** browse collapsible PDA categories, read entries and view images. The game reference adds available item properties and unlock information.
 - **Raw Materials and Crafting Calculator:** select items and quantities, then check off the required materials. The crafting-step list and material hierarchy stay in sync.
-- **Base Planning:** build a 3D plan, manage interiors and components, review material, integrity and energy requirements, and save or combine bases. This feature is a preview.
+- **Base Planning:** build a 3D plan, manage interiors and components, review material, integrity and energy requirements, and save or combine bases.
 - **Events:** browse radio messages and story events, their requirements, and imported audio. Expect spoilers.
 - **Saves:** load a save folder to see available progress, inventories and saved objects. Use **Load / Refresh** after saving in-game. Atlas never edits the save.
 - **Settings:** adjust text and marker sizes, object labels, and the game-data storage folder.
@@ -71,17 +71,17 @@ Screenshots show locally imported game data. Game assets are not included in the
 <table style="table-layout: fixed; width: 100%;">
 <tr>
 <td width="33%" align="center"><strong>Interactive Map</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/map-biomes.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/map-biomes.png" alt="Interactive Map" width="100%"></a></td>
-<td width="33%" align="center"><strong>Terrain Textures</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/map-terrain.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/map-terrain.png" alt="Terrain Textures" width="100%"></a></td>
+<td width="33%" align="center"><strong>Terrain textures</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/map-terrain.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/map-terrain.png" alt="Terrain textures" width="100%"></a></td>
 <td width="33%" align="center"><strong>Detailed Encyclopedia</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/encyclopedia.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/encyclopedia.png" alt="Detailed Encyclopedia" width="100%"></a></td>
 </tr>
 <tr>
-<td width="33%" align="center"><strong>Base Planning — preview</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/base-planning.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/base-planning.png" alt="Base Planning — preview" width="100%"></a></td>
+<td width="33%" align="center"><strong>Base Planning</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/base-planning.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/base-planning.png" alt="Base Planning" width="100%"></a></td>
 <td width="33%" align="center"><strong>Materials and Crafting</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/crafting.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/crafting.png" alt="Materials and Crafting" width="100%"></a></td>
 <td width="33%" align="center"><strong>Events and Radio</strong><br><a href="https://maddyy1312.github.io/atlas-downloads/screenshots/events-radio.png"><img src="https://maddyy1312.github.io/atlas-downloads/screenshots/events-radio.png" alt="Events and Radio" width="100%"></a></td>
 </tr>
 </table>
 
-Existing users can import **Import data → Planning → Farming, food and resource renewal** for the new food and resource tables. Missing reference inputs are prepared automatically. Refresh a loaded save to read its crafting supplies. Temperature and power forecasts are estimates; scanner slots show possibilities rather than guaranteed spawns.
+Existing users can import **Import data → Tools → Farming, food and resource renewal** for the new food and resource tables. Missing reference inputs are prepared automatically. Refresh a loaded save to read its crafting supplies. Temperature and power forecasts are estimates; scanner slots show possibilities rather than guaranteed spawns.
 
 ## Manage imported data
 
@@ -102,8 +102,8 @@ By default, Atlas stores its files here, with imported content in the `data` sub
 These features are experimental and disabled by default. Enable them individually under **Settings → Unfinished**:
 
 - **3D Map:** move around and rotate the terrain, including cave views. Choose Orbit or First person controls.
-- **Object Renders:** display models of the Aurora, alien/Degasi bases, wrecks, lifepods and static props. Enabling this reveals **Map layer → Object Renders**. Import the matching models and textures in Import data first. The same options are available for PNG exports.
-- **Alien Arches:** show arches and their links under **Map layer → Overlays**, after importing the relevant world data.
+- **Object renders:** display models of the Aurora, alien/Degasi bases, wrecks, lifepods and static props. Enabling this reveals **Map layer → Object renders**. Import the matching models and textures in Import data first. The same options are available for PNG exports.
+- **Alien arches:** show arches and their links under **Map layer → Overlays**, after importing the relevant world data.
 
 Rendering, textures and cave cutaways may be incomplete or incorrect, and these features can use substantial memory. The regular filled Aurora overlay does not require them. All models and textures must still come from your own game installation.
 
@@ -117,13 +117,13 @@ Windows and Linux packages are built on those platforms, but game imports and in
 
 Subnautica belongs to Unknown Worlds Entertainment. Atlas is an unofficial companion. It does not include game files, extracted maps, models, textures, dialogue, music or saves.
 
-Release packages include third-party licenses and dependency notices in **THIRD-PARTY**. Setup retains notices for separately downloaded tools. Keep these files with the application.
+Release packages include third-party licences and dependency notices in **THIRD-PARTY**. Setup retains notices for separately downloaded tools. Keep these files with the application.
 
 
 ## License
 
 Atlas is unofficial and not affiliated with Unknown Worlds Entertainment. No game content is included.
 
-Atlas's own code is licensed under the MIT License; keep the license and copyright notice with copies. Third-party components retain their own licenses; see the third-party notices included with the application.
+Atlas's own code is licensed under the MIT License; keep the license and copyright notice with copies. Third-party components retain their own licences; see the third-party notices included with the application.
 
 Settings and default data now live in the **Atlas** application-data folder. Close older copies before updating. An existing legacy folder is renamed when no Atlas folder exists; folders are never merged. Custom data locations remain selected. If the old folder cannot be renamed, Atlas keeps using it to preserve access to your data.

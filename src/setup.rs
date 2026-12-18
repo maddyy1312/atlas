@@ -884,10 +884,10 @@ impl Setup {
                 ui.label(format!("{} installation", crate::game_profile::active().label()));
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal(|ui| {
-                        let reserved = crate::ui_polish::button_width(ui, "Browse…")
+                        let reserved = crate::ui_polish::button_width(ui, "Choose game folder…")
                             + ui.spacing().item_spacing.x;
                         crate::ui_polish::path_field(ui, &mut self.game, reserved, Some("Game installation folder or game application"));
-                        let browse = ui.add_enabled(!self.picking, egui::Button::new("Browse…"));
+                        let browse = ui.add_enabled(!self.picking, egui::Button::new("Choose game folder…"));
                         if self.picking {
                             browse
                                 .clone()
@@ -900,7 +900,7 @@ impl Setup {
                     if matches!(self.mode, ImportMode::Full) {
                         ui.separator(); ui.strong("Maps");
                         ui.weak("Select one or more meshes. Textures are optional and require the matching mesh.");
-                        for (source, heading) in [("mini2", "Mini2"), ("full", "Full Mesh")] {
+                        for (source, heading) in [("mini2", "Mini2"), ("full", "Full mesh")] {
                             if crate::game_profile::active() == crate::game_profile::Game::BelowZero && source == "mini2" { continue; }
                             ui.label(heading);
                             for option in crate::map_imports::options().into_iter().filter(|o| o.source == source) {
@@ -923,7 +923,7 @@ impl Setup {
                         }
                         ui.separator(); ui.strong("Other data");
                         for (key, label) in [("encyclopedia", "Encyclopedia entries, images, models and textures"),
-                            ("crafting", "Crafting recipes and icons"), ("base-planner", "Base Planning catalog, rules and models"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music")] {
+                            ("crafting", "Crafting recipes and icons"), ("base-planner", "Base Planning catalogue, rules and models"), ("planning", "Blueprint, scanner, temperature and fuel rules"), ("field-guide", "Farming, food and resource renewal"), ("aurora-models", "Aurora models and textures"), ("base-models", "Alien and Degasi base models"), ("object-models", "Wreck, lifepod and static prop models"), ("event-entries", "Events and radio message entries"), ("audio", "Event/radio audio and music")] {
                             if crate::game_profile::active() == crate::game_profile::Game::BelowZero && matches!(key, "aurora-models" | "base-models" | "object-models") { continue; }
                             let mut selected = self.setup_sections.contains(key);
                             if ui.checkbox(&mut selected, label).changed() {
@@ -952,9 +952,9 @@ impl Setup {
                                 ui.selectable_value(&mut self.terrain_resolution, 2048, "High · 2048 × 2048 · 2 m");
                                 ui.selectable_value(&mut self.terrain_resolution, 4096, "Ultra · 4096 × 4096 · 1 m");
                             });
-                        ui.weak("Grid detail controls the map sampling. Full-resolution terrain reconstructs the game’s terrain and takes longer to import.");
+                        ui.weak("Grid detail controls map sampling; finer detail takes longer.");
                         } else {
-                            ui.weak("Build an optimized 3D viewing mesh. Full-resolution terrain takes longer to extract.");
+                            ui.weak("Build an optimised 3D viewing mesh.");
                         }
                     }
                     ui.checkbox(&mut self.download, concat!(
@@ -986,11 +986,26 @@ impl Setup {
                     };
                     if let ImportMode::Profile(request) = &self.mode {
                         let label = crate::map_imports::options().into_iter().find(|o| o.id == request.id).map(|o| o.label).unwrap_or_else(|| "All map imports".into());
-                        ui.label(format!("{} · {} · {}", label, request.part, request.action));
+                        ui.label(format!(
+                            "{} · {} · {}",
+                            label,
+                            match request.part.as_str() {
+                                "mesh" => "3D mesh",
+                                "textures" => "Textures",
+                                "all" => "Mesh and textures",
+                                other => other,
+                            },
+                            match request.action.as_str() {
+                                "import" => "Import",
+                                "reimport" => "Reimport",
+                                "delete" => "Delete",
+                                other => other,
+                            }
+                        ));
                     }
                     let (bytes, seconds) = self.estimate();
                     ui.weak(crate::estimates::range(bytes, seconds));
-                    ui.weak("Rough estimates; first-time tool downloads and disk speed can increase time.");
+                    ui.weak("Rough estimates; downloads and disk speed affect time.");
                     let deleting = matches!(&self.mode, ImportMode::Profile(request) if request.action == "delete");
                     if deleting {
                         ui.colored_label(crate::ui_polish::RED, "This permanently deletes the selected imported map data. It can be imported again from your game.");
@@ -1006,7 +1021,7 @@ impl Setup {
                 if let Some(error)=&self.error { crate::ui_polish::error_label(ui,error); }
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Imported data folder: {}",crate::storage::data_dir().display())).small().weak());
-                ui.label(egui::RichText::new("Your game files are read only. Generated data stays on this computer. Downloads obtain extraction software and Python packages, never pre-extracted game maps or assets.").small().weak());
+                ui.label(egui::RichText::new("Game files are read only. Imported data stays on this computer; downloads are extraction tools only.").small().weak());
                 if !self.logs.is_empty() { self.log_ui(ui); }
               });
             });
@@ -1258,7 +1273,7 @@ fn step_label(name: &str) -> String {
         "extract_cave_batches.py" => "Caves",
         "prepare_overlay_sites.py" | "extract_overlay_sites.py" => "Overlay sites",
         "prepare_ion_cubes.py" | "augment_ion_cubes.py" => "Ion cubes",
-        "augment_object_catalog.py" | "build_catalog.py" => "Object catalog",
+        "augment_object_catalog.py" | "build_catalog.py" => "Object catalogue",
         "prepare_object_capabilities.py" | "extract_object_capabilities.py" => {
             "Object capabilities"
         }
@@ -1270,8 +1285,8 @@ fn step_label(name: &str) -> String {
         "extract_startmask.py" => "Lifepod area",
         "extract_aurora_shape.py" | "extract_aurora_hazards.py" => "Aurora",
         "extract_routes_placement.py" => "Routes and placement",
-        "extract_planning.py" => "Planning rules",
-        "extract_base_planner.py" => "Base Planning catalog",
+        "extract_planning.py" => "Tools rules",
+        "extract_base_planner.py" => "Base Planning catalogue",
         "extract_aurora_models.py" => "Aurora models",
         "extract_structure_models.py" => "Structure models",
         "extract_terrain_colours.py" => "Terrain colours",

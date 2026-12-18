@@ -15,7 +15,7 @@ fn resource_list() -> Value {
 fn prompts() -> Value {
     json!({"prompts":[
  {"name":"find_resource","description":"Find a resource using imported fixed placements and possible spawn slots, with coordinates and provenance.","arguments":[{"name":"query","required":true},{"name":"biome","required":false}]},
- {"name":"design_base","description":"Design and validate a base from the active game's actual catalog, costs, integrity and power rules.","arguments":[{"name":"biome","required":true},{"name":"requirements","required":false}]}]})
+ {"name":"design_base","description":"Design and validate a base from the active game's actual catalogue, costs, integrity and power rules.","arguments":[{"name":"biome","required":true},{"name":"requirements","required":false}]}]})
 }
 fn prompt(params: &Value) -> Result<Value, String> {
     let name = string(params, "name")?;

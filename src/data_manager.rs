@@ -147,11 +147,7 @@ impl Snapshot {
     }
 }
 fn amount(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    }
+    crate::format::size_bytes(bytes)
 }
 pub enum Action {
     Restart,
@@ -216,7 +212,7 @@ impl Manager {
         self.invalidate();
         self.message = Some(match &result.1 {
             Ok(()) => {
-                "Imported data deleted. Your saved plans, pins and checklists were kept.".into()
+                "Imported data deleted. Your saved plans, markers and checklists were kept.".into()
             }
             Err(e) => e.clone(),
         });
@@ -263,12 +259,12 @@ impl Manager {
         ui.label(label);
         ui.vertical(|ui| {
             ui.weak(if snapshot.is_none() {
-                "Calculating…".into()
+                "Loading section sizes…".into()
             } else if count == 0 {
                 "Not imported".into()
             } else {
                 format!(
-                    "{}{count} files · {}",
+                    "{}{} · {}",
                     if owned(key).iter().any(|n| !n.ends_with("icons.json")
                         && !n.ends_with("event-audio.json")
                         && snapshot.is_some_and(|s| !s.present.contains(n)))
@@ -277,6 +273,7 @@ impl Manager {
                     } else {
                         ""
                     },
+                    crate::format::plural(count, "file", "files"),
                     amount(bytes)
                 )
             });
@@ -381,18 +378,20 @@ impl Manager {
                                 action = Some(a)
                             }
                         });
-                    for group in [
-                        "Map",
-                        "Encyclopedia",
-                        "Crafting",
-                        "Events",
-                        "Base Planning",
-                        "Planning",
+                    // Display names match the tabs; internal group names
+                    // and keys (e.g. "Planning"/"planning") stay as stored.
+                    for (group, display) in [
+                        ("Map", "Map"),
+                        ("Encyclopedia", "Encyclopedia"),
+                        ("Crafting", "Crafting"),
+                        ("Events", "Events"),
+                        ("Base Planning", "Base Planning"),
+                        ("Planning", "Tools"),
                     ] {
                         crate::ui_polish::resizable_section_state(
                             ui,
                             &format!("game-data-{group}"),
-                            group,
+                            display,
                             crate::ui_polish::SECTION_HEIGHT_LG,
                             crate::ui_polish::SECTION_MIN_HEIGHT,
                             // Primary group open by default, the rest closed.
@@ -436,8 +435,8 @@ impl Manager {
         });
         if let Some((key, label)) = self.confirm.clone() {
             egui::Window::new("Delete imported data?").collapsible(false).resizable(false).show(ctx,|ui|{
-   ui.label(format!("Delete {label} ({})?",amount(self.cached_status(root,&key).1)));ui.label("Saved plans, pins and checklists are kept.");
-   if affects_map(&key){ui.label("The map will be unavailable until its missing datasets are imported again.");}
+   ui.label(format!("Delete {label} ({})?",amount(self.cached_status(root,&key).1)));ui.label("Saved plans, markers and checklists are kept.");
+   if affects_map(&key){ui.label("The map will be unavailable until its missing sections are imported again.");}
    ui.horizontal(|ui|{if ui.button("Cancel").clicked(){self.confirm=None;}
 let delete=ui.add_enabled(!self.imports_busy, crate::ui_polish::danger_button("Delete data"));if self.imports_busy{delete.on_disabled_hover_text("Wait for the current import to finish.");}else if delete.clicked(){self.confirm=None;action=Some(Action::Delete(key));}});
   });

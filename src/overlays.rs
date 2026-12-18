@@ -516,10 +516,19 @@ impl Overlays {
         });
     }
     pub fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.add_enabled_ui(!self.features.brine_pools.is_empty(),|ui|{let brine=ui.checkbox(&mut self.brine,"Brine pools");if self.features.brine_pools.is_empty(){brine.on_disabled_hover_text("Import World features in Import data to show brine pools.");}else{brine.on_hover_text("Game-authored acid trigger and water atmosphere bounds; green acidic, blue non-acidic.");}});
+        ui.add_enabled_ui(!self.features.brine_pools.is_empty(), |ui| {
+            let brine = ui.checkbox(&mut self.brine, "Brine pools");
+            if self.features.brine_pools.is_empty() {
+                brine.on_disabled_hover_text(
+                    "Import World features in Import data to show brine pools.",
+                );
+            } else {
+                brine.on_hover_text("Green is acidic, blue is not.");
+            }
+        });
 
         if self.hazards_available {
-            ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Manual preview of the radiation sphere's horizontal reach across all depths. Actual exposure depends on depth, protection and game state; this does not read your save. Shown on islands / surface layers.");
+            ui.checkbox(&mut self.radiation,"Radiation leak radius").on_hover_text("Horizontal reach at all depths; actual exposure varies. Does not read your save.");
             if self.radiation {
                 crate::ui_polish::slider(
                     ui,
@@ -543,16 +552,24 @@ impl Overlays {
                     }
                 });
             }
-            ui.checkbox(&mut self.explosion,"Explosion damage zone").on_hover_text(format!("One-time {} m damage sphere, projected across all depths. Not a persistent hazard. The separate {} m force wave is not drawn as a damage zone. Islands / surface layers.",self.hazards.explosion.damage_radius,self.hazards.explosion.force_radius));
+            ui.checkbox(&mut self.explosion, "Explosion damage zone")
+                .on_hover_text(format!(
+                    "One-time {} m damage sphere at all depths; the {} m force wave is not drawn.",
+                    self.hazards.explosion.damage_radius, self.hazards.explosion.force_radius
+                ));
         }
         if self.routes_available {
-            ui.checkbox(&mut self.treaders,"Sea Treader paths").on_hover_text("Authored route waypoints, traversed back and forth; creatures can graze and wander around them. Surface layer.");
+            ui.checkbox(&mut self.treaders, "Sea Treader paths")
+                .on_hover_text("Route waypoints, traversed back and forth. Surface layer.");
         }
         if !self.build_available {
-            ui.weak("Vehicle Bay placement depends on live obstacle clearance below the craft spawn point. A static exclusion mask is not used by Below Zero's crafting check.");
+            ui.weak("Vehicle Bay placement depends on live obstacle clearance.");
         }
         if self.build_available {
-            ui.checkbox(&mut self.build_area,"Vehicle Bay exclusion zone").on_hover_text("Exact Cyclops / rocket spawn-position mask: red excluded. The spawn point is offset from the bay and rotates with it. This is not a bay deployment guarantee. Seamoth and Prawn bypass this mask. Surface layer.");
+            ui.checkbox(&mut self.build_area, "Vehicle Bay exclusion zone")
+                .on_hover_text(
+                    "Red is excluded for Cyclops and rocket spawns; Seamoth and Prawn bypass this.",
+                );
             if self.build_area {
                 ui.horizontal(|ui| {
                     ui.colored_label(crate::ui_polish::RED, "Excluded");

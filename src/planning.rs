@@ -334,17 +334,17 @@ impl Tools {
                 },
             );
             if let Some(error) = &reference.error {
-                ui.collapsing("Planning data could not be refreshed", |ui| {
+                ui.collapsing("Tools data could not be refreshed", |ui| {
                     ui.label(error);
                 });
             }
             if !reference.ready {
-                crate::ui_polish::loading_row(ui, "Loading planning data…");
+                crate::ui_polish::loading_row(ui, "Loading tools data…");
                 return;
             }
             if data.schema_version == 0 {
-                ui.weak("Import planning rules from your installed game.");
-                if ui.button("Import planning rules").clicked() {
+                ui.weak("Import blueprint, scanner, temperature and fuel rules from your installed game.");
+                if ui.button("Import tools data…").clicked() {
                     action = Some(Action::Import)
                 }
                 return;
@@ -615,19 +615,19 @@ impl Tools {
                     crate::ui_polish::metric_card(
                         ui,
                         "Fuel needed",
-                        &format!("{items:.0} items"),
+                        &crate::format::plural(items.round() as i128, "item", "items"),
                         ACCENT,
                     );
                     crate::ui_polish::metric_card(
                         ui,
                         "Energy required",
-                        &format!("{required:.0} power"),
+                        &crate::format::power(required),
                         GOLD,
                     );
                     crate::ui_polish::metric_card(
                         ui,
                         "Energy remaining",
-                        &format!("{:.0} power", (supply - required).max(0.)),
+                        &crate::format::power((supply - required).max(0.)),
                         GREEN,
                     );
                 });
@@ -635,21 +635,27 @@ impl Tools {
                 tool_route(
                     ui,
                     &[
-                        ("Fuel".into(), format!("{items:.0} items")),
+                        (
+                            "Fuel".into(),
+                            crate::format::plural(items.round() as i128, "item", "items"),
+                        ),
                         ("Reactors".into(), self.reactors.to_string()),
-                        ("Base".into(), format!("{:.2} power/s", self.load)),
+                        ("Base".into(), crate::format::power_rate(self.load)),
                     ],
                     ACCENT,
                 );
                 ui.add_space(10.);
                 crate::ui_polish::stat_grid(ui, "fuel-statistics", |ui| {
                     for (name, value) in [
-                        ("Energy per item", format!("{energy:.0} power")),
-                        ("Duration", format!("{:.1} hours", self.hours)),
+                        ("Energy per item", crate::format::power(*energy)),
+                        (
+                            "Duration",
+                            crate::format::duration_seconds(self.hours * 3600.),
+                        ),
                         (
                             "One item lasts",
                             if self.load > 0. {
-                                format!("{:.1} minutes", energy / self.load / 60.)
+                                crate::format::duration_seconds(energy / self.load)
                             } else {
                                 "No demand".into()
                             },
@@ -665,7 +671,7 @@ impl Tools {
                     ui.add_space(12.);
                     ui.colored_label(
                         if self.load > max { RED } else { GREEN },
-                        format!("Generation capacity: {max:.2} power/s"),
+                        format!("Generation capacity: {}", crate::format::power_rate(max)),
                     );
                     crate::ui_polish::bar_row_fill(
                         ui,
@@ -687,7 +693,7 @@ impl Tools {
                     }
                 }
                 ui.add_space(10.);
-                ui.weak("Continuous demand. Fuel use pauses when connected power storage is full.");
+                ui.weak("Continuous demand; fuel use pauses when storage is full.");
             });
         });
     }
@@ -730,17 +736,14 @@ fn blueprint_ui(
                             data.name(source),
                             route.seconds.unwrap_or(0.)
                         ));
-                        if ui
-                            .button(format!("Find {} on map", data.name(source)))
-                            .clicked()
-                        {
+                        if ui.button("Find on map".to_owned()).clicked() {
                             *action = Some(Action::Map(source.into()));
                         }
                     }
                     "analysis" => {
                         let source = route.tech.as_str();
                         ui.label(format!("Acquire / analyse {}", data.name(source)));
-                        if ui.button(format!("Find {}", data.name(source))).clicked() {
+                        if ui.button("Find on map").clicked() {
                             *action = Some(Action::Map(source.into()));
                         }
                     }
@@ -749,7 +752,7 @@ fn blueprint_ui(
                             "Find data box: {}",
                             route.name.as_deref().unwrap_or("Data box")
                         ));
-                        if ui.button("Show data box on map").clicked() {
+                        if ui.button("Find on map").clicked() {
                             *action = Some(Action::Map(format!("site:{}", route.id.as_str())));
                         }
                     }
@@ -865,7 +868,7 @@ impl MapTools {
     pub fn controls(&mut self, ui: &mut egui::Ui, meta: &atlas_core::Metadata) {
         let data = load(&crate::storage::data_dir(), ui.ctx());
         egui::CollapsingHeader::new("Scanner Room coverage").show(ui,|ui|{
-   if data.scan_rules(0,0).is_none(){ui.weak("Import Planning rules in Import data.");return}
+   if data.scan_rules(0,0).is_none(){ui.weak("Import the Tools section in Import data.");return}
    ui.checkbox(&mut self.enabled,"Show scanner coverage");if ui.button("Place scanner on map").clicked(){self.placing=true;}
    if self.placing{ui.label("Click a position on the 2D map.");if ui.button("Cancel placement").clicked(){self.placing=false}}
    let remove_all = ui.add_enabled(!self.scanners.is_empty(), crate::ui_polish::danger_button("Remove all scanners\u{2026}"));
@@ -928,12 +931,12 @@ impl MapTools {
                        }
                    }
                    if targets.is_empty() {
-                       crate::ui_polish::empty_state(ui, "No matches.");
+                       crate::ui_polish::empty_state(ui, "No matching scanner targets.");
                    }
                });
        });
    let capacity=data.scanner.upgrade_slots.unwrap_or(0).min(100) as u32;
-   if capacity==0{ui.weak("Reimport Planning rules to read upgrade capacity.");}
+   if capacity==0{ui.weak("Reimport the Tools section to read upgrade capacity.");}
    let mut remove=None;
    for (i,scanner) in self.scanners.iter_mut().enumerate(){ui.push_id(i,|ui|{
     scanner.range=scanner.range.min(capacity);
@@ -1206,7 +1209,7 @@ impl PowerSimulation {
         )],
     ) {
         egui::CollapsingHeader::new("Day/night power simulation").show(ui,|ui|{
-   let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import Planning rules in Import data.");return};
+   let Some(seconds)=data.day["seconds"].as_f64().filter(|v|*v>0.) else{ui.weak("Import the Tools section in Import data.");return};
    let (Some(rise),Some(set))=(data.day["sunrise"].as_f64(),data.day["sunset"].as_f64()) else{ui.weak("Day/night timing unavailable.");return};
    crate::ui_polish::slider(ui, egui::Slider::new(&mut self.initial,0.0..=1.).text("Starting charge"), "Starting charge", "1.00");crate::ui_polish::slider(ui, egui::Slider::new(&mut self.start,0.0..=24.).text("Start time"), "Start time", "24.00");crate::ui_polish::slider(ui, egui::Slider::new(&mut self.days,1..=10).text("Game days"), "Game days", "10");
    ui.weak("Estimate only.").on_hover_text("Smooth sunrise-to-sunset solar profile, constant loads, fuelled reactors; each disconnected base separately. Weather, lighting and charging order may change results.");
@@ -1217,8 +1220,8 @@ impl PowerSimulation {
     painter.rect_filled(rect,crate::ui_polish::BAR_RADIUS,crate::ui_polish::TEXT_EDIT_FILL);
     let points:Vec<_>=result.stored.iter().enumerate().map(|(i,v)|Pos2::new(rect.left()+rect.width()*i as f32/(result.stored.len()-1).max(1) as f32,rect.bottom()-rect.height()*(v/max))).collect();
     painter.add(egui::Shape::line(points,Stroke::new(1.5_f32,ACCENT)));
-    ui.label(format!("Stored: {:.0} → {:.0} / {:.0} power",result.stored[0],result.stored.last().unwrap_or(&0.),light.capacity));
-    if let Some(t)=result.first_empty{ui.colored_label(RED,format!("Insufficient power after {:.1} minutes of unpaused play · {:.0} unmet power",t/60.,result.unmet));}else{ui.colored_label(GREEN,"No power shortage in this forecast");}
+    ui.label(format!("Stored: {:.0} → {} / {}",result.stored[0],crate::format::power(*result.stored.last().unwrap_or(&0.)),crate::format::power(light.capacity)));
+    if let Some(t)=result.first_empty{ui.colored_label(RED,format!("Insufficient power after {} of unpaused play · {} unmet",crate::format::duration_seconds(t),crate::format::power(result.unmet)));}else{ui.colored_label(GREEN,"No power shortage in this forecast");}
     if !dark.unknown.is_empty()||!light.unknown.is_empty(){ui.colored_label(GOLD,"Incomplete: some components have missing power rules.");}
    }
   });

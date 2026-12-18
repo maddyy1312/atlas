@@ -414,7 +414,7 @@ impl Dashboard {
                     ui.add_space(5.);
                 }
             }
-            ui.weak("Spoilage included · meals spaced evenly through the trip, starting at the selected food age.");
+            ui.weak("Spoilage included; meals spaced evenly through the trip.");
             if unknown {
                 ui.colored_label(GOLD, "Some packed items have unavailable nutrition values.");
             }
@@ -434,7 +434,7 @@ impl Dashboard {
                     continue;
                 };
                 ui.separator();
-                ui.label(format!("{} × {count}", crop.name));
+                ui.label(crate::format::quantity(&crop.name, count));
                 let output = self.farm.outputs.entry(tech.clone()).or_insert_with(|| {
                     if crop.food.is_some() {
                         tech.clone()
@@ -482,17 +482,16 @@ impl Dashboard {
                         incomplete = true
                     }
                     ui.weak(format!(
-                        "First harvest {} · {n} harvest(s) in this plan",
-                        duration(growth)
+                        "First harvest {} · {} in this plan",
+                        duration(growth),
+                        crate::format::plural(n, "harvest", "harvests")
                     ));
                 } else {
                     incomplete = true;
                     ui.colored_label(GOLD, "Growth time unavailable.");
                 }
                 if crop.fruit_interval.is_none() {
-                    ui.weak(
-                        "One harvest counted. Replanting or further fruit regrowth is not assumed.",
-                    );
+                    ui.weak("One harvest counted; regrowth is not assumed.");
                 }
             }
         });

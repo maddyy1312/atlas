@@ -1,21 +1,10 @@
 //! Deliberately broad planning estimates; live remaining time uses observed progress.
 use std::time::Instant;
 pub fn size(bytes: f64) -> String {
-    if bytes >= 1_073_741_824. {
-        format!("{:.1} GB", bytes / 1_073_741_824.)
-    } else {
-        format!("{:.0} MB", (bytes / 1_048_576.).max(1.))
-    }
+    crate::format::size_estimate(bytes)
 }
 pub fn time(seconds: f64) -> String {
-    let seconds = seconds.max(1.).ceil() as u64;
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m {}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{}h {}m", seconds / 3600, seconds % 3600 / 60)
-    }
+    crate::format::duration_short(seconds.max(1.))
 }
 pub fn range(bytes: f64, seconds: f64) -> String {
     format!(

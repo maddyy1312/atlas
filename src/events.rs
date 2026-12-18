@@ -236,14 +236,15 @@ impl Events {
                                         badge_text_width,
                                         ui.spacing().item_spacing.x,
                                     );
+                                    let title = crate::format::event_title(&event.title);
                                     let response = event_row(
                                         ui,
                                         width,
                                         self.selected == Some(index),
-                                        &event.title,
+                                        &title,
                                         color,
                                     );
-                                    if response.on_hover_text(&event.title).clicked() {
+                                    if response.on_hover_text(&title).clicked() {
                                         self.selected = Some(index);
                                     }
                                     if let Some((badge, color)) = badge {
@@ -271,15 +272,12 @@ impl Events {
                 crate::ui_polish::reading_column(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8., 9.);
                     let Some(index) = self.selected else {
-                        crate::ui_polish::empty_detail_state(
-                            ui,
-                            "Select an event to view its message, conditions and consequences.",
-                        );
+                        crate::ui_polish::empty_detail_state(ui, "Select an event.");
                         return;
                     };
                     let event = &document.events[index];
                     ui.add_space(crate::ui_polish::PAGE_TOP_INSET);
-                    ui.heading(&event.title);
+                    ui.heading(crate::format::event_title(&event.title));
                     if let Some(save) = &self.save {
                         let (text, color) = event_badge(save, &event.id);
                         crate::ui_polish::badge(ui, &text, color);
@@ -304,7 +302,7 @@ impl Events {
                         });
                     }
                     for cue in &event.unavailable_audio {
-                        ui.weak(format!("No audible sample in game cue: {cue}"));
+                        ui.weak(format!("No audible sample for: {cue}"));
                     }
                     if !event.conditions.is_empty() {
                         crate::ui_polish::card(ui, |ui| {
@@ -377,7 +375,7 @@ impl Events {
                     crate::ui_polish::resizable_section_state(
                         ui,
                         "event-game-data",
-                        "Game data",
+                        "Technical details",
                         crate::ui_polish::SECTION_HEIGHT_MD,
                         crate::ui_polish::SECTION_MIN_HEIGHT,
                         false,
@@ -474,7 +472,7 @@ fn goal_title(id: &str, events: &[Event]) -> String {
     events
         .iter()
         .find(|e| e.id == id)
-        .map(|e| e.title.clone())
+        .map(|e| crate::format::event_title(&e.title))
         .unwrap_or_else(|| crate::companion_data::pretty(id))
 }
 fn friendly_condition(text: &str, events: &[Event]) -> String {
@@ -534,13 +532,7 @@ fn section(ui: &mut egui::Ui, title: &str, body: &str) {
 }
 
 fn duration(seconds: f64) -> String {
-    if seconds >= 3600.0 {
-        format!("{:.1} hours ({seconds} seconds)", seconds / 3600.0)
-    } else if seconds >= 60.0 {
-        format!("{:.1} minutes ({seconds} seconds)", seconds / 60.0)
-    } else {
-        format!("{seconds} seconds")
-    }
+    crate::format::duration_seconds(seconds)
 }
 // Filter first, then group matches so a search never leaves empty category headings.
 fn matching_groups(events: &[Event], query: &str) -> BTreeMap<String, Vec<usize>> {

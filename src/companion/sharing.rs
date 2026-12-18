@@ -72,7 +72,7 @@ impl Dashboard {
             card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let reserved = crate::ui_polish::button_width(ui, "Choose export path…")
-                        + crate::ui_polish::button_width(ui, "Open…")
+                        + crate::ui_polish::button_width(ui, "Choose plan file…")
                         + ui.spacing().item_spacing.x * 2.0;
                     crate::ui_polish::path_field(
                         ui,
@@ -96,7 +96,10 @@ impl Dashboard {
                             ctx.clone(),
                         ));
                     }
-                    let open = ui.add_enabled(self.picker.is_none(), egui::Button::new("Open…"));
+                    let open = ui.add_enabled(
+                        self.picker.is_none(),
+                        egui::Button::new("Choose plan file…"),
+                    );
                     if self.picker.is_some() {
                         open.clone()
                             .on_disabled_hover_text("A file picker is already open.");
@@ -114,8 +117,7 @@ impl Dashboard {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 ui.horizontal(|ui| {
-                    let export =
-                        ui.add_enabled(pieces > 0, egui::Button::new("Export base .atlasplan"));
+                    let export = ui.add_enabled(pieces > 0, egui::Button::new("Export base plan"));
                     if pieces == 0 {
                         export
                             .clone()
@@ -131,7 +133,7 @@ impl Dashboard {
                             },
                         );
                     }
-                    if ui.button("Read file").clicked() {
+                    if ui.button("Load plan file").clicked() {
                         self.read_shared();
                     }
                 });

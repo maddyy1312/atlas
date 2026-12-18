@@ -149,7 +149,7 @@ fn navigation_and_food_views_are_interactive() {
     assert_eq!(d.food_mode, 0);
     assert_eq!(d.garden_hours, 12.);
     assert_eq!(d.farm.hours, 2.);
-    position(&out, "Base Locations");
+    position(&out, "Base locations");
     position(&out, "Renewables");
     position(&out, "Base sharing");
     let p = position(&out, "Completion");
@@ -192,7 +192,7 @@ fn completion_marks_and_single_file_preview_do_not_apply_the_plan() {
     d.share_path = file.display().to_string();
     frame(&mut d, &ctx, &root, vec![]);
     let (out, _) = frame(&mut d, &ctx, &root, vec![]);
-    let p = position(&out, "Read file");
+    let p = position(&out, "Load plan file");
     assert!(click(&mut d, &ctx, &root, p).is_none());
     assert_eq!(d.shared.as_ref().unwrap().name, "Shared test");
     let (out, _) = frame(&mut d, &ctx, &root, vec![]);
@@ -228,7 +228,7 @@ fn all_tool_views_render_and_empty_data_has_an_import_action() {
     d.cache = Default::default();
     d.view = View::Food;
     let (out, _) = frame(&mut d, &ctx, &root, vec![]);
-    let p = position(&out, "Import data");
+    let p = position(&out, "Import data…");
     assert!(matches!(
         click(&mut d, &ctx, &root, p),
         Some(Action::Import("field-guide"))

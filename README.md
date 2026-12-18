@@ -15,7 +15,7 @@ Below Zero works for the 2D map, encyclopedia, crafting, base planning, events a
 - **Map** — surface and cave layers, object search and overlays, your own markers, PNG export. Spawn markers show possible spawn slots, not guaranteed locations.
 - **Encyclopedia** — PDA entries and images, item stats, unlock requirements.
 - **Crafting** — pick items and quantities, get the raw materials and steps. Can subtract what a loaded save already has.
-- **Base Planning** — lay out a base in 3D and check materials, structural integrity and power. A preview; see below.
+- **Base Planning** — lay out a base in 3D and check materials, structural integrity and power.
 - **Events** — radio messages and story events, with imported audio. Spoilers.
 - **Tools** — food and garden planning, completion tracking, base site comparison, story progression, renewables, reactor fuel.
 - **Saves** — load a save to see progress, inventories and objects, or bring a saved base into the planner. Read-only.
@@ -50,7 +50,7 @@ The two game icons floating at the bottom-right switch between Subnautica and Be
 
 Most screens work the same for both games, using that game's data. Some things differ because the games differ: Below Zero has no Aurora or Sea Treader overlays, its map has land/ice and deep-biome views, and its base planner knows about the Control Room. Forecasts (temperature, power, scanner coverage) are estimates, not exact game values.
 
-**Base Planning** is an early preview. Left-click places a piece, right-click removes, **R** rotates, **↑/↓** change layer, **Esc** deselects. Undo/redo and copy/cut/paste use Cmd on macOS, Ctrl elsewhere. Plans only save when you save them, as a whole workspace or one base at a time, and can be shared as a single `.atlasplan` file. The planner ignores terrain and does not reproduce every placement or power rule. Details and known limits: [docs/BASE_BUILDING_RULES.md](docs/BASE_BUILDING_RULES.md), [docs/BASE_PLACEMENT_RULES.md](docs/BASE_PLACEMENT_RULES.md).
+**Base Planning:** left-click places a piece, right-click removes, **R** rotates, **↑/↓** change layer, **Esc** deselects. Undo/redo and copy/cut/paste use Cmd on macOS, Ctrl elsewhere. Plans only save when you save them, as a whole workspace or one base at a time, and can be shared as a single `.atlasplan` file. The planner ignores terrain and does not reproduce every placement or power rule. Details and known limits: [docs/BASE_BUILDING_RULES.md](docs/BASE_BUILDING_RULES.md), [docs/BASE_PLACEMENT_RULES.md](docs/BASE_PLACEMENT_RULES.md).
 
 **Import data** imports, replaces or deletes individual sections (entries, images, recipes, icons, audio, map detail), so you only redo what changed. Keep imported data and saves to yourself — share the app download, not your generated game-content folder.
 
@@ -69,7 +69,7 @@ Settings can move this folder, but existing files are not moved for you.
 
 ### Unfinished features
 
-Off by default, enabled individually under **Settings → Unfinished**: the **3D Map** (orbit or first-person terrain, including caves), **Object Renders** (models on the map and in PNG exports; import the models first), and **Alien Arches** overlays. Expect rough edges and high memory use.
+Off by default, enabled individually under **Settings → Unfinished**: the **3D Map** (orbit or first-person terrain, including caves), **Object renders** (models on the map and in PNG exports; import the models first), and **Alien arches** overlays. Expect rough edges and high memory use.
 
 ### What import runs
 
@@ -103,4 +103,4 @@ Packaging and releases: [docs/RELEASING.md](docs/RELEASING.md).
 
 Subnautica and Below Zero belong to Unknown Worlds Entertainment. Atlas is unofficial and not affiliated with Unknown Worlds. No game content is included.
 
-Atlas's own code is MIT licensed (see [LICENSE](LICENSE)). Third-party components keep their own licenses; see [distribution/THIRD_PARTY_NOTICES.md](distribution/THIRD_PARTY_NOTICES.md) and the THIRD-PARTY folder in release packages.
+Atlas's own code is MIT licensed (see [LICENSE](LICENSE)). Third-party components keep their own licences; see [distribution/THIRD_PARTY_NOTICES.md](distribution/THIRD_PARTY_NOTICES.md) and the THIRD-PARTY folder in release packages.

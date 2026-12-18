@@ -1183,7 +1183,7 @@ mod tests {
                         bar_row(ui, Some("Export"), Some(0.5), "50%", BAR_HEIGHT);
                         bar_row_fill(ui, None, Some(1.2), "Done", BAR_HEIGHT_LG, Some(GREEN));
                         empty_state(ui, "No matching items.");
-                        loading_row(ui, "Loading planning data…");
+                        loading_row(ui, "Loading tools data…");
                         error_label(ui, "Something failed");
                         stat_grid(ui, "test-stats", |ui| {
                             ui.weak("Energy per item");
@@ -1218,7 +1218,7 @@ mod tests {
             "242",
             "50%",
             "No matching items.",
-            "Loading planning data…",
+            "Loading tools data…",
             "Something failed",
             "Whole plan",
             "Terrain source",
@@ -1486,7 +1486,7 @@ mod tests {
                         resizable_section_enabled(
                             ui,
                             "test-disabled",
-                            "Save Data",
+                            "Save data",
                             120.,
                             60.,
                             true,

@@ -82,11 +82,11 @@ impl Player {
             ui.push_id(&track.path, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let label = if track.label.is_empty() {
-                        track.source_event.as_str()
+                        track.source_event.clone()
                     } else {
-                        track.label.as_str()
+                        crate::format::track_label(&track.label)
                     };
-                    ui.label(label).on_hover_text(format!(
+                    ui.label(&label).on_hover_text(format!(
                         "{}{}",
                         track.source_event,
                         if track.render_parameters.is_empty() {

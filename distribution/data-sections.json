@@ -54,7 +54,7 @@
   {
     "key": "terrain-colours",
     "group": "Map",
-    "label": "Terrain Textures",
+    "label": "Terrain textures",
     "files": [
       "terrain-colours"
     ],
@@ -265,7 +265,7 @@
   {
     "key": "base-planner",
     "group": "Base Planning",
-    "label": "Builder catalog, placement rules and models",
+    "label": "Builder catalogue, placement rules and models",
     "files": [
       "base-planner.json",
       "base-planner-models"

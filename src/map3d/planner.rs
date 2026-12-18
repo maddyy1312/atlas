@@ -267,7 +267,7 @@ impl View {
                             "Double left click",
                             "Inspect a piece and manage its interior",
                         ),
-                        ("R", "Rotate the selected catalog piece"),
+                        ("R", "Rotate the selected catalogue piece"),
                         ("Up / Down", "Increase / decrease the building layer"),
                         ("Escape", "Cancel placement and clear selection"),
                         ("Shift + click", "Add or remove components from selection"),

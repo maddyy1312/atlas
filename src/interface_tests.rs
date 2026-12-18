@@ -116,7 +116,7 @@ fn loaded_category_expansion_preserves_visible_independent_checkboxes() {
     atlas.set_save(Some(std::sync::Arc::new(
         serde_json::json!({"map_objects":[object.clone(),object]}),
     )));
-    for label in ["Save Data", "Loaded Slots", "Fauna"] {
+    for label in ["Save data", "Loaded slots", "Fauna"] {
         let output = frame(&mut atlas, &ctx, vec![]);
         let pos = text_position(&output, label);
         click(&mut atlas, &ctx, pos);
@@ -451,7 +451,7 @@ fn real_ui_go_pin_placement_and_clear_selection() {
     assert_eq!(atlas.goto_marker, Some([120.0, -350.0]));
     assert_eq!(atlas.center, [120.0, -350.0]);
     let output = frame(&mut atlas, &ctx, vec![]);
-    let clear_hitmarker = text_position(&output, "Clear hitmarker");
+    let clear_hitmarker = text_position(&output, "Clear marker");
     click(&mut atlas, &ctx, clear_hitmarker);
     assert!(atlas.goto_marker.is_none());
     assert_eq!(atlas.center, [120.0, -350.0]);
@@ -542,7 +542,7 @@ fn map_modes_keep_main_biomes_separate_from_small_caves_and_slice() {
     let mut atlas = Atlas::from_context(&ctx);
     ctx.style_mut(|s| s.animation_time = 0.0);
     let output = frame(&mut atlas, &ctx, vec![]);
-    let caves = text_position(&output, "Small Caves");
+    let caves = text_position(&output, "Small caves");
     click(&mut atlas, &ctx, caves);
     assert!(atlas.small_caves);
     assert_eq!(atlas.layer, 7);
@@ -566,7 +566,7 @@ fn map_modes_keep_main_biomes_separate_from_small_caves_and_slice() {
     // Drive the same mode transition used by a slider change.
     atlas.small_caves = false;
     let output = frame(&mut atlas, &ctx, vec![]);
-    let caves = text_position(&output, "Small Caves");
+    let caves = text_position(&output, "Small caves");
     click(&mut atlas, &ctx, caves);
     assert_eq!(atlas.maps[7].names[0], "Sparse Reef Deep");
     atlas.cave_step = maps::small_cave_names().len();
@@ -640,7 +640,7 @@ fn small_caves_dropdown_selects_a_named_region() {
     let mut atlas = Atlas::from_context(&ctx);
     ctx.style_mut(|s| s.animation_time = 0.0);
     let output = frame(&mut atlas, &ctx, vec![]);
-    let mode = text_position(&output, "Small Caves");
+    let mode = text_position(&output, "Small caves");
     click(&mut atlas, &ctx, mode);
     let output = frame(&mut atlas, &ctx, vec![]);
     let dropdown = text_position(&output, "Grand Reef Deep");

@@ -324,7 +324,7 @@ pub fn totals(
         let Some(piece) = base_planner_rules::find_piece(pieces, &placement.tech) else {
             summary
                 .unknown
-                .push(format!("Missing catalog entry {}", placement.tech));
+                .push(format!("Missing catalogue entry {}", placement.tech));
             continue;
         };
         let effective_depth = (depth - placement.position[1]).max(0.0);
@@ -361,7 +361,7 @@ pub fn totals(
         let Some(piece) = base_planner_rules::find_piece(pieces, &attachment.tech) else {
             summary
                 .unknown
-                .push(format!("Missing catalog entry {}", attachment.tech));
+                .push(format!("Missing catalogue entry {}", attachment.tech));
             continue;
         };
         let Some(placement) = placed.iter().find(|p| p.id == attachment.parent_id) else {

@@ -307,7 +307,10 @@ impl Dashboard {
     ) {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            let pick = ui.add_enabled(self.sites.len() < 4, egui::Button::new("Pick site on map"));
+            let pick = ui.add_enabled(
+                self.sites.len() < 4,
+                egui::Button::new("Choose site on map"),
+            );
             if self.sites.len() >= 4 {
                 pick.on_disabled_hover_text(
                     "Four sites is the comparison limit. Remove one first.",
@@ -418,7 +421,7 @@ impl Dashboard {
             if self.sites.is_empty() {
                 card(ui, |ui| {
                     ui.strong("Compare up to four locations");
-                    ui.weak("Choose sites on the map or use coordinates. Depth is included in resource distances.");
+                    ui.weak("Choose sites on the map or use coordinates.");
                 });
             }
             return;
@@ -472,7 +475,7 @@ impl Dashboard {
                                 MUTED
                             },
                         );
-                        if ui.small_button("View site").clicked() {
+                        if ui.small_button("Find on map").clicked() {
                             *action = Some(Action::Map {
                                 tech: None,
                                 position: Some(result.site.position),

@@ -150,7 +150,7 @@ impl Settings {
                     .to_string();
             }
         });
-        ui.label(egui::RichText::new("Choose an empty folder or an existing Atlas data folder. Existing data stays where it is. Tools and preferences stay in the application folder.").small().weak());
+        ui.label(egui::RichText::new("Choose an empty folder or an existing Atlas data folder. Existing data is not moved.").small().weak());
         if busy {
             ui.label(
                 egui::RichText::new(

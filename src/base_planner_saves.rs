@@ -396,7 +396,7 @@ impl Planner {
     }
 
     pub(super) fn saved_plans_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Base Plans")
+        egui::CollapsingHeader::new("Base plans")
             .default_open(false)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
