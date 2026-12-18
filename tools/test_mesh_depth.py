@@ -1,7 +1,7 @@
 """Analytic triangle test for the actual depth rasterizer; requires a C++17 compiler."""
 
 from pathlib import Path
-import shutil, tempfile, subprocess, struct, math, unittest
+import os, shutil, tempfile, subprocess, struct, math, unittest
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -23,7 +23,7 @@ class MeshDepthTests(unittest.TestCase):
     def test_high_resolution_captures_a_subpixel_triangle(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
-            binary = root / "raster"
+            binary = root / ("raster.exe" if os.name == "nt" else "raster")
             compile_raster(binary)
             mesh = root / "Chunk-0-23-0.obj"
             mesh.write_text(
@@ -66,7 +66,7 @@ class MeshDepthTests(unittest.TestCase):
     def test_coordinate_flip_floor_and_ceiling(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
-            binary = root / "raster"
+            binary = root / ("raster.exe" if os.name == "nt" else "raster")
             compile_raster(binary)
             mesh = root / "Chunk-0-23-0.obj"
             # Game map mini coordinates become worldY = miniY*4 +23*128 -3040.
@@ -104,7 +104,7 @@ class MeshDepthTests(unittest.TestCase):
         # -2880 (batch y 1 exactly), 13060 (batch y 100) and -9440 (batch y -40).
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
-            binary = root / "raster"
+            binary = root / ("raster.exe" if os.name == "nt" else "raster")
             compile_raster(binary)
             mesh = root / "Chunk-0-23-0.obj"
             lines = []

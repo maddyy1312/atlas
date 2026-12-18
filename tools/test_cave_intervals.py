@@ -1,7 +1,7 @@
 """Check real mesh rasterizer against overlapping caves and open sky."""
 
 from pathlib import Path
-import shutil, tempfile, subprocess, struct, unittest
+import os, shutil, tempfile, subprocess, struct, unittest
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -23,7 +23,7 @@ class CaveIntervalsTests(unittest.TestCase):
     def test_overlapping_spaces_above_and_below_sea_level(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            binary = root / "raster"
+            binary = root / ("raster.exe" if os.name == "nt" else "raster")
             compile_raster(binary)
             mesh = root / "Chunk-0-23-0.obj"
             lines = []
@@ -90,7 +90,7 @@ class CaveIntervalsTests(unittest.TestCase):
         # height enough times to take the large-column sort path.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            binary = root / "raster"
+            binary = root / ("raster.exe" if os.name == "nt" else "raster")
             compile_raster(binary)
             (root / "tags").write_text("")
             # (mini Y, normal index): world Y = miniY * 4 - 96, 1 = up, 2 = down.
