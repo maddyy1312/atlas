@@ -2855,6 +2855,10 @@ class Importer:
             outcome = "Stopped"
             raise
         finally:
+            # Never let a scheduler callback leak into later work on a
+            # reused pool thread.
+            local = self.__dict__.setdefault("_local", threading.local())
+            local.wait_for = None
             duration = time.monotonic() - started
             self._timing().record("stage", key, duration)
             emit(
