@@ -1149,9 +1149,9 @@ impl Atlas {
                         .filter(|h| h.is_finite())
                     {
                         let label = if h > 0.0 {
-                            format!("Elevation {h:.0}")
+                            format!("Elevation - {h:.0}M")
                         } else {
-                            format!("Depth {:.0}", -h)
+                            format!("Depth - {:.0}M", -h)
                         };
                         crate::ui_polish::map_caption(
                             &painter,
