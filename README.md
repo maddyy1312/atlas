@@ -21,29 +21,23 @@ Below Zero works for the 2D map, encyclopedia, crafting, base planning, events a
   <tr>
     <td width="33%" valign="top">
       <img src="docs/screenshots/Map-Terrain.png" alt="Atlas map with terrain textures and the Aurora wreck">
-      <sub>Terrain Map</sub>
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/Encyclopedia.png" alt="Encyclopedia entry for the Reaper Leviathan with its statistics">
-      <sub>Encyclopedia</sub>
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/Crafting.png" alt="Crafting plan for the Neptune rocket broken down into raw materials">
-      <sub>Crafting Calculator</sub>
     </td>
   </tr>
   <tr>
     <td width="33%" valign="top">
       <img src="docs/screenshots/BasePlanning.png" alt="A base being laid out in the 3D base planner">
-      <sub>Base Planning</sub>
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/Progression.png" alt="Story progression in Tools, following the Sunbeam radio calls">
-      <sub>Progression Tool</sub>
     </td>
     <td width="33%" valign="top">
       <img src="docs/screenshots/Events.png" alt="Events and radio screen showing a story event, its conditions and audio">
-      <sub>Events</sub>
     </td>
   </tr>
 </table>
