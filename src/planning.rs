@@ -890,94 +890,164 @@ impl MapTools {
     }
     pub fn controls(&mut self, ui: &mut egui::Ui, meta: &atlas_core::Metadata) {
         let data = load(&crate::storage::data_dir(), ui.ctx());
-        egui::CollapsingHeader::new("Scanner Room coverage").show(ui,|ui|{
-   if data.scan_rules(0,0).is_none(){ui.weak("Import the Tools section in Import data.");return}
-   ui.checkbox(&mut self.enabled,"Show scanner coverage");if ui.button("Place scanner on map").clicked(){self.placing=true;}
-   if self.placing{ui.label("Click a position on the 2D map.");if ui.button("Cancel placement").clicked(){self.placing=false}}
-   let remove_all = ui.add_enabled(!self.scanners.is_empty(), crate::ui_polish::danger_button("Remove all scanners\u{2026}"));
-   if self.scanners.is_empty() { remove_all.on_disabled_hover_text("No scanners are placed."); }
-   else if remove_all.clicked() { self.confirm_remove_scanners = true; }
-   if self.confirm_remove_scanners {
-       match crate::ui_polish::confirm_window(ui.ctx(), "Remove all scanners?", &format!("Remove all {} placed scanners? This cannot be undone.", self.scanners.len()), "Remove all scanners") {
-           Some(true) => { self.confirm_remove_scanners = false; self.scanners.clear(); self.dirty = true; }
-           Some(false) => self.confirm_remove_scanners = false,
-           None => {}
-       }
-   }
-   // Alphabetical by display name and searchable: the raw tech list is
-   // hundreds of entries in game-data order.
-   let targets = scanner_targets(
-       meta.types.iter().map(|e| e.tech.as_str()),
-       |tech| data.name(tech).to_owned(),
-       &self.target_search,
-   );
-   let selected_target = if self.target.is_empty() {
-       "Select resource / object".to_owned()
-   } else {
-       data.name(&self.target).to_owned()
-   };
-   let target_popup = crate::ui_polish::combo_box_searchable(
-       ui,
-       "scanner-target",
-       selected_target,
-       |ui| {
-           let search =
-               crate::ui_polish::search_field_clear_only(
-                ui,
-                &mut self.target_search,
-                "Search scanner targets…",
-            );
-            if !self.target_popup_open {
-                // Just opened: focus the search so typing lands in it.
-                search.request_focus();
+        egui::CollapsingHeader::new("Scanner Room coverage").show(ui, |ui| {
+            if data.scan_rules(0, 0).is_none() {
+                ui.weak("Import the Tools section in Import data.");
+                return;
             }
-            ui.weak(format!("{} targets", targets.len()));
-           if search.changed() {
-               // Keep the popup open while typing.
-               ui.ctx().request_repaint();
-           }
-           // Enter picks the first match.
-           if search.lost_focus()
-               && ui.input(|i| i.key_pressed(egui::Key::Enter))
-               && let Some((tech, _)) = targets.first()
-           {
-               self.target = tech.clone();
-               self.dirty = true;
-               ui.close();
-           }
-           egui::ScrollArea::both()
-               .auto_shrink([false, false])
-               .max_height(crate::ui_polish::scaled_height(ui, 320.))
-               .show(ui, |ui| {
-                   for (tech, name) in &targets {
-                       if ui
-                           .selectable_value(&mut self.target, tech.clone(), name)
-                           .changed()
-                       {
-                           self.dirty = true;
-                           ui.close();
-                       }
-                   }
-                   if targets.is_empty() {
-                       crate::ui_polish::empty_state(ui, "No matching scanner targets.");
-                   }
-               });
-       });
-   self.target_popup_open = target_popup.inner.is_some();
-   let capacity=data.scanner.upgrade_slots.unwrap_or(0).min(100) as u32;
-   if capacity==0{ui.weak("Reimport the Tools section to read upgrade capacity.");}
-   let mut remove=None;
-   for (i,scanner) in self.scanners.iter_mut().enumerate(){ui.push_id(i,|ui|{
-    scanner.range=scanner.range.min(capacity);
-    ui.horizontal(|ui|{ui.label(format!("Scanner {}",i+1));if ui.add(crate::ui_polish::danger_small_button("Remove")).clicked(){remove=Some(i);}});
-    ui.horizontal(|ui|{for axis in 0..3{ui.label(["X","Y","Z"][axis]);self.dirty|=ui.add(egui::DragValue::new(&mut scanner.position[axis]).speed(1.)).changed();}});
-    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.range,0..=capacity).text("Range upgrades"), "Range upgrades", "100").changed();
-    self.dirty|=crate::ui_polish::slider(ui, egui::Slider::new(&mut scanner.speed,0..=capacity-scanner.range).text("Speed upgrades"), "Speed upgrades", "100").changed();scanner.speed=scanner.speed.min(capacity-scanner.range);
-    if let Some((range,seconds))=data.scan_rules(scanner.range,scanner.speed){ui.weak(format!("{range:.0} m range, {seconds:.0}s scan interval"));}
-   });}
-   if let Some(i)=remove{self.scanners.remove(i);self.dirty=true;}
-   ui.label(format!("Expected in coverage: {}", (self.counts.0 as f64 + self.counts.1 + 1e-7).floor() as u64));
-  });
+            ui.checkbox(&mut self.enabled, "Show scanner coverage");
+            if ui.button("Place scanner on map").clicked() {
+                self.placing = true;
+            }
+            if self.placing {
+                ui.label("Click a position on the 2D map.");
+                if ui.button("Cancel placement").clicked() {
+                    self.placing = false
+                }
+            }
+            let remove_all = ui.add_enabled(
+                !self.scanners.is_empty(),
+                crate::ui_polish::danger_button("Remove all scanners\u{2026}"),
+            );
+            if self.scanners.is_empty() {
+                remove_all.on_disabled_hover_text("No scanners are placed.");
+            } else if remove_all.clicked() {
+                self.confirm_remove_scanners = true;
+            }
+            if self.confirm_remove_scanners {
+                match crate::ui_polish::confirm_window(
+                    ui.ctx(),
+                    "Remove all scanners?",
+                    &format!(
+                        "Remove all {} placed scanners? This cannot be undone.",
+                        self.scanners.len()
+                    ),
+                    "Remove all scanners",
+                ) {
+                    Some(true) => {
+                        self.confirm_remove_scanners = false;
+                        self.scanners.clear();
+                        self.dirty = true;
+                    }
+                    Some(false) => self.confirm_remove_scanners = false,
+                    None => {}
+                }
+            }
+            // Alphabetical by display name and searchable: the raw tech list is
+            // hundreds of entries in game-data order.
+            let targets = scanner_targets(
+                meta.types.iter().map(|e| e.tech.as_str()),
+                |tech| data.name(tech).to_owned(),
+                &self.target_search,
+            );
+            let selected_target = if self.target.is_empty() {
+                "Select resource / object".to_owned()
+            } else {
+                data.name(&self.target).to_owned()
+            };
+            let target_popup = crate::ui_polish::combo_box_searchable(
+                ui,
+                "scanner-target",
+                selected_target,
+                |ui| {
+                    let search = crate::ui_polish::search_field_clear_only(
+                        ui,
+                        &mut self.target_search,
+                        "Search scanner targets…",
+                    );
+                    if !self.target_popup_open {
+                        // Just opened: focus the search so typing lands in it.
+                        search.request_focus();
+                    }
+                    ui.weak(format!("{} targets", targets.len()));
+                    if search.changed() {
+                        // Keep the popup open while typing.
+                        ui.ctx().request_repaint();
+                    }
+                    // Enter picks the first match.
+                    if search.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && let Some((tech, _)) = targets.first()
+                    {
+                        self.target = tech.clone();
+                        self.dirty = true;
+                        ui.close();
+                    }
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .max_height(crate::ui_polish::scaled_height(ui, 320.))
+                        .show(ui, |ui| {
+                            for (tech, name) in &targets {
+                                if ui
+                                    .selectable_value(&mut self.target, tech.clone(), name)
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                    ui.close();
+                                }
+                            }
+                            if targets.is_empty() {
+                                crate::ui_polish::empty_state(ui, "No matching scanner targets.");
+                            }
+                        });
+                },
+            );
+            self.target_popup_open = target_popup.inner.is_some();
+            let capacity = data.scanner.upgrade_slots.unwrap_or(0).min(100) as u32;
+            if capacity == 0 {
+                ui.weak("Reimport the Tools section to read upgrade capacity.");
+            }
+            let mut remove = None;
+            for (i, scanner) in self.scanners.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    scanner.range = scanner.range.min(capacity);
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Scanner {}", i + 1));
+                        if ui
+                            .add(crate::ui_polish::danger_small_button("Remove"))
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for axis in 0..3 {
+                            ui.label(["X", "Y", "Z"][axis]);
+                            self.dirty |= ui
+                                .add(egui::DragValue::new(&mut scanner.position[axis]).speed(1.))
+                                .changed();
+                        }
+                    });
+                    self.dirty |= crate::ui_polish::slider(
+                        ui,
+                        egui::Slider::new(&mut scanner.range, 0..=capacity).text("Range upgrades"),
+                        "Range upgrades",
+                        "100",
+                    )
+                    .changed();
+                    self.dirty |= crate::ui_polish::slider(
+                        ui,
+                        egui::Slider::new(&mut scanner.speed, 0..=capacity - scanner.range)
+                            .text("Speed upgrades"),
+                        "Speed upgrades",
+                        "100",
+                    )
+                    .changed();
+                    scanner.speed = scanner.speed.min(capacity - scanner.range);
+                    if let Some((range, seconds)) = data.scan_rules(scanner.range, scanner.speed) {
+                        ui.weak(format!("{range:.0} m range, {seconds:.0}s scan interval"));
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.scanners.remove(i);
+                self.dirty = true;
+            }
+            ui.label(format!(
+                "Expected in coverage: {}",
+                (self.counts.0 as f64 + self.counts.1 + 1e-7).floor() as u64
+            ));
+        });
         egui::CollapsingHeader::new("Temperature").show(ui,|ui|{
    ui.checkbox(&mut self.temperature,"Temperature overlay")
        .on_hover_text("Estimated water temperature at this layer's terrain height. Local heat sources and Perlin variation are excluded.");
