@@ -8,7 +8,7 @@
   An unofficial companion app for Subnautica and Below Zero.
 </p>
 
-Atlas is a map, encyclopedia, crafting calculator, base planner and a few smaller tools, all built from data imported out of your own game installation. No game content is included: you need to own and install the game, then let Atlas import from it. Atlas reads your game and save files; it does not change them.
+Atlas contains a map, encyclopedia, crafting calculator, base planner and a few smaller tools, all built from data imported out of your own game installation. The program download does not include any assets so it all must be imported on first launch. All game and save data is read only
 
 Below Zero works for the 2D map, encyclopedia, crafting, base planning, events and tools. Below Zero saves, the 3D map and map object renders are not enabled yet.
 
@@ -55,13 +55,13 @@ Below Zero works for the 2D map, encyclopedia, crafting, base planning, events a
   </tr>
 </table>
 
-- **Map** — surface and cave layers, object search and overlays, your own markers, PNG export. Spawn markers show possible spawn slots, not guaranteed locations.
-- **Encyclopedia** — PDA entries and images, item stats, unlock requirements.
-- **Crafting** — pick items and quantities, get the raw materials and steps. Can subtract what a loaded save already has.
-- **Base Planning** — lay out a base in 3D and check materials, structural integrity and power.
-- **Events** — radio messages and story events, with imported audio. Spoilers.
-- **Tools** — food and garden planning, completion tracking, base site comparison, story progression, renewables, reactor fuel.
-- **Saves** — load a save to see progress, inventories and objects, or bring a saved base into the planner. Read-only.
+- **Map** — Explore every layer of the map including smaller caves with a vast array of configurable options including the biome map, terrain textures, and countless overlays. You can display every location for any object, item or resource, possible object slots / spawn locations. Objects can be inspected to see any available details, such as inventory or statistics.
+- **Encyclopedia** — PDA entries and images. Item, creature and object information and statistics. Unlock requirements
+- **Crafting** — Choose items and quantities, get the raw materials and crafting steps. Can account for what a loaded save already has.
+- **Base Planning** — Create a base in 3D and check materials, structural integrity and power requirements. Bases can be saved and shared. Interior placements may be a little buggy.
+- **Events** — View what triggers radio messages, story events, and game audio. Might be missing some audio connections. 
+- **Tools** — Food and garden planning, completion tracking, base location comparison, story progression, renewables, reactor fuel.
+- **Saves** — Load a save to see progress, inventories and objects, or bring a saved base into the planner. 
 
 ## Download
 
@@ -76,8 +76,8 @@ Below Zero works for the 2D map, encyclopedia, crafting, base planning, events a
 
 1. Extract the whole ZIP and keep the files together. Open **Atlas.app** (macOS), **Atlas.exe** (Windows) or **Atlas** (Linux).
 2. Point Atlas at your installed game folder. On macOS, select the whole **Subnautica.app** or **SubnauticaZero.app**, especially for audio import.
-3. Choose what to import. A lower-detail map imports much faster; you can add detail later. Setup may download extraction tools, pinned by version and checksum.
-4. Import runs in the background, with progress at the bottom of the window. First setup needs internet, disk space and time. After that, Atlas works offline.
+3. Choose what to import. A lower-detail map imports much faster, with terrain taking longer. Setup may download extraction tools, pinned by version and checksum. Any other imports not selected on startup can be imported later.
+4. Import runs in the background, with progress at the bottom of the window. First setup needs internet, disk space and can take some time. After that, Atlas works offline.
 
 Atlas is not notarized by Apple, so macOS may refuse to open it. If you downloaded it from here, move it to Applications and run:
 
@@ -85,17 +85,17 @@ Atlas is not notarized by Apple, so macOS may refuse to open it. If you download
 xattr -dr com.apple.quarantine "/Applications/Atlas.app"
 ```
 
-That only removes the quarantine flag from your copy; it does not sign the app.
+That only removes the quarantine flag from your copy, it does not sign the app.
 
 ## Using Atlas
 
 The two game icons floating at the bottom-right switch between Subnautica and Below Zero. Each game keeps its own imported data and settings, and switching waits for any running import or export to finish. A game you have not imported yet shows an import icon instead; clicking it takes you to setup for that game.
 
-Most screens work the same for both games, using that game's data. Some things differ because the games differ: Below Zero has no Aurora or Sea Treader overlays, its map has land/ice and deep-biome views, and its base planner knows about the Control Room. Forecasts (temperature, power, scanner coverage) are estimates, not exact game values.
+Most screens work the same for both games, using that game's data. Some things differ because the games differ: Below Zero has no Aurora or Sea Treader overlays, its map has land/ice and deep-biome views, and its base planner knows about the Control Room for example. 
 
 **Base Planning:** left-click places a piece, right-click removes, **R** rotates, **↑/↓** change layer, **Esc** deselects. Undo/redo and copy/cut/paste use Cmd on macOS, Ctrl elsewhere. Plans only save when you save them, as a whole workspace or one base at a time, and can be shared as a single `.atlasplan` file. The planner ignores terrain and does not reproduce every placement or power rule. Details and known limits: [docs/BASE_BUILDING_RULES.md](docs/BASE_BUILDING_RULES.md), [docs/BASE_PLACEMENT_RULES.md](docs/BASE_PLACEMENT_RULES.md).
 
-**Import data** imports, replaces or deletes individual sections (entries, images, recipes, icons, audio, map detail), so you only redo what changed. Keep imported data and saves to yourself — share the app download, not your generated game-content folder.
+**Import data** imports, replaces or deletes individual sections (entries, images, recipes, icons, audio, map detail), so you only redo what changed. Keep imported data and saves to yourself.
 
 <details>
 <summary>Where imported data is stored</summary>
@@ -112,11 +112,11 @@ Settings can move this folder, but existing files are not moved for you.
 
 ### Unfinished features
 
-Off by default, enabled individually under **Settings → Unfinished**: the **3D Map** (orbit or first-person terrain, including caves), **Object renders** (models on the map and in PNG exports; import the models first), and **Alien arches** overlays. Expect rough edges and high memory use.
+Off by default, enabled individually under **Settings → Unfinished**: the **3D Map** (orbit or first-person terrain, including caves), **Object renders** (models on the map and in PNG exports, import the models first), and **Alien arches** overlays. These do not work all that well at the moment and may be laggy or glitchy.
 
 ### What import runs
 
-Importing is not just reading files. Full-terrain import loads game assemblies in a helper and calls the game's own voxel mesher, so game code can run. Audio import loads the game's native FMOD library. Only import from an installation you trust; treat a modded install as code execution.
+Importing is not just reading files. Full-terrain import loads game assemblies in a helper and calls the game's own voxel mesher, so game code can run. Audio import loads the game's native FMOD library. Only import from an installation you trust, treat a modded install as code execution.
 
 ## Troubleshooting
 
