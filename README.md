@@ -14,7 +14,6 @@ Below Zero works for the 2D map, encyclopedia, crafting, base planning, events a
 
 <p align="center">
   <img src="docs/screenshots/Map-Object.png" alt="Atlas map coloured by biome, with data box locations shown and one selected" width="100%">
-  <sub>Depth Map</sub>
 </p>
 
 <table>
