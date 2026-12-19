@@ -286,18 +286,15 @@ impl Encyclopedia {
                     |ui| {
                         crate::ui_polish::page_header(ui, "Encyclopedia");
                         crate::ui_polish::search_field(ui, &mut self.search, "Search entries…");
-                        ui.weak(format!(
-                            "{}, grouped by category",
-                            crate::format::plural(
-                                matches
-                                    .pda
-                                    .iter()
-                                    .chain(matches.reference.iter())
-                                    .filter(|m| **m)
-                                    .count(),
-                                "matching entry",
-                                "matching entries",
-                            )
+                        ui.weak(crate::format::plural(
+                            matches
+                                .pda
+                                .iter()
+                                .chain(matches.reference.iter())
+                                .filter(|m| **m)
+                                .count(),
+                            "matching entry",
+                            "matching entries",
                         ));
                         // A one-frame override updates each header's own persistent state.
                         let mut panel_open = (query_changed && !query.is_empty()).then_some(true);

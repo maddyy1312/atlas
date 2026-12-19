@@ -1185,11 +1185,6 @@ impl Atlas {
             false,
             None,
             |ui| {
-                ui.label(
-                    egui::RichText::new("Match any selected type. None selected shows all.")
-                        .small()
-                        .weak(),
-                );
                 if ui.button("Clear filters").clicked() {
                     self.filters.selected.clear();
                     self.dirty = true;

@@ -38,7 +38,10 @@ impl Atlas {
             self.base_models.ensure_images(ctx, &ids);
         }
         egui::SidePanel::left("controls")
-            .default_width(crate::ui_polish::LIST_SIDEBAR.default)
+            // Wider than the shared list default so paired controls
+            // such as the Aurora Before/After explosion buttons fit
+            // on one line without their labels wrapping.
+            .default_width(360.0)
             .width_range(crate::ui_polish::LIST_SIDEBAR.range())
             .show_animated(ctx, self.left_open, |ui| {
                 crate::ui_polish::sidebar_scroll_pill(ui, "controls_scroll", false, |ui| {
@@ -241,17 +244,27 @@ impl Atlas {
                                     if self.aurora_visible
                                         && !self.aurora_shape.intact_polygons.is_empty()
                                     {
-                                        ui.horizontal(|ui| {
-                                            ui.selectable_value(
-                                                &mut self.aurora_exploded,
-                                                false,
-                                                "Before explosion",
-                                            );
-                                            ui.selectable_value(
-                                                &mut self.aurora_exploded,
-                                                true,
-                                                "After explosion",
-                                            );
+                                        // Labels never wrap mid-button: at
+                                        // narrow widths the whole After
+                                        // button wraps beneath Before.
+                                        ui.horizontal_wrapped(|ui| {
+                                            for (value, label) in [
+                                                (false, "Before explosion"),
+                                                (true, "After explosion"),
+                                            ] {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::selectable(
+                                                            self.aurora_exploded == value,
+                                                            label,
+                                                        )
+                                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.aurora_exploded = value;
+                                                }
+                                            }
                                         });
                                     }
                                     }
@@ -382,7 +395,6 @@ impl Atlas {
                                 }
                                 self.object_categories_expand = None;
                                 ui.weak(format!("{matching_types} matching object types"));
-                                ui.label(egui::RichText::new("(fixed / slots): fixed placements / possible spawn slots, grouped by category").small().weak());
                                 ui.collapsing("Unfilled possible slots", |ui| {
                                     ui.add_enabled_ui(self.save.is_some(), |ui| { let slots = ui.checkbox(&mut self.save_slots, "Show saved slot locations"); if self.save.is_none() { slots.on_disabled_hover_text("Load a save in Saves first."); } });
                                     if let Some(save) = &self.save { ui.label(format!("{} cached possible slots", crate::format::grouped(save["slots"].as_array().map_or(0, Vec::len)))); }
@@ -1070,13 +1082,38 @@ impl Atlas {
                         painter.line_segment(points, Stroke::new(1_f32, Color32::WHITE));
                     }
                 }
-                crate::ui_polish::map_caption(
-                    &painter,
-                    rect.left_top() + Vec2::new(14., 14.),
-                    egui::Align2::LEFT_TOP,
-                    "+Z / NORTH",
-                    egui::TextStyle::Body.resolve(ui.style()),
-                );
+                // Compass labels on each side: +Z is north (up) and
+                // +X is east (right) in the map projection.
+                for (pos, anchor, label) in [
+                    (
+                        rect.center_top() + Vec2::new(0., 10.),
+                        egui::Align2::CENTER_TOP,
+                        "N",
+                    ),
+                    (
+                        rect.right_center() + Vec2::new(-10., 0.),
+                        egui::Align2::RIGHT_CENTER,
+                        "E",
+                    ),
+                    (
+                        rect.center_bottom() + Vec2::new(0., -10.),
+                        egui::Align2::CENTER_BOTTOM,
+                        "S",
+                    ),
+                    (
+                        rect.left_center() + Vec2::new(10., 0.),
+                        egui::Align2::LEFT_CENTER,
+                        "W",
+                    ),
+                ] {
+                    crate::ui_polish::map_caption(
+                        &painter,
+                        pos,
+                        anchor,
+                        label,
+                        egui::TextStyle::Small.resolve(ui.style()),
+                    );
+                }
                 let bar = 100.0 * scale;
                 if bar < rect.width() * 0.8 {
                     let a = rect.left_bottom() + Vec2::new(16.0, -25.0);
@@ -1094,20 +1131,39 @@ impl Atlas {
                 }
                 let coords =
                     mouse.map(|m| unproject([(m - mid).x, (m - mid).y], self.center, scale));
-                let depth_label = coords
-                    .and_then(|p| map_index(&self.meta, p[0], p[1]))
-                    .map(|i| self.maps[self.layer].heights[i])
-                    .filter(|h| h.is_finite())
-                    .map(|h| {
-                        if h > 0.0 {
-                            format!(", Elevation {h:.0} m")
+                // Mouse location and terrain height overlay the map's
+                // top-left corner, each line on the caption background
+                // so it stays readable over pale terrain.
+                if let Some(p) = coords {
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let line = font.size + 9.;
+                    crate::ui_polish::map_caption(
+                        &painter,
+                        rect.left_top() + Vec2::new(14., 14.),
+                        egui::Align2::LEFT_TOP,
+                        &format!("X {:.0}, Z {:.0}", p[0], p[1]),
+                        font.clone(),
+                    );
+                    if let Some(h) = map_index(&self.meta, p[0], p[1])
+                        .map(|i| self.maps[self.layer].heights[i])
+                        .filter(|h| h.is_finite())
+                    {
+                        let label = if h > 0.0 {
+                            format!("Elevation {h:.0}")
                         } else {
-                            format!(", Terrain depth {:.0} m", -h)
-                        }
-                    })
-                    .unwrap_or_default();
+                            format!("Depth {:.0}", -h)
+                        };
+                        crate::ui_polish::map_caption(
+                            &painter,
+                            rect.left_top() + Vec2::new(14., 14. + line),
+                            egui::Align2::LEFT_TOP,
+                            &label,
+                            font,
+                        );
+                    }
+                }
                 self.status = format!(
-                    "{} placed, {} slots, {} drawn{}{}",
+                    "{} placed, {} slots, {} drawn{}",
                     crate::format::grouped(self.visible_objects.len()),
                     crate::format::grouped(self.visible_slots.len()),
                     crate::format::grouped(drawn),
@@ -1115,10 +1171,7 @@ impl Atlas {
                         format!(", {} save markers", crate::format::grouped(saved_drawn))
                     } else {
                         String::new()
-                    },
-                    coords
-                        .map(|p| format!(", X {:.0}, Z {:.0}", p[0], p[1]))
-                        .unwrap_or_default()
+                    }
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((viewer, _)) = terrain_view.as_mut()
@@ -1127,7 +1180,7 @@ impl Atlas {
                         viewer.request_export(self);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let status = format!("{}{}", self.status, depth_label);
+                        let status = self.status.clone();
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&status)

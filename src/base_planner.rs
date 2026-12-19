@@ -988,7 +988,6 @@ impl Planner {
             ui.selectable_value(&mut self.material_steps, false, "Hierarchy");
             ui.selectable_value(&mut self.material_steps, true, "Steps");
         });
-        ui.weak("Checking an item deducts only the ingredients it needs; shared ingredients keep the count other pieces still need.");
         let calculation =
             match self
                 .material_calculation
@@ -2058,10 +2057,7 @@ impl Planner {
                             .map(|(_, child)| count(child))
                             .sum::<usize>()
                 }
-                ui.weak(format!(
-                    "{} matching pieces, grouped by category",
-                    count(&tree)
-                ));
+                ui.weak(format!("{} matching pieces", count(&tree)));
                 let mut expand_all = None;
                 crate::ui_polish::expand_collapse_all(ui, &mut expand_all);
                 if let Some(open) = expand_all {

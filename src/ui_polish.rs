@@ -880,6 +880,22 @@ pub fn combo_box<R>(
         .selected_text(selected_text)
         .show_ui(ui, content)
 }
+/// `combo_box` whose popup holds a search field: clicks inside the
+/// popup (selecting the search field, typing, clearing) must not
+/// close it, so it only closes on a click outside, Escape, or the
+/// caller closing it after a selection.
+pub fn combo_box_searchable<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    selected_text: impl Into<egui::WidgetText>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    egui::ComboBox::from_id_salt(id)
+        .width(ui.available_width())
+        .selected_text(selected_text)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, content)
+}
 /// `combo_box` with the one label pattern: a weak label above it.
 /// The id is derived from the label, as `ComboBox::from_label` did.
 pub fn labelled_combo_box<R>(

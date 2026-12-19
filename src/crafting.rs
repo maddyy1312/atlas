@@ -624,12 +624,9 @@ impl Crafting {
                     );
                     let items = &browse.items;
                     ui.label(
-                        RichText::new(format!(
-                            "{} matching items, A\u{2013}Z, Set quantity to add to your plan",
-                            items.len()
-                        ))
-                        .small()
-                        .color(MUTED),
+                        RichText::new(format!("{} matching items", items.len()))
+                            .small()
+                            .color(MUTED),
                     );
                     crate::ui_polish::resizable_section_state(
                         ui,
@@ -698,7 +695,6 @@ impl Crafting {
             };
             ui.label(RichText::new(summary).color(MUTED));
             ui.horizontal(|ui| { ui.selectable_value(&mut self.totals, false, "Crafting hierarchy"); ui.selectable_value(&mut self.totals, true, "Materials by step"); });
-            ui.label(RichText::new("Checking an item deducts only the ingredients it needs; shared ingredients keep the count other items still need.").color(MUTED));
             crate::ui_polish::central_scroll(ui, "crafting-plan", |ui| {
                 // Inside the central scroll: an auto-fitted supplies
                 // section taller than the panel must push the plan

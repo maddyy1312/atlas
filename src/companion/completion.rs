@@ -216,7 +216,7 @@ impl Dashboard {
         }
         ui.horizontal(|ui| {
             ui.weak(format!(
-                "{} of {} shown, A\u{2013}Z within each category",
+                "{} of {} shown",
                 crate::format::grouped(shown),
                 crate::format::grouped(total)
             ));

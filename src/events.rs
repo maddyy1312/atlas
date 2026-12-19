@@ -181,7 +181,7 @@ impl Events {
                     "Search events, messages or triggers…",
                 );
                 ui.weak(format!(
-                    "{} matching events, grouped by category",
+                    "{} matching events",
                     groups.values().map(Vec::len).sum::<usize>()
                 ));
                 ui.horizontal(|ui| {

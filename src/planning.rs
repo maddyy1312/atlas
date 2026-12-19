@@ -4,6 +4,27 @@ use crate::ui_polish::{ACCENT, GOLD, GREEN, MUTED, RED};
 /// Temperature-overlay legend endpoints (data scale, muted).
 const TEMP_COLD: Color32 = Color32::from_rgb(90, 140, 220);
 const TEMP_HOT: Color32 = Color32::from_rgb(232, 130, 90);
+/// Temperature overlay scale in °C. Below Zero water goes below
+/// freezing, so its scale extends under 0 °C far enough to cover the
+/// coldest imported biome baseline, with room for depth and
+/// day/night modifiers. The original game keeps the plain 0 to 100.
+fn temperature_scale(data: &Data, below_zero: bool) -> (f32, f32) {
+    if !below_zero {
+        return (0., 100.);
+    }
+    let coldest = data.temperature["biomes"]
+        .as_object()
+        .into_iter()
+        .flat_map(|biomes| biomes.values())
+        .filter_map(Value::as_f64)
+        .fold(f64::INFINITY, f64::min);
+    let low = if coldest.is_finite() {
+        (((coldest - 5.) / 10.).floor() * 10.) as f32
+    } else {
+        -10.
+    };
+    (low.min(-10.), 100.)
+}
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use serde::Deserialize;
 use serde_json::Value;
@@ -799,6 +820,7 @@ pub struct MapTools {
     scanners: Vec<Scanner>,
     target: String,
     target_search: String,
+    target_popup_open: bool,
     texture: Option<egui::TextureHandle>,
     texture_key: String,
     dirty: bool,
@@ -818,6 +840,7 @@ impl Default for MapTools {
             scanners: vec![],
             target: String::new(),
             target_search: String::new(),
+            target_popup_open: false,
             texture: None,
             texture_key: String::new(),
             dirty: true,
@@ -893,7 +916,7 @@ impl MapTools {
    } else {
        data.name(&self.target).to_owned()
    };
-   crate::ui_polish::combo_box(
+   let target_popup = crate::ui_polish::combo_box_searchable(
        ui,
        "scanner-target",
        selected_target,
@@ -904,7 +927,11 @@ impl MapTools {
                 &mut self.target_search,
                 "Search scanner targets…",
             );
-            ui.weak(format!("{} targets, A\u{2013}Z", targets.len()));
+            if !self.target_popup_open {
+                // Just opened: focus the search so typing lands in it.
+                search.request_focus();
+            }
+            ui.weak(format!("{} targets", targets.len()));
            if search.changed() {
                // Keep the popup open while typing.
                ui.ctx().request_repaint();
@@ -928,6 +955,7 @@ impl MapTools {
                            .changed()
                        {
                            self.dirty = true;
+                           ui.close();
                        }
                    }
                    if targets.is_empty() {
@@ -935,6 +963,7 @@ impl MapTools {
                    }
                });
        });
+   self.target_popup_open = target_popup.inner.is_some();
    let capacity=data.scanner.upgrade_slots.unwrap_or(0).min(100) as u32;
    if capacity==0{ui.weak("Reimport the Tools section to read upgrade capacity.");}
    let mut remove=None;
@@ -948,7 +977,6 @@ impl MapTools {
    });}
    if let Some(i)=remove{self.scanners.remove(i);self.dirty=true;}
    ui.label(format!("Expected in coverage: {}", (self.counts.0 as f64 + self.counts.1 + 1e-7).floor() as u64));
-   ui.weak("Estimate only, across all depths; actual scanning depends on loaded objects and scanner compatibility.");
   });
         egui::CollapsingHeader::new("Temperature").show(ui,|ui|{
    ui.checkbox(&mut self.temperature,"Temperature overlay")
@@ -957,7 +985,8 @@ impl MapTools {
    crate::ui_polish::slider(ui, egui::Slider::new(&mut self.opacity,0.1..=0.9).text("Opacity"), "Opacity", "0.90");
    if let Some(a)=data.temperature["noise_amplitude"].as_f64(){ui.weak(format!("±{:.1}°C local variation",a/2.));}
    if data.temperature["depth"].as_array().is_none_or(|v|v.is_empty()){ui.weak("Environment curves unavailable: showing biome baseline temperature.");}
-   ui.horizontal(|ui|{ui.colored_label(TEMP_COLD,"Cold");ui.label("0°C → 100°C");ui.colored_label(TEMP_HOT,"Hot");});
+   let (low, high) = temperature_scale(&data, meta.is_below_zero());
+   ui.horizontal(|ui|{ui.colored_label(TEMP_COLD,"Cold");ui.label(format!("{low:.0}°C to {high:.0}°C"));ui.colored_label(TEMP_HOT,"Hot");});
   });
     }
     #[allow(clippy::too_many_arguments)] // render entry point mirroring caller state
@@ -1012,7 +1041,8 @@ impl MapTools {
                             (-height).max(0.),
                             self.hour / 24.,
                         );
-                        let a = (t / 100.).clamp(0., 1.);
+                        let (low, high) = temperature_scale(&data, meta.is_below_zero());
+                        let a = ((t - low) / (high - low)).clamp(0., 1.);
                         pixels.push(Color32::from_rgba_unmultiplied(
                             (35. + 220. * a) as u8,
                             (95. + 100. * (1. - (2. * a - 1.).abs())) as u8,
@@ -1259,6 +1289,17 @@ mod tests {
             "Battery charger (ChargerB)"
         );
         assert_eq!(blueprint_label(&data, "ChargerA", false), "Battery charger");
+    }
+    #[test]
+    fn temperature_scale_goes_negative_for_below_zero() {
+        let data: Data =
+            serde_json::from_value(json!({"temperature":{"biomes":{"ice":-4,"vent":60}}})).unwrap();
+        assert_eq!(temperature_scale(&data, false), (0., 100.));
+        assert_eq!(temperature_scale(&data, true), (-10., 100.));
+        let colder: Data =
+            serde_json::from_value(json!({"temperature":{"biomes":{"ice":-23}}})).unwrap();
+        assert_eq!(temperature_scale(&colder, true), (-30., 100.));
+        assert_eq!(temperature_scale(&Data::default(), true), (-10., 100.));
     }
     #[test]
     fn scanner_targets_alphabetical_and_searchable() {
